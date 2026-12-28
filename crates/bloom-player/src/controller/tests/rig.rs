@@ -1,8 +1,10 @@
 //! The whole player on one thread: a scripted mpv, a scripted server and a clock that only moves
 //! when a test says so.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
@@ -14,7 +16,7 @@ use bloom_models::{
     AudioOutputCapabilities, Chapter, MediaItem, MediaRef, MediaSegment, MediaSource, MediaStream, MediaStreamKind, MediaType, NetworkError,
     PlaybackDescriptor, PlaybackInfo, PlaybackMethod, Shuffle, ShufflePage, ShuffleScope, TrickplayInfo, TrickplayTileInfo,
 };
-use bloom_mpv::audio::{AudioOptions, AudioOutputService};
+use bloom_mpv::audio::{AudioOptions, AudioOutputService, EndpointProbe};
 use bloom_mpv::seek_preview::{LocalSeekPreview, SeekPreviewOptions};
 use bloom_mpv::trickplay::TrickplayProcessor;
 use bloom_mpv::{BackendEvent, DisplayManager, DisplayOptions, EndFileReason, Launch, MpvRuntimeInfo, PlayerBackend, VideoOutput};
@@ -408,6 +410,7 @@ pub struct Rig {
     pub seek_previews: Arc<LocalSeekPreview>,
     events: Arc<Mutex<Vec<PlayerEvent>>>,
     held: Held,
+    probes: Probes,
     pub directory: TempDir,
     _subscription: Subscription,
 }
@@ -422,6 +425,34 @@ impl Default for Setup {
     fn default() -> Self {
         let display = DisplayOptions { deadline: Duration::from_secs(10), max_output_bytes: 1024, current_refresh_rate: Some(Arc::new(|| Some(60.0))) };
         Self { mpv: FakeMpv::new("fake"), display, configure: Box::new(|_| {}), preview_helper: vec!["/nonexistent/helper".into()] }
+    }
+}
+
+/// Counts the threads that look at the audio output. Each sends its news after its answer, so only
+/// its end tells that everything is queued.
+#[derive(Clone, Default)]
+pub struct Probes(Arc<AtomicUsize>);
+
+struct ProbeThread(Probes);
+impl Drop for ProbeThread {
+    fn drop(&mut self) { self.0.0.fetch_sub(1, Ordering::SeqCst); }
+}
+
+thread_local! { static PROBE_THREAD: RefCell<Option<ProbeThread>> = const { RefCell::new(None) }; }
+
+impl Probes {
+    fn probe(&self, answer: impl Fn(&str) -> AudioOutputCapabilities + Send + Sync + 'static) -> EndpointProbe {
+        let probes = self.clone();
+        Arc::new(move |device| {
+            probes.0.fetch_add(1, Ordering::SeqCst);
+            PROBE_THREAD.set(Some(ProbeThread(probes.clone())));
+            answer(device)
+        })
+    }
+
+    /// The order matters: an answered probe has been counted before.
+    fn wait_until_quiet(&self, output: &AudioOutputService) {
+        while output.is_probing() || self.0.load(Ordering::SeqCst) > 0 { std::thread::sleep(Duration::from_micros(20)); }
     }
 }
 
@@ -440,15 +471,14 @@ impl Rig {
         let display = Arc::new(DisplayManager::new(Default::default(), setup.display));
         let output = config.audio_output();
         let settings = bloom_mpv::audio::AudioSettings { device: output.device, device_description: output.description, preferences: config.audio_preferences() };
+        let probes = Probes::default();
         let audio_output = Arc::new(AudioOutputService::new(settings, AudioOptions {
-            probe: Arc::new(|device| AudioOutputCapabilities { device: device.into(), endpoint_id: device.into(), ..AudioOutputCapabilities::default() }),
+            probe: probes.probe(|device| AudioOutputCapabilities { device: device.into(), endpoint_id: device.into(), ..AudioOutputCapabilities::default() }),
             // The probe answers on a real thread, which the test's clock would overtake.
             deadline: Duration::from_secs(1_000_000),
             timers: timers.clone(),
             watch_system: false,
         }));
-        // Its first answer changes what is known, and would open the output again during a test.
-        audio_output.prepare();
         let seek_previews = Arc::new(LocalSeekPreview::new(SeekPreviewOptions {
             helper: setup.preview_helper,
             cache_root: Some(directory.path().join("previews")),
@@ -491,7 +521,7 @@ impl Rig {
         let (player, c, jobs) = Player::build(options);
         let events = Arc::new(Mutex::new(Vec::new()));
         let subscription = player.events().subscribe({ let events = events.clone(); move |event| lock(&events).push(event.clone()) });
-        let mut rig = Self { player, c, jobs, server, mpv, spare, config, tracks, timers, display, seek_previews, events, held, directory, _subscription: subscription };
+        let mut rig = Self { player, c, jobs, server, mpv, spare, config, tracks, timers, display, seek_previews, events, held, probes, directory, _subscription: subscription };
         rig.pump();
         rig
     }
@@ -502,6 +532,7 @@ impl Rig {
     pub fn pump(&mut self) {
         loop {
             self.server.gate.wait_until_quiet();
+            self.probes.wait_until_quiet(&self.c.audio_output);
             let Ok(job) = self.jobs.try_recv() else { return };
             self.c.run(job);
         }
@@ -510,6 +541,7 @@ impl Rig {
     /// Runs one queued job. False when there is none.
     pub fn step(&mut self) -> bool {
         self.server.gate.wait_until_quiet();
+        self.probes.wait_until_quiet(&self.c.audio_output);
         let job = self.jobs.try_recv();
         if let Ok(job) = job { self.c.run(job); true } else { false }
     }

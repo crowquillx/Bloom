@@ -188,6 +188,9 @@ impl AudioOutputService {
         state.waiters -= 1;
     }
 
+    /// Whether a look at the output has not been answered yet.
+    pub fn is_probing(&self) -> bool { self.shared.lock().probing.is_some() }
+
     /// Looks at the output again without waiting.
     pub fn refresh(&self) { self.shared.refresh(); }
 
