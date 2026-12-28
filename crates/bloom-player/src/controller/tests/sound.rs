@@ -66,13 +66,15 @@ fn the_plan_comes_after_the_profiles_options() {
 
 #[test]
 fn another_default_device_opens_the_output_again() {
+    // Named as mpv names them there: the driver decides whether exclusive access is possible.
+    let [speaker, headset] = if cfg!(windows) { ["wasapi/{speaker}", "wasapi/{headset}"] } else { ["pipewire/speaker", "pipewire/headset"] };
     let mut rig = Rig::new();
     rig.watch(movie_request("movie-1"));
     // The first list only says what is there.
-    rig.listed(&[("speaker", "")]);
+    rig.listed(&[(speaker, "")]);
     rig.pass(1);
     assert_eq!(rig.reopened(), 0);
-    rig.listed(&[("speaker", ""), ("headset", "")]);
+    rig.listed(&[(speaker, ""), (headset, "")]);
     rig.pass(1);
     assert_eq!(rig.reopened(), 1);
     rig.assert_stream_untouched();

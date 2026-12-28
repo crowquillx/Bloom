@@ -204,9 +204,25 @@ mod tests {
     }
 
     #[test]
-    fn a_plain_file_is_unsigned() {
-        let file = tempfile::NamedTempFile::with_suffix(".exe").unwrap();
-        std::fs::write(file.path(), "not a program").unwrap();
-        assert_eq!(signature(&wide(file.path())), Signature::Unsigned);
+    fn signatures_are_told_apart() {
+        let check = |path: &Path| signature(&wide(path));
+        assert_eq!(check(&std::env::current_exe().unwrap()), Signature::Unsigned);
+
+        let root = tempfile::tempdir().unwrap();
+        let text = root.path().join("text.exe");
+        std::fs::write(&text, "not a program").unwrap();
+        assert!(!matches!(check(&text), Signature::Valid(_)));
+
+        // Windows signs its shell inside the file. Wine does not.
+        let system = Path::new(&std::env::var_os("SystemRoot").unwrap()).join("explorer.exe");
+        let signed = check(&system);
+        if signed == Signature::Unsigned { return; }
+        assert_eq!(signed, Signature::Valid("Microsoft Windows".into()));
+        let mut bytes = std::fs::read(&system).unwrap();
+        let middle = bytes.len() / 2;
+        bytes[middle] ^= 1;
+        let changed = root.path().join("changed.exe");
+        std::fs::write(&changed, bytes).unwrap();
+        assert_eq!(check(&changed), Signature::Invalid);
     }
 }

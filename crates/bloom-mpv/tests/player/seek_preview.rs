@@ -298,7 +298,7 @@ fn a_stream_refresh_keeps_images() {
     wait_until("the batch is done", || preview.finished() == [true]);
     assert_eq!((preview.ready(), preview.frame(first)), (5, image));
     let last = preview.frame(40);
-    preview.previews.update_stream(&source("file:///missing/audio-only-replacement", 41).stream);
+    preview.previews.update_stream(&file(&preview.dir.file("missing-audio-only-replacement"), 41).stream);
     assert_eq!((preview.frame(40), preview.finished().len()), (last, 1), "nothing left to make");
     preview.previews.update_stream(&StreamRequest::default());
     assert!(!preview.previews.is_available());
@@ -426,7 +426,7 @@ fn real_source_change() {
 fn real_decoder_failure() {
     if !has_libmpv() { return; }
     let preview = Preview::real(|_| {});
-    preview.previews.set_source(&file(Path::new("/missing/bloom-test-video.mkv"), 41), false);
+    preview.previews.set_source(&file(&preview.dir.file("missing.mkv"), 41), false);
     preview.request_to(40);
     wait_until("it gave up", || preview.unavailable() == 1);
     assert!(!preview.previews.is_available() && preview.frame(0).is_none());

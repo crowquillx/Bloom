@@ -76,21 +76,26 @@ they call were run here where the tables above say so.
 | `check-mpv-fel-capability.py` | done; checks the Rust pin too | ran |
 | `generate-update-manifest.py`, `generate-release-notes.*`, `publish-release-assets.sh`, `verify-release-artifacts.sh` | untouched | |
 
-## Windows tests to look at
+## Windows tests
 
-The `windows-tests` job blocks a stable release. These tests failed under Wine,
-whose fault some of them may be:
+The `windows-tests` job blocks a stable release. Its first run (2026-12-28, run
+52205003121) passed everything, the UI tests of `bloom` among them, except five
+tests. All five pass under Wine now; the next run on Windows has to confirm it:
 
-- `bloom-player` `another_default_device_opens_the_output_again`: the test did not
-  wait for the first look at the output, which Wine answers late. It waits now,
-  but has not run on Windows since.
-- `bloom-updates` `a_plain_file_is_unsigned`: the answer is invalid, not unsigned.
-- `bloom-http` `cancellation_interrupts_a_blocked_read_at_once`: it takes five
-  seconds. `a_silent_server_runs_into_the_deadline` failed once in three runs.
-- `bloom-mpv` seek previews: `a_stream_refresh_keeps_images`,
-  `real_decoder_failure`, `real_failures_keep_earlier_previews`.
-- `bloom` stops at `SystemTimeToTzSpecificLocalTimeEx`, which Wine lacks, so its
-  tests did not run.
+- `bloom-http` `cancellation_interrupts_a_blocked_read_at_once`: a fault in the
+  app. On Windows a shutdown does not wake a thread that already waits for data,
+  so a cancelled request went on until the server spoke. `CancelIoEx` ends it.
+- `bloom-updates`: the test kept its file open for writing, which Windows does
+  not let the signature check read. `signatures_are_told_apart` now also checks
+  a signed program and a changed copy of it. Under Wine, whose programs are not
+  signed, only the unsigned half runs.
+- `bloom-player` `another_default_device_opens_the_output_again`: its device
+  names had no driver, as they always have in mpv.
+- `bloom-mpv` seek previews `a_stream_refresh_keeps_images` and
+  `real_decoder_failure`: paths that only exist on Unix.
+
+The tests against a running mpv (`real_mpv.rs`, `real_libmpv.rs`) are for Linux,
+so nothing drives the Windows child window yet.
 
 ## To remove with the C++ source
 
