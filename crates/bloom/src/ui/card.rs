@@ -55,7 +55,7 @@ impl<'a> Card<'a> {
         let border = if self.focused { c.border_strong } else { c.border };
         let frame = el().key("art").size(self.width, art_h).radius(m.radius_art);
         let mut frame = match self.art {
-            Some(art) => frame.child(stretch::artwork(art, self.width, m.radius_art, border)),
+            Some(art) => frame.child(stretch::artwork(art, m.radius_art, border)),
             None => frame.fill(c.placeholder).border(1.0, border).group_border(c.border_strong).center().child(u.icon(self.placeholder, m.display, c.placeholder_icon)),
         };
         if self.focused { frame = frame.shadow(m.px(8.0), m.px(26.0), c.shadow); }

@@ -319,7 +319,7 @@ pub fn person_card(app: &Bloom, u: &Ui, key: String, at: usize, role: &str) -> E
     let initials: String = person.name.split_whitespace().filter_map(|word| word.chars().next()).take(2).collect();
     let mut photo = el().key("photo").size(size, size).radius(size / 2.0);
     photo = match pixels(&person.photo) {
-        Some(image) => photo.child(stretch::artwork(image, size, size / 2.0, c.border)),
+        Some(image) => photo.child(stretch::artwork(image, size / 2.0, c.border)),
         None => photo.fill(c.placeholder).border(1.0, c.border).group_border(c.border_strong).center().child(u.title(initials).color(c.text_3)),
     };
     photo = u.ring(photo, size / 2.0).focus_ring_for(key.clone(), m.ring_w, m.ring_gap, c.ring);

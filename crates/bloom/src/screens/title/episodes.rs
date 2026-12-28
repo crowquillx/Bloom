@@ -131,7 +131,7 @@ fn line(u: &Ui, what: Target, title: &Title, e: &Episode) -> El {
     let h = (w * 9.0 / 16.0).round();
     let mut still = el().key("still").size(w, h).radius(m.radius_art);
     still = match pixels(&e.still).or_else(|| pixels(&title.backdrop)) {
-        Some(art) => still.child(stretch::artwork(art, w, m.radius_art, c.border)),
+        Some(art) => still.child(stretch::artwork(art, m.radius_art, c.border)),
         None => still.fill(c.placeholder).border(1.0, c.border).group_border(c.border_strong),
     };
     if e.progress > 0.0 {

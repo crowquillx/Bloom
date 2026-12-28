@@ -80,16 +80,16 @@ pub fn view(app: &Bloom, u: &Ui, since: f64) -> El {
     let picture = |t: &Title, at: f32| {
         let grow = 1.0 + GROWTH * at;
         let (pw, ph) = (w * grow, h * grow);
-        (el().key(format!("saver-{}", t.id)).absolute((w - pw) / 2.0, (h - ph) / 2.0).size(pw, ph), pw)
+        el().key(format!("saver-{}", t.id)).absolute((w - pw) / 2.0, (h - ph) / 2.0).size(pw, ph)
     };
     let mut e = base;
     // The last picture stays under the new one until that has faded in.
     let fade = (part * STAY as f32 / 1.5).min(1.0);
     if turn > 0 && fade < 1.0 {
         let last = pick(&titles, turn - 1);
-        if last.id != title.id && let Some(art) = pixels(&last.backdrop) { let (place, width) = picture(last, 1.0); e = e.child(stretch::covered(place, art, width)); }
+        if last.id != title.id && let Some(art) = pixels(&last.backdrop) { e = e.child(stretch::covered(picture(last, 1.0), art)); }
     }
-    if let Some(art) = pixels(&title.backdrop) { let (place, width) = picture(title, part); e = e.child(stretch::covered(place, art, width).opacity(fade)); }
+    if let Some(art) = pixels(&title.backdrop) { e = e.child(stretch::covered(picture(title, part), art).opacity(fade)); }
     let edge = m.page_x;
     let mut copy = col().gap(m.space_m).max_w(m.px(if m.is_desktop() { 460.0 } else { 760.0 }));
     if !bouncing { copy = copy.child(name(w * 0.3, h * 0.16).0); }

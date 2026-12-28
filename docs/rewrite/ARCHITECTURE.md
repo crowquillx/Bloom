@@ -59,7 +59,7 @@ Only `bloom` may depend on Rune.
 9. **Whatever covers much of the window goes through `ui/stretch.rs`.** Rune's own shader takes an
    integrated GPU 20 ms to cover a 4K screen once. Layers behind a page are painted once, small, in
    `ui/baked.rs`; `stage::backdrop` and `page::ambient` use them. Card pictures are
-   `stretch::artwork`. No gradient or blur over a whole window through
+   `stretch::artwork`, whatever size the picture has. No gradient or blur over a whole window through
    Rune. What an opaque overlay covers is not drawn: the screensaver gives the page an opacity of 0.
 10. **In a list with a soft edge, an element draws one thing.** Rune draws one that has a fill and a
    picture into a layer of its own there. Give each its own element, or leave out what is covered.

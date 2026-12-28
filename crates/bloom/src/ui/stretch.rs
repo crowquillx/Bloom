@@ -5,7 +5,7 @@
 //! shader here only samples, rounds and clips. `El::effect` keeps the places in Rune's order.
 
 use rune::render::{EffectSite, Instance, Kind};
-use rune::{Color, El, Frame, Pixels, SurfaceFit, el, wgpu};
+use rune::{Color, El, Frame, Pixels, el, wgpu};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -53,9 +53,6 @@ impl Known {
     }
 }
 
-/// One much larger than its place needs Rune's smaller copies, or it would flicker.
-fn is_simple(pixels: &Pixels, width: f32) -> bool { pixels.size().0 as f32 <= width * 2.1 && pixels.with_rgba(|_, _, _| ()).is_some() }
-
 fn slot(e: El, mark: u32, pixels: &Pixels, border: Color) -> El {
     KNOWN_PICTURES.with_borrow_mut(|known| known.note(pixels));
     let (id, generation) = pixels.signature();
@@ -70,16 +67,15 @@ pub fn layer(e: El, pixels: &Pixels) -> El { slot(e, LAYER, pixels, Color::TRANS
 /// Makes `e` a small, smooth picture over a sharp one.
 pub fn shade(e: El, pixels: &Pixels) -> El { slot(e, SHADE, pixels, Color::TRANSPARENT) }
 
-/// Lays `pixels` over `e`, `width` points wide, cropped to its shape.
-pub fn covered(e: El, pixels: &Pixels, width: f32) -> El {
-    if is_simple(pixels, width) { slot(e, PICTURE, pixels, Color::TRANSPARENT) } else { e.pixels_fit(pixels, SurfaceFit::Fill) }
-}
+/// Lays `pixels` over `e`, cropped to its shape. Whatever their size: Rune samples pictures it did
+/// not decode itself in the same way, without smaller copies.
+pub fn covered(e: El, pixels: &Pixels) -> El { slot(e, PICTURE, pixels, Color::TRANSPARENT) }
 
 /// Artwork that fills a card with this corner radius, with a hairline around it. The card itself
 /// draws nothing: where a list fades out, whatever has several layers is drawn twice.
-pub fn artwork(pixels: &Pixels, width: f32, radius: f32, border: Color) -> El {
+pub fn artwork(pixels: &Pixels, radius: f32, border: Color) -> El {
     let e = el().key("artwork").absolute(0.0, 0.0).w_full().h_full().radius(radius);
-    if is_simple(pixels, width) { slot(e, PICTURE, pixels, border) } else { e.pixels_fit(pixels, SurfaceFit::Fill).border(1.0, border) }
+    slot(e, PICTURE, pixels, border)
 }
 
 fn named(data: [f32; 4]) -> u32 { data[0].to_bits() }
@@ -331,6 +327,16 @@ mod tests {
         assert_eq!(cover((1600, 900), (1920.0, 1080.0)), [0.0, 0.0, 1.0, 1.0]);
         assert_eq!(cover((200, 100), (100.0, 100.0)), [0.25, 0.0, 0.5, 1.0]);
         assert_eq!(cover((100, 200), (100.0, 100.0)), [0.0, 0.25, 1.0, 0.5]);
+    }
+
+    /// Rune's own shader costs an integrated GPU several times as much.
+    #[test]
+    fn a_large_picture_on_a_small_card_is_drawn_here_too() {
+        let art = Pixels::from_rgba(480, 720, vec![255; 480 * 720 * 4]);
+        let view = |art: &Pixels, _: &mut rune::Cx<Pixels>| el().size(100.0, 150.0).child(artwork(art, 8.0, Color::BLACK));
+        let mut rt = rune::Runtime::new(art, view, (200.0, 200.0), rune::Env::default());
+        rt.frame(0.0);
+        assert_eq!(rt.effect_slots().map(|slot| slot.mark).collect::<Vec<_>>(), [PICTURE]);
     }
 
     #[test]

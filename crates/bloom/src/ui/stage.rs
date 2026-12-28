@@ -26,7 +26,7 @@ pub fn backdrop(u: &Ui, art: Option<(&str, &Pixels)>, stage: Stage) -> El {
     let picture = art.and_then(|(id, art)| Some((id, if hero { art.clone() } else { baked::art(c, art, (w, h))? })));
     if let Some((id, picture)) = picture {
         let place = band().key(format!("stage-{id}"));
-        let mut image = if hero { stretch::covered(place, &picture, w) } else { stretch::layer(place, &picture) };
+        let mut image = if hero { stretch::covered(place, &picture) } else { stretch::layer(place, &picture) };
         if !hero { image = image.opacity(c.ambient_art); }
         if u.animate { image = image.transition(rune::Transition::opacity()); }
         e = e.child(image);
