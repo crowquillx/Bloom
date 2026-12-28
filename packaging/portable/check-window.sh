@@ -21,9 +21,10 @@ finish() {
 }
 trap finish EXIT
 
-# Xvfb picks a free display and reports its number.
+# Xvfb picks a free display and reports its number. Without -noreset it restarts when xwininfo, its
+# only client, leaves, and drops Bloom if that connects just then.
 mkfifo "$WORK/display"
-Xvfb -displayfd 3 -screen 0 1280x800x24 -nolisten tcp 3> "$WORK/display" 2> "$WORK/xvfb.log" &
+Xvfb -displayfd 3 -noreset -screen 0 1280x800x24 -nolisten tcp 3> "$WORK/display" 2> "$WORK/xvfb.log" &
 pids+=($!)
 read -r number < "$WORK/display"
 export DISPLAY=":$number"

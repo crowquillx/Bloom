@@ -56,12 +56,15 @@ runCommand "bloom-release-smoke"
     }
 
     echo "== X11"
-    Xvfb :77 -screen 0 1280x800x24 -nolisten tcp &
+    # Xvfb reports its display once it takes connections. Without -noreset it restarts when
+    # xwininfo, its only client, leaves, and drops Bloom if that connects just then.
+    mkfifo "$TMPDIR/display"
+    Xvfb -displayfd 3 -noreset -screen 0 1280x800x24 -nolisten tcp 3> "$TMPDIR/display" &
     server=$!
-    for _ in $(seq 60); do [ -S /tmp/.X11-unix/X77 ] && break; sleep 0.5; done
-    env -u WAYLAND_DISPLAY DISPLAY=:77 ${bloom}/bin/bloom --test-mode &
+    read -r number < "$TMPDIR/display"
+    env -u WAYLAND_DISPLAY DISPLAY=":$number" ${bloom}/bin/bloom --test-mode &
     pid=$!
-    has_window() { DISPLAY=:77 xwininfo -root -tree | grep -F '"Bloom"'; }
+    has_window() { DISPLAY=":$number" xwininfo -root -tree | grep -F '"Bloom"'; }
     wait_for "$pid" has_window
     wait_for "$pid" has_loaded "$pid" libX11.so.6 libxkbcommon.so.0 libxkbcommon-x11.so.0 libXcursor.so.1 libXi.so.6 libvulkan.so.1
     kill -KILL "$pid"; wait "$pid" || true
