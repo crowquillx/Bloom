@@ -184,6 +184,19 @@ fn connect(addresses: &[SocketAddr], limits: &Limits) -> Result<TcpStream, Error
 #[derive(Debug)]
 pub(crate) struct Socket { stream: Arc<TcpStream>, buffers: LazyBuffers }
 
+/// Ends the call another thread is blocked in, and every later one.
+fn interrupt(stream: &TcpStream) {
+    let _ = stream.shutdown(Shutdown::Both);
+    // On Windows a shutdown only refuses new calls; one that already waits goes on waiting.
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawSocket;
+        // SAFETY: the socket is open for as long as `stream` is borrowed, and without an
+        // `OVERLAPPED` the call takes no other pointer.
+        unsafe { windows_sys::Win32::System::IO::CancelIoEx(stream.as_raw_socket() as _, std::ptr::null()); }
+    }
+}
+
 /// Repeats one socket call until it does something, within the current limits.
 fn io_within_limits(
     stream: &Arc<TcpStream>, set_timeout: fn(&TcpStream, Option<Duration>) -> io::Result<()>,
@@ -191,7 +204,7 @@ fn io_within_limits(
 ) -> Result<usize, Error> {
     let limits = Limits::current();
     let stop = stream.clone();
-    let _hook = limits.cancel.on_cancel(move || { let _ = stop.shutdown(Shutdown::Both); });
+    let _hook = limits.cancel.on_cancel(move || interrupt(&stop));
     loop {
         set_timeout(stream, limits.left()?)?;
         match call(stream) {
