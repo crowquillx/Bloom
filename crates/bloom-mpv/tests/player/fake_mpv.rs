@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-const FEL_VERSION: &str = "mpv v0.41.0-1200-gdde067107 Copyright \u{a9} 2000-2026 mpv/MPlayer/mplayer2 projects\n\
-libplacebo version: v7.376.0\nFFmpeg version: 9.0.2\nFFmpeg library versions:\n   libavcodec      63.1.102\n   libavformat     63.1.102\n";
+const FEL_VERSION: &str = "mpv v0.42.0-269-gafd386480 Copyright \u{a9} 2000-2026 mpv/MPlayer/mplayer2 projects\n\
+libplacebo version: v7.414.0\nFFmpeg version: 9.0.2\nFFmpeg library versions:\n   libavcodec      63.1.102\n   libavformat     63.1.102\n";
 const PRE_FEL_VERSION: &str = "mpv v0.41.0 Copyright \u{a9} 2000-2025 mpv/MPlayer/mplayer2 projects\n built on Jan  1 1980 00:00:00\n\
 libplacebo version: v7.360.1\nFFmpeg version: 8.1\nFFmpeg library versions:\n   libavcodec      62.28.100\n";
 
@@ -88,7 +88,7 @@ fn serve(socket: &UnixStream, args: &[String], first: bool) {
             }
             Some("get_property") if has("--fake-answer-properties") => {
                 let data = match command[1].as_str() {
-                    Some("mpv-version") => json!("mpv v0.41.0-1200-gdde067107"),
+                    Some("mpv-version") => json!("mpv v0.42.0-269-gafd386480"),
                     Some("vo-passes") => json!({"fresh": [{"desc": "decoding (dovi) + enhancement layer"}]}),
                     _ => Value::Null,
                 };

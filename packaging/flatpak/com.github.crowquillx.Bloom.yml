@@ -36,7 +36,7 @@ modules:
     sources:
       - type: git
         url: https://github.com/mpv-player/mpv.git
-        commit: dde0671072723c311df874a32dc4e48b5197ca62
+        commit: afd386480c27e8556e9fdef503a9ca82ab754d4f
     post-install:
       # Fail the build if the runtime cannot parse the FEL option.
       - /app/bin/mpv --no-config --vf=format=dolbyvision=yes:enhancement-layer=yes --version
@@ -109,7 +109,7 @@ modules:
           - type: archive
             url: https://github.com/libass/libass/releases/download/0.17.4/libass-0.17.4.tar.xz
             sha256: 78f1179b838d025e9c26e8fef33f8092f65611444ffa1bfc0cfac6a33511a05a
-      # libplacebo API >= 370 (FEL composition) is not in a release yet.
+      # The revision in the Windows SDK, for the same picture on every platform.
       - name: libplacebo
         buildsystem: meson
         config-opts:
@@ -122,7 +122,7 @@ modules:
         sources:
           - type: git
             url: https://github.com/haasn/libplacebo.git
-            commit: 0df80ae5229e8e520c0fa4e3d666098a3ffa1cbc
+            commit: bd819969bc5de677e9ed01bba984d8799a7ea04e
   # The toolchain pinned in packaging/dependencies.json, only for the build.
   - name: rust
     buildsystem: simple
@@ -145,7 +145,7 @@ modules:
         CARGO_HOME: /run/build/bloom/cargo-home
         BLOOM_BUILD_CHANNEL: stable
         BLOOM_BUILD_ID: ''
-        BLOOM_PINNED_MPV_DESCRIBE: v0.41.0-1200-gdde067107
+        BLOOM_PINNED_MPV_DESCRIBE: v0.42.0-269-gafd386480
     build-commands:
       - cargo build --release --frozen --package bloom --jobs "$FLATPAK_BUILDER_N_JOBS"
       - bash packaging/linux/install.sh target/release/bloom /app

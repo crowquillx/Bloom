@@ -219,7 +219,7 @@ fn property_snapshot_collects_replies_by_id() {
     wait_until("the snapshot arrived", || snapshots().len() == 1);
     let (stage, properties) = snapshots().remove(0);
     assert_eq!(stage, DiagnosticStage::Startup);
-    assert_eq!(properties["mpv-version"], "mpv v0.41.0-1200-gdde067107");
+    assert_eq!(properties["mpv-version"], "mpv v0.42.0-269-gafd386480");
     assert!(properties.contains_key("vo-passes"));
     // Failed replies are left out rather than reported as empty values.
     assert!(!properties.contains_key("hwdec-current"));

@@ -330,7 +330,7 @@ suite locally with the commands above when touching Windows-specific code. Both
 jobs share the setup in `.github/actions/windows-build`: the Rust toolchain
 pinned in `packaging/dependencies.json`, sccache, and the mpv SDK archive.
 
-The current SDK is `20261017-git-dde0671072`. The build verifies its archive
+The current SDK is `20261210-git-afd386480c`. The build verifies its archive
 SHA-256, ignores stale cached extractions, and checks the DLL's compiled FEL
 support. Packaging checks the staged runtime again and writes
 `mpv-provenance.json`. Exact mpv/FFmpeg/libplacebo revisions and SDK retention

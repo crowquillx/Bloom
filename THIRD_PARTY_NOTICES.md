@@ -10,16 +10,16 @@ libmpv / mpv
 - Bloom uses mpv/libmpv for playback.
 - Windows distribution artifacts may bundle a `libmpv` runtime DLL.
 - CI currently sources Windows libmpv SDK/runtime from:
-  - https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261017/mpv-dev-x86_64-20261017-git-dde0671072.7z
+  - https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261210/mpv-dev-x86_64-20261210-git-afd386480c.7z
 - Upstream mpv project:
   - https://mpv.io/
   - https://github.com/mpv-player/mpv
 
 Licensing for bundled libmpv
-- Bloom CI and the Windows auto-fetch helper use the pinned `mpv-dev-x86_64-20261017-git-dde0671072.7z` SDK artifact from the source above.
-- Its SHA-256 is `d6638b2b40561e6071627f39ad60a38e15721dc87a49f244b897911ea2edfd9f`.
-- That SDK includes mpv `v0.41.0-1200-gdde067107`, FFmpeg `N-127602-g2d49d0e62`, and libplacebo `v7.376.0 (v7.360.0-171-g0df80ae-dirty)`.
-- Linux packages build mpv commit `dde0671072723c311df874a32dc4e48b5197ca62`, libplacebo commit `0df80ae5229e8e520c0fa4e3d666098a3ffa1cbc`, and FFmpeg `9.0.2`. Source locations and hashes are in `packaging/dependencies.json`, `nix/mpv-stack.nix`, and the Flatpak manifest.
+- Bloom CI and the Windows auto-fetch helper use the pinned `mpv-dev-x86_64-20261210-git-afd386480c.7z` SDK artifact from the source above.
+- Its SHA-256 is `9f7cb0c52e4e1297aa5ab2e33fe59273b81646a8d93b9361042d8d4c875d3af5`.
+- That SDK includes mpv `v0.42.0-269-gafd386480`, FFmpeg `N-129782-ga08586ab6`, and libplacebo `v7.414.0 (v7.387.0-254-gbd81996-dirty)`.
+- Linux packages build mpv commit `afd386480c27e8556e9fdef503a9ca82ab754d4f`, libplacebo commit `bd819969bc5de677e9ed01bba984d8799a7ea04e`, and FFmpeg `9.0.2`. Source locations and hashes are in `packaging/dependencies.json`, `nix/mpv-stack.nix`, and the Flatpak manifest.
 - mpv/libmpv licensing details are defined by the upstream artifact and its included license files.
 - When redistributing Bloom binaries that bundle libmpv, include the corresponding upstream license texts/notices provided with that libmpv artifact.
 

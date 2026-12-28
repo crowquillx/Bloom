@@ -35,7 +35,7 @@ fn runtime_probe_detects_enhancement_layer_support() {
     let (probe, _) = probed(ProbeOptions::default(), &["--fake-probe=el"]);
     let info = probe.result().unwrap();
     assert_eq!(info.format_filter, FormatFilterSupport::DolbyVisionAndEnhancementLayer);
-    assert_eq!(info.mpv_version.as_deref(), Some("mpv v0.41.0-1200-gdde067107"));
+    assert_eq!(info.mpv_version.as_deref(), Some("mpv v0.42.0-269-gafd386480"));
     assert_eq!(info.libavcodec_version, Some((63, 1, 102)));
     assert_eq!(info.executable, Some(this_program().into()));
     // Probing the same executable again does nothing.

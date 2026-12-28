@@ -371,7 +371,7 @@ that `current-ao` stays the sound server's driver. Check that the system's own
 routing, per-application volume and sink settings still apply.
 
 Validation performed for this change on 2026-10-18, Linux, PipeWire 1.6.9, the
-pinned mpv `v0.41.0-1200-gdde067107` over IPC, output muted:
+mpv pinned then, `v0.41.0-1200-gdde067107`, over IPC, output muted:
 
 | Check | Result |
 | --- | --- |

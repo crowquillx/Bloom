@@ -22,10 +22,10 @@ libplacebo enhancement-layer renderer. A version string or source commit alone
 does not establish these capabilities.
 
 The pinned mpv code has an
-[EL splitter](https://github.com/mpv-player/mpv/blob/dde0671072723c311df874a32dc4e48b5197ca62/demux/dovi_split.c)
+[EL splitter](https://github.com/mpv-player/mpv/blob/afd386480c27e8556e9fdef503a9ca82ab754d4f/demux/dovi_split.c)
 that requires `dovi_split`. FFmpeg introduced that filter at libavcodec
 `62.36.100`; FFmpeg 9.0 is the first release that includes it. The
-[gpu-next path](https://github.com/mpv-player/mpv/blob/dde0671072723c311df874a32dc4e48b5197ca62/video/out/vo_gpu_next.c)
+[gpu-next path](https://github.com/mpv-player/mpv/blob/afd386480c27e8556e9fdef503a9ca82ab754d4f/video/out/vo_gpu_next.c)
 needs libplacebo API 367 for the EL frame and API 370 for its metadata mapping.
 Bloom requires API 370 or newer. mpv can build against libplacebo `7.360.1`
 while omitting this renderer path.
@@ -34,14 +34,14 @@ while omitting this renderer path.
 
 | Component | Exact pin |
 | --- | --- |
-| mpv, all packaged targets | `dde0671072723c311df874a32dc4e48b5197ca62`, describe `v0.41.0-1200-gdde067107` |
-| Windows SDK | shinchiro `mpv-dev-x86_64-20261017-git-dde0671072.7z` |
-| Windows SDK SHA-256 | `d6638b2b40561e6071627f39ad60a38e15721dc87a49f244b897911ea2edfd9f` |
-| Windows FFmpeg | `N-127602-g2d49d0e62`, commit `2d49d0e62438507f40409a4d5ca978563202dcf3` |
-| Windows libplacebo | `v7.376.0 (v7.360.0-171-g0df80ae-dirty)`, as reported by the DLL |
-| Linux libplacebo | `0df80ae5229e8e520c0fa4e3d666098a3ffa1cbc`, API 376 |
+| mpv, all packaged targets | `afd386480c27e8556e9fdef503a9ca82ab754d4f`, describe `v0.42.0-269-gafd386480` |
+| Windows SDK | shinchiro `mpv-dev-x86_64-20261210-git-afd386480c.7z` |
+| Windows SDK SHA-256 | `9f7cb0c52e4e1297aa5ab2e33fe59273b81646a8d93b9361042d8d4c875d3af5` |
+| Windows FFmpeg | `N-129782-ga08586ab6`, commit `a08586ab61540afbf523538f6896af8969a22483` |
+| Windows libplacebo | `v7.414.0 (v7.387.0-254-gbd81996-dirty)`, as reported by the DLL |
+| Linux libplacebo | `bd819969bc5de677e9ed01bba984d8799a7ea04e`, API 414 |
 | Linux FFmpeg | `9.0.2` |
-| Nix package | `mpv-0.41.0-unstable-2026-10-16`, defined in `nix/mpv-stack.nix` |
+| Nix package | `mpv-0.42.0-unstable-2026-12-06`, defined in `nix/mpv-stack.nix` |
 
 Windows uses the headers, import library, and DLL from one SDK extraction.
 Both download URLs require the same archive SHA-256. The Bloom mirror URL is a
@@ -130,12 +130,12 @@ native Dolby Vision HDMI signaling or set a fixed peak luminance.
 | --- | --- |
 | Windows `win-libmpv` | Uses gpu-next and the verified DLL. Display, driver, and decoder behavior still require Windows runtime validation. |
 | `external-mpv-ipc` | Uses the selected executable. gpu-next can apply DV/FEL with a compatible stack. Older or custom runtimes can have less support. |
-| Experimental `linux-libmpv-opengl` | Links the new libmpv, but its current `vo=libmpv` render API uses the legacy renderer. It cannot apply DV reshaping or FEL. Bloom reports this renderer limit. |
+| Experimental `linux-libmpv-opengl` | Loads the pinned libmpv and draws through its software render API. That cannot apply DV reshaping or FEL. Bloom reports this renderer limit. |
 
 Linux Wayland still defaults to external mpv. Embedded Linux remains an
 explicit validation option, and its existing fallback behavior is unchanged.
-Supporting FEL within that render API needs upstream renderer support or a
-separate backend change. This change does not replace Bloom's backend design.
+mpv's OpenGL render API uses the gpu-next renderer by default since client API
+2.7. FEL there needs Bloom to move this backend from the software API to it.
 
 ## Runtime checks and diagnostics
 

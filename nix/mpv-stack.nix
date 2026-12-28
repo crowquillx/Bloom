@@ -41,7 +41,7 @@ let
       owner = "haasn";
       repo = "libplacebo";
       rev = pins.libplacebo_revision;
-      hash = "sha256-NVNDdkBop62ZXZd0r5n8RJb/pfqYvEtZUuFTT260SyY=";
+      hash = "sha256-dzBpToS8QIKnAbppZOMXB1QSgxGyXaj0Oz5VU5Esy70=";
     };
   });
 
@@ -56,7 +56,7 @@ let
           owner = "mpv-player";
           repo = "mpv";
           rev = pins.source_revision;
-          hash = "sha256-e1+5J6daBdOnFv6FoRbWVt8BblRqtrOaRdZJxp6u6Xo=";
+          hash = "sha256-NKsSHivE+sf2TQ4EMJLUhEXDrWt3xiD2R0kIP42SXUw=";
         };
 
         # Tarballs carry no git metadata; record the exact `git describe` so

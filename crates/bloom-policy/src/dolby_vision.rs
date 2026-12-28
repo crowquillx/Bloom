@@ -271,9 +271,9 @@ impl RendererKind {
 /// What is known about the mpv in use.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct MpvRuntime<'a> {
-    /// `9.0.2`, or `N-127602-g2d49d0e62` for a snapshot.
+    /// `9.0.2`, or `N-129782-ga08586ab6` for a snapshot.
     pub ffmpeg_version: Option<&'a str>,
-    /// `v7.376.0 (...)`.
+    /// `v7.414.0 (...)`.
     pub libplacebo_version: Option<&'a str>,
     pub libavcodec_version: Option<Version>,
     pub format_filter: FormatFilterSupport,
@@ -417,7 +417,7 @@ fn renderer_capability(renderer: RendererKind, reasons: &mut Vec<String>) -> Cap
     capability
 }
 
-/// `v7.376.0 (...)` is API 376.
+/// `v7.414.0 (...)` is API 414.
 pub fn libplacebo_api(version: &str) -> Option<u32> {
     let version = version.trim();
     let (_, rest) = leading_number(version.strip_prefix('v').unwrap_or(version))?;

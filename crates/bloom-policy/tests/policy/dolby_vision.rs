@@ -147,10 +147,10 @@ fn detects_filters_that_strip_dolby_vision() {
 fn reads_library_versions() {
     assert_eq!(libplacebo_api("v7.360.1"), Some(360));
     assert_eq!(
-        libplacebo_api("v7.376.0 (v7.360.0-171-g0df80ae-dirty)"),
-        Some(376)
+        libplacebo_api("v7.414.0 (v7.387.0-254-gbd81996-dirty)"),
+        Some(414)
     );
-    assert_eq!(ffmpeg_release("N-127602-g2d49d0e62"), None);
+    assert_eq!(ffmpeg_release("N-129782-ga08586ab6"), None);
     assert_eq!(ffmpeg_release("n9.0.2"), Some((9, 0, 2)));
 }
 
@@ -160,7 +160,7 @@ fn evaluates_fel_capability_by_component() {
     let gpu_next = |runtime: MpvRuntime| FelCapability::evaluate(&runtime, RendererKind::GpuNext);
     let pinned = MpvRuntime {
         ffmpeg_version: Some("9.0.2"),
-        libplacebo_version: Some("v7.376.0"),
+        libplacebo_version: Some("v7.414.0"),
         libavcodec_version: Some((63, 1, 102)),
         format_filter: BOTH,
         matches_packaged_stack: true,
@@ -201,7 +201,7 @@ fn evaluates_fel_capability_by_component() {
     for (packaged, expected) in [(false, Unknown), (true, Supported)] {
         let runtime = MpvRuntime {
             libavcodec_version: None,
-            ffmpeg_version: Some("N-127602-g2d49d0e62"),
+            ffmpeg_version: Some("N-129782-ga08586ab6"),
             matches_packaged_stack: packaged,
             ..pinned
         };

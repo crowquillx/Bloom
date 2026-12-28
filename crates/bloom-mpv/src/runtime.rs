@@ -25,7 +25,7 @@ pub fn renderer_for_args(args: &[String]) -> RendererKind {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MpvRuntimeInfo {
     pub backend: String,
-    /// For example `mpv v0.41.0-1200-gdde067107`.
+    /// For example `mpv v0.42.0-269-gafd386480`.
     pub mpv_version: Option<String>,
     pub ffmpeg_version: Option<String>,
     pub libplacebo_version: Option<String>,
@@ -132,9 +132,9 @@ mod tests {
 
     #[test]
     fn runtime_versions_win_over_build_versions() {
-        let info = parse_version_output("mpv v0.41.0-1200-gdde067107 Copyright © 2000-2026 mpv\nlibplacebo version: v7.376.0 (v7.360.0-171-g0df80ae)\nFFmpeg version: 8.0 (runtime 9.0.2)\nFFmpeg library versions:\n   libavutil 60.1.1\n   libavcodec      62.1.1 (runtime 63.1.102)\n");
-        assert_eq!(info.mpv_version.as_deref(), Some("mpv v0.41.0-1200-gdde067107"));
-        assert_eq!(info.libplacebo_version.as_deref(), Some("v7.376.0 (v7.360.0-171-g0df80ae)"));
+        let info = parse_version_output("mpv v0.42.0-269-gafd386480 Copyright © 2000-2026 mpv\nlibplacebo version: v7.414.0 (v7.387.0-254-gbd81996)\nFFmpeg version: 8.0 (runtime 9.0.2)\nFFmpeg library versions:\n   libavutil 60.1.1\n   libavcodec      62.1.1 (runtime 63.1.102)\n");
+        assert_eq!(info.mpv_version.as_deref(), Some("mpv v0.42.0-269-gafd386480"));
+        assert_eq!(info.libplacebo_version.as_deref(), Some("v7.414.0 (v7.387.0-254-gbd81996)"));
         assert_eq!(info.ffmpeg_version.as_deref(), Some("9.0.2"));
         assert_eq!(info.libavcodec_version, Some((63, 1, 102)));
         assert_eq!(parse_version_output("nonsense"), MpvRuntimeInfo::default());
