@@ -140,6 +140,8 @@ struct State {
     /// See [`DisplayManager::player_must_send_hdr`].
     hdr_unasked: bool,
     closed: bool,
+    /// Counts [`DisplayManager::cancel_pending`], so that a [`DisplayClaim`] from before one is void.
+    cancels: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -151,6 +153,13 @@ impl State {
         self.original_hdr = (switch.requested != original).then_some(original);
     }
 
+    /// The same for a switch that may or may not have happened. What may still have to go back stays.
+    fn track_unclear_hdr(&mut self, switch: HdrSwitch) {
+        if self.original_hdr.is_none() { self.track_hdr(switch); }
+    }
+
+    fn is_void(&self, claim: Option<u64>) -> bool { self.closed || claim.is_some_and(|claim| claim != self.cancels) }
+
     fn keep_mode(&mut self, screen: &Screen) {
         let Some(mode) = &screen.mode else { return };
         self.original_mode.get_or_insert_with(|| mode.clone());
@@ -158,7 +167,7 @@ impl State {
     }
 
     fn cancel(&mut self) {
-        if let Some(switch) = self.pending_hdr.take() { self.track_hdr(switch); }
+        if let Some(switch) = self.pending_hdr.take() { self.track_unclear_hdr(switch); }
         if self.diagnostics.active.take().is_some() { self.diagnostics.cancelled += 1; }
         self.diagnostics.generation += 1;
         if let Some(running) = self.running.take() { running.cancel(); }
@@ -173,7 +182,25 @@ impl State {
     }
 }
 
-/// One operation's claim on the display.
+/// How a desktop took a request.
+enum Answer {
+    Switched(Screen),
+    /// It shows the screen as it was.
+    Refused(String),
+    /// It cannot be asked any more, so the screen may have changed.
+    Unclear(String),
+}
+
+impl Answer {
+    fn into_result(self) -> Result<Screen, DisplayError> {
+        match self {
+            Self::Switched(screen) => Ok(screen),
+            Self::Refused(reason) | Self::Unclear(reason) => Err(DisplayError::Failed(reason)),
+        }
+    }
+}
+
+/// One operation's hold on the display.
 struct Turn { operation: DisplayOperation, generation: u64, started: Instant, cancel: Cancel }
 
 impl DisplayManager {
@@ -194,15 +221,17 @@ impl DisplayManager {
 
     /// Remembers the rate to return to. Call it before switching HDR, which may change the mode.
     /// Only the first call before a restore counts.
-    pub fn capture_original_refresh_rate(&self) {
+    pub fn capture_original_refresh_rate(&self) { self.capture_rate(None); }
+
+    fn capture_rate(&self, claim: Option<u64>) {
         let desktop = {
             let state = self.lock();
-            if state.original_rate.is_some() { return; }
+            if state.original_rate.is_some() || state.is_void(claim) { return; }
             self.desktop_without(&state.settings.refresh_rate_command)
         };
         if let Some(desktop) = desktop {
             match self.look(&Cancel::default(), desktop) {
-                Ok(screen) => self.lock().keep_mode(&screen),
+                Ok(screen) => { let mut state = self.lock(); if !state.is_void(claim) { state.keep_mode(&screen); } }
                 Err(error) => log::warn!("cannot tell the display's original mode: {error}"),
             }
             return;
@@ -213,12 +242,15 @@ impl DisplayManager {
         let current = if self.baseline > 0.0 && native::is_hdr_enabled() { self.baseline } else { current };
         if current <= 0.0 { log::warn!("cannot tell the display's original refresh rate"); return; }
         log::info!("original refresh rate is {current} Hz");
-        self.lock().original_rate.get_or_insert(current);
+        let mut state = self.lock();
+        if !state.is_void(claim) { state.original_rate.get_or_insert(current); }
     }
 
-    pub fn set_hdr(&self, enabled: bool) -> Result<(), DisplayError> {
+    pub fn set_hdr(&self, enabled: bool) -> Result<(), DisplayError> { self.switch_hdr(None, enabled) }
+
+    fn switch_hdr(&self, claim: Option<u64>, enabled: bool) -> Result<(), DisplayError> {
         let operation = if enabled { DisplayOperation::EnableHdr } else { DisplayOperation::RestoreHdr };
-        let turn = self.begin(operation)?;
+        let turn = self.begin(operation, claim)?;
         let desktop = {
             let mut state = self.lock();
             state.hdr_unasked = false;
@@ -240,17 +272,29 @@ impl DisplayManager {
             if cfg!(windows) || !command.is_empty() { state.pending_hdr = Some(switch); }
             (switch, command)
         };
+        // Windows may have switched one display and failed at the next. A command that says it failed
+        // is believed.
         let result = if cfg!(windows) && command.is_empty() { self.set_native_hdr(&turn, switch) }
-            else { self.run_command(&turn, &command).map(|()| switch) };
+            else {
+                let result = self.run_command(&turn, &command);
+                if matches!(result, Err(DisplayError::Failed(_))) { self.forget_pending_hdr(&turn); }
+                result.map(|()| switch)
+            };
         self.finish_hdr(&turn, result)
+    }
+
+    /// The running switch is known not to have happened.
+    fn forget_pending_hdr(&self, turn: &Turn) {
+        let mut state = self.lock();
+        if state.diagnostics.generation == turn.generation { state.pending_hdr = None; }
     }
 
     fn finish_hdr(&self, turn: &Turn, result: Result<HdrSwitch, DisplayError>) -> Result<(), DisplayError> {
         self.finish(turn, result, |state, result| {
             match (result, state.pending_hdr.take()) {
                 (Ok(switch), _) => state.track_hdr(*switch),
-                // Asked, so it may still have switched just before it was given up.
-                (Err(DisplayError::TimedOut), Some(switch)) => state.track_hdr(switch),
+                // Asked, so it may have switched all the same.
+                (Err(DisplayError::TimedOut | DisplayError::Failed(_)), Some(switch)) => state.track_unclear_hdr(switch),
                 _ => {}
             }
         }).map(drop)
@@ -284,18 +328,26 @@ impl DisplayManager {
     fn change(
         &self, turn: &Turn, desktop: Arc<dyn Desktop>, screen: String,
         ask: impl FnOnce(&dyn Desktop) -> Result<(), String> + Send + 'static, done: impl Fn(&Screen) -> bool + Send + 'static,
-    ) -> Result<Screen, DisplayError> {
+    ) -> Result<Answer, DisplayError> {
         // Short of the operation's own deadline, so that a refusal is not taken for a hang.
         let patience = self.options.deadline.mul_f64(0.6);
         worker::run(&turn.cancel, self.options.deadline, move |guard| {
             worker::check(guard)?;
-            ask(&*desktop).map_err(DisplayError::Failed)?;
+            let refusal = ask(&*desktop).err();
             let until = Instant::now() + patience;
             loop {
                 worker::check(guard)?;
-                let now = desktop.screens().map_err(DisplayError::Failed)?.into_iter().find(|now| now.name == screen);
-                if let Some(now) = now.filter(&done) { return Ok(now); }
-                if Instant::now() >= until { return Err(DisplayError::Failed(format!("{screen} did not switch"))); }
+                let seen = desktop.screens().map(|screens| screens.into_iter().find(|now| now.name == screen));
+                if let Ok(Some(now)) = &seen && done(now) { return Ok(Answer::Switched(now.clone())); }
+                // A desktop can be out of reach for a moment while it switches.
+                if refusal.is_some() || Instant::now() >= until {
+                    let reason = refusal.unwrap_or_else(|| format!("{screen} did not switch"));
+                    return Ok(match seen {
+                        Ok(Some(_)) => Answer::Refused(reason),
+                        Ok(None) => Answer::Unclear(reason),
+                        Err(error) => Answer::Unclear(format!("{reason}: {error}")),
+                    });
+                }
                 std::thread::sleep(worker::SETTLE_POLL);
             }
         })
@@ -303,8 +355,9 @@ impl DisplayManager {
 
     fn set_desktop_hdr(&self, turn: &Turn, desktop: Arc<dyn Desktop>, enabled: bool) -> Result<(), DisplayError> {
         let mut switch = HdrSwitch { requested: enabled, before: false };
-        let announced = desktop.announces_hdr();
         let result = self.look(&turn.cancel, desktop.clone()).and_then(|screen| {
+            let asked = desktop.clone();
+            let announced = worker::run(&turn.cancel, self.options.deadline, move |_| Ok(asked.announces_hdr()))?;
             {
                 let mut state = self.lock();
                 if state.diagnostics.generation != turn.generation { return Err(DisplayError::Superseded); }
@@ -321,7 +374,9 @@ impl DisplayManager {
             log::info!("HDR {} for {}", if enabled { "on" } else { "off" }, screen.name);
             let name = screen.name.clone();
             let done = move |now: &Screen| matches!(now.hdr, Hdr::On | Hdr::Automatic) == enabled;
-            let now = self.change(turn, desktop, screen.name, move |desktop| desktop.set_hdr(&name, enabled), done)?;
+            let answer = self.change(turn, desktop, screen.name, move |desktop| desktop.set_hdr(&name, enabled), done)?;
+            if matches!(answer, Answer::Refused(_)) { self.forget_pending_hdr(turn); }
+            let now = answer.into_result()?;
             self.lock().hdr_unasked = enabled && (now.hdr == Hdr::Automatic || !announced);
             Ok(switch)
         });
@@ -349,7 +404,7 @@ impl DisplayManager {
 
     fn set_desktop_mode(&self, turn: &Turn, desktop: Arc<dyn Desktop>, screen: String, mode: &Mode) -> Result<(), DisplayError> {
         let (name, asked, wanted) = (screen.clone(), mode.clone(), mode.clone());
-        self.change(turn, desktop, screen, move |desktop| desktop.set_mode(&name, &asked), move |now| now.mode.as_ref() == Some(&wanted)).map(drop)
+        self.change(turn, desktop, screen, move |desktop| desktop.set_mode(&name, &asked), move |now| now.mode.as_ref() == Some(&wanted))?.into_result().map(drop)
     }
 
     fn restore_desktop_mode(&self, turn: &Turn, desktop: Arc<dyn Desktop>) -> Result<(), DisplayError> {
@@ -366,8 +421,10 @@ impl DisplayManager {
     /// The screen that was switched, when the player could also open on another one.
     pub fn player_screen(&self) -> Option<String> { let state = self.lock(); state.screen.clone().filter(|_| state.several_screens && state.needs_restore()) }
 
-    pub fn set_refresh_rate(&self, hz: f64) -> Result<RefreshSwitch, DisplayError> {
-        let turn = self.begin(DisplayOperation::SetRefreshRate)?;
+    pub fn set_refresh_rate(&self, hz: f64) -> Result<RefreshSwitch, DisplayError> { self.change_rate(None, hz) }
+
+    fn change_rate(&self, claim: Option<u64>, hz: f64) -> Result<RefreshSwitch, DisplayError> {
+        let turn = self.begin(DisplayOperation::SetRefreshRate, claim)?;
         let result = self.switch_rate(&turn, hz);
         self.finish(&turn, result, |state, result| {
             if let Ok(RefreshSwitch { changed: true, .. }) = result { state.rate_changed = true; }
@@ -395,8 +452,10 @@ impl DisplayManager {
     }
 
     /// Returns to the captured rate. A failure keeps it, so the restore can be tried again.
-    pub fn restore_refresh_rate(&self) -> Result<(), DisplayError> {
-        let turn = self.begin(DisplayOperation::RestoreRefreshRate)?;
+    pub fn restore_refresh_rate(&self) -> Result<(), DisplayError> { self.bring_rate_back(None) }
+
+    fn bring_rate_back(&self, claim: Option<u64>) -> Result<(), DisplayError> {
+        let turn = self.begin(DisplayOperation::RestoreRefreshRate, claim)?;
         let (needed, target, command, desktop) = {
             let state = self.lock();
             let target = state.original_rate.unwrap_or(self.baseline);
@@ -413,8 +472,16 @@ impl DisplayManager {
         })
     }
 
-    /// Abandons the running operation. Its command is dead when this returns.
-    pub fn cancel_pending(&self) { self.lock().cancel(); }
+    /// Abandons the running operation and voids every [`DisplayClaim`]. Its command is dead when this
+    /// returns, and what [`needs_hdr_restore`](Self::needs_hdr_restore) says includes it.
+    pub fn cancel_pending(&self) {
+        let mut state = self.lock();
+        state.cancels += 1;
+        state.cancel();
+    }
+
+    /// For work of several steps on another thread, which a cancel has to stop between two steps, too.
+    pub fn claim(self: &Arc<Self>) -> DisplayClaim { DisplayClaim { cancels: self.lock().cancels, manager: self.clone() } }
 
     /// Bloom switched the refresh rate and has not switched it back.
     pub fn has_refresh_override(&self) -> bool { self.lock().rate_changed }
@@ -460,9 +527,9 @@ impl DisplayManager {
 
     fn lock(&self) -> MutexGuard<'_, State> { self.state.lock().unwrap() }
 
-    fn begin(&self, operation: DisplayOperation) -> Result<Turn, DisplayError> {
+    fn begin(&self, operation: DisplayOperation, claim: Option<u64>) -> Result<Turn, DisplayError> {
         let mut state = self.lock();
-        if state.closed { return Err(DisplayError::Superseded); }
+        if state.is_void(claim) { return Err(DisplayError::Superseded); }
         state.cancel();
         let cancel = Cancel::default();
         state.running = Some(cancel.clone());
@@ -507,6 +574,17 @@ impl DisplayManager {
             Err(RunError::Cancelled) => Err(DisplayError::Superseded),
         }
     }
+}
+
+/// The display until the next [`DisplayManager::cancel_pending`]. After it nothing here touches the
+/// display any more, and what can fail does so with [`DisplayError::Superseded`].
+pub struct DisplayClaim { manager: Arc<DisplayManager>, cancels: u64 }
+
+impl DisplayClaim {
+    pub fn capture_original_refresh_rate(&self) { self.manager.capture_rate(Some(self.cancels)); }
+    pub fn set_hdr(&self, enabled: bool) -> Result<(), DisplayError> { self.manager.switch_hdr(Some(self.cancels), enabled) }
+    pub fn set_refresh_rate(&self, hz: f64) -> Result<RefreshSwitch, DisplayError> { self.manager.change_rate(Some(self.cancels), hz) }
+    pub fn restore_refresh_rate(&self) -> Result<(), DisplayError> { self.manager.bring_rate_back(Some(self.cancels)) }
 }
 
 #[cfg(not(windows))]

@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use bloom_config::config::{DolbyVisionFallback, HdrOutputMode, StartupBufferingMode};
 use bloom_models::MediaSource;
-use bloom_mpv::{DisplayManager, DisplaySettings, LINUX_LIBMPV, Launch, WINDOWS_LIBMPV};
+use bloom_mpv::{DisplayClaim, DisplaySettings, LINUX_LIBMPV, Launch, WINDOWS_LIBMPV};
 use bloom_policy::dolby_vision::{DolbyVisionSource, FelCapability, FormatFilterSupport, stripping_filter_args, with_dolby_vision_filter};
 use bloom_policy::frame_rate::{display_sync_args, frame_rate};
 use bloom_policy::hdr::{HdrInput, HdrKind, HdrOutput};
@@ -95,7 +95,7 @@ impl Controller {
                 }
             });
         } else if self.display.needs_refresh_restore() {
-            self.display_work(DisplayManager::restore_refresh_rate, |c, _| c.start_mpv(Vec::new()));
+            self.display_work(DisplayClaim::restore_refresh_rate, |c, _| c.start_mpv(Vec::new()));
         } else {
             self.start_mpv(Vec::new());
         }

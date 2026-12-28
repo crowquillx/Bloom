@@ -581,13 +581,16 @@ impl Rig {
 
     pub fn hold_lane(&self, lane: Lane) { lock(&self.held).0.insert(lane); }
     pub fn run_lane(&mut self, lane: Lane) {
+        for job in self.take_lane(lane) { job(); }
+        self.pump();
+    }
+    /// What waits on the lane, for the test to run where it likes. The lane is open again.
+    pub fn take_lane(&self, lane: Lane) -> Vec<Box<dyn FnOnce() + Send>> {
         let mut held = lock(&self.held);
         held.0.remove(&lane);
-        let (run, keep) = std::mem::take(&mut held.1).into_iter().partition(|(of, _)| *of == lane);
+        let (run, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut held.1).into_iter().partition(|(of, _)| *of == lane);
         held.1 = keep;
-        drop(held);
-        for (_, job) in run { job(); }
-        self.pump();
+        run.into_iter().map(|(_, job)| job).collect()
     }
 
     /// Waits for something another thread does.

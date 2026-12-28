@@ -1,8 +1,10 @@
 //! A short connection of our own to the compositor. The window's belongs to Rune.
 
+use std::net::Shutdown;
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
+use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 
 use wayland_client::globals::{GlobalList, GlobalListContents, registry_queue_init};
@@ -24,7 +26,16 @@ pub(super) fn connect_to<S: Dispatch<WlRegistry, GlobalListContents> + 'static>(
 }
 
 fn introduced<S: Dispatch<WlRegistry, GlobalListContents> + 'static>(connection: Connection) -> Result<(Connection, GlobalList, EventQueue<S>), String> {
-    let (globals, queue) = registry_queue_init(&connection).map_err(|error| format!("the compositor did not introduce itself: {error}"))?;
+    let failed = |error: &dyn std::fmt::Display| format!("the compositor did not introduce itself: {error}");
+    // `registry_queue_init` waits for as long as it takes. Hanging up is what ends that.
+    let socket = UnixStream::from(connection.backend().poll_fd().try_clone_to_owned().map_err(|error| failed(&error))?);
+    let (introduced, silence) = channel::<()>();
+    std::thread::Builder::new().name("bloom-wayland".into()).spawn(move || {
+        if silence.recv_timeout(PATIENCE) == Err(RecvTimeoutError::Timeout) { let _ = socket.shutdown(Shutdown::Both); }
+    }).map_err(|error| failed(&error))?;
+    let result = registry_queue_init(&connection);
+    drop(introduced);
+    let (globals, queue) = result.map_err(|error| failed(&error))?;
     Ok((connection, globals, queue))
 }
 
@@ -56,4 +67,23 @@ impl Dispatch<WlRegistry, GlobalListContents> for Names {
 pub(super) fn global_names() -> Result<Vec<String>, String> {
     let (_, globals, _) = connect::<Names>()?;
     Ok(globals.contents().with_list(|list| list.iter().map(|global| global.interface.clone()).collect()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_compositor_that_never_answers_is_given_up() {
+        let path = std::env::temp_dir().join(format!("bloom-silent-{}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        // Connections wait in its backlog, unanswered.
+        let _listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let (done, finished) = channel();
+        let socket = path.clone();
+        std::thread::spawn(move || { let _ = done.send(connect_to::<Names>(&socket).is_err()); });
+        let answer = finished.recv_timeout(PATIENCE * 4);
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(answer, Ok(true));
+    }
 }

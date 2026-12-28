@@ -187,7 +187,7 @@ fn shutdown_restores_refresh_after_a_failed_hdr_restore() {
 
 /// A desktop with settings that a test can look at and break.
 #[derive(Default)]
-struct FakeDesktop { screens: Mutex<Vec<Screen>>, told: Mutex<Vec<String>>, ignores: Mutex<bool>, slow: Mutex<Duration>, silent: bool }
+struct FakeDesktop { screens: Mutex<Vec<Screen>>, told: Mutex<Vec<String>>, ignores: Mutex<bool>, slow: Mutex<Duration>, silent: bool, goes_blind: bool }
 
 /// These tests share the one display thread, and some keep it busy.
 fn turn() -> MutexGuard<'static, ()> {
@@ -218,7 +218,10 @@ impl FakeDesktop {
 impl Desktop for FakeDesktop {
     fn name(&self) -> String { "fake".into() }
     fn announces_hdr(&self) -> bool { !self.silent }
-    fn screens(&self) -> Result<Vec<Screen>, String> { Ok(self.screens.lock().unwrap().clone()) }
+    fn screens(&self) -> Result<Vec<Screen>, String> {
+        if self.goes_blind && !self.told.lock().unwrap().is_empty() { return Err("no answer".into()); }
+        Ok(self.screens.lock().unwrap().clone())
+    }
     fn set_hdr(&self, name: &str, on: bool) -> Result<(), String> { self.change(name, format!("{name} hdr {on}"), |screen| screen.hdr = if on { Hdr::On } else { Hdr::Off }) }
     fn set_mode(&self, name: &str, mode: &Mode) -> Result<(), String> { self.change(name, format!("{name} {}", mode.refresh), |screen| screen.mode = Some(mode.clone())) }
 }
@@ -304,6 +307,50 @@ fn a_switch_the_desktop_only_promised_is_a_failure() {
     let manager = DisplayManager::new(DisplaySettings::default(), options);
     assert_eq!(manager.set_hdr(true), Err(DisplayError::Failed("DP-1 did not switch".into())));
     assert!(!manager.needs_hdr_restore());
+}
+
+#[test]
+fn a_switch_that_cannot_be_checked_still_goes_back() {
+    let _turn = turn();
+    let desktop = Arc::new(FakeDesktop { screens: Mutex::new(vec![screen("DP-1", Hdr::Off)]), goes_blind: true, ..FakeDesktop::default() });
+    let options = DisplayOptions { deadline: Duration::from_millis(500), desktop: Some(desktop.clone()), ..options() };
+    let manager = DisplayManager::new(DisplaySettings::default(), options);
+    assert_eq!(manager.set_hdr(true), Err(DisplayError::Failed("DP-1 did not switch: no answer".into())));
+    assert!(manager.needs_hdr_restore());
+    // A restore that cannot be checked is tried again on quitting.
+    assert!(manager.set_hdr(false).is_err() && manager.needs_hdr_restore());
+    drop(manager);
+    assert_eq!(desktop.told(), ["DP-1 hdr true", "DP-1 hdr false"]);
+    assert_eq!(desktop.screens().unwrap()[0].hdr, Hdr::Off);
+}
+
+#[test]
+fn a_restore_that_is_called_off_is_still_due() {
+    let _turn = turn();
+    let desktop = FakeDesktop::with(vec![screen("DP-1", Hdr::Off)]);
+    let manager = Arc::new(desktop.manager());
+    manager.set_hdr(true).unwrap();
+    desktop.told();
+    *desktop.slow.lock().unwrap() = Duration::from_millis(200);
+    let restore = { let manager = manager.clone(); std::thread::spawn(move || manager.set_hdr(false)) };
+    wait_until(|| !desktop.told.lock().unwrap().is_empty());
+    manager.cancel_pending();
+    assert_eq!(restore.join().unwrap(), Err(DisplayError::Superseded));
+    assert!(manager.needs_hdr_restore());
+}
+
+#[test]
+fn a_claim_ends_with_a_cancel() {
+    let _turn = turn();
+    let desktop = FakeDesktop::with(vec![screen("DP-1", Hdr::Off)]);
+    let manager = Arc::new(desktop.manager());
+    let old = manager.claim();
+    manager.cancel_pending();
+    old.capture_original_refresh_rate();
+    assert_eq!(old.set_hdr(true), Err(DisplayError::Superseded));
+    assert_eq!(old.set_refresh_rate(24.0), Err(DisplayError::Superseded));
+    assert!(desktop.told().is_empty() && !manager.needs_hdr_restore() && !manager.needs_refresh_restore());
+    assert_eq!(manager.claim().set_hdr(true), Ok(()));
 }
 
 #[test]

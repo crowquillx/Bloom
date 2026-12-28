@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use bloom_mpv::DisplayManager;
+use bloom_mpv::DisplayClaim;
 use bloom_policy::completion::{EndedPlayback, PostPlaybackScreen};
 
 use super::events::Event;
@@ -188,11 +188,12 @@ impl Controller {
     }
 
     pub fn enter_idle(&mut self) {
+        // First, as a switch that is called off may still have happened, and then has to go back.
+        self.hold_display();
         let needs = Needs { hdr: self.display.needs_hdr_restore(), refresh_rate: self.display.needs_refresh_restore() };
         self.forget_title();
         if !self.is_closing() && (self.awaiting_next_episode || self.terminal.after_movie.is_some()) {
             // The next screen shows the same picture sizes, and may start the next title.
-            self.hold_display();
             self.restore.parked = (needs != Needs::default()).then_some(needs);
             let has_movie_screen = self.terminal.after_movie.is_some();
             self.restore.after_movie = has_movie_screen.then(|| (self.attempt, self.after(AFTER_MOVIE_LIMIT, Self::restore_parked_display)));
@@ -252,9 +253,9 @@ impl Controller {
 
     /// Runs a display command, unless the display changed hands before its turn came.
     pub fn display_work<T: Send + 'static>(
-        &self, job: impl FnOnce(&DisplayManager) -> T + Send + 'static, done: impl FnOnce(&mut Self, T) + Send + 'static,
+        &self, job: impl FnOnce(&DisplayClaim) -> T + Send + 'static, done: impl FnOnce(&mut Self, T) + Send + 'static,
     ) {
-        let (display, current) = (self.display.clone(), self.restore.turn.clone());
+        let (display, current) = (self.display.claim(), self.restore.turn.clone());
         let turn = current.load(Ordering::Acquire);
         self.work(
             Lane::Display,
@@ -307,7 +308,7 @@ impl Controller {
     }
 
     fn restore_refresh_rate(&mut self) {
-        self.display_work(DisplayManager::restore_refresh_rate, |c, result| {
+        self.display_work(DisplayClaim::restore_refresh_rate, |c, result| {
             c.restore.under_way = false;
             if let Err(error) = result { log::warn!(target: "bloom.display", "The refresh rate was not restored: {error:?}"); }
         });

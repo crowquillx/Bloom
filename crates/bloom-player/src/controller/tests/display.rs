@@ -1,6 +1,9 @@
 //! The display's HDR and refresh rate around a title.
 #![cfg(unix)]
 
+#[cfg(target_os = "linux")]
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use bloom_config::config::{DolbyVisionFallback, HdrOutputMode};
 use bloom_config::Config;
 use bloom_models::MediaSource;
@@ -291,14 +294,24 @@ fn quitting_puts_the_display_back() {
 
 /// A desktop that switches its own screens.
 #[cfg(target_os = "linux")]
-struct FakeDesktop(std::sync::Mutex<Vec<Screen>>);
+struct FakeDesktop(std::sync::Mutex<Vec<Screen>>, Delays);
+
+/// How long looking takes, and how long a switch takes to return after it happened; and how often each began.
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct Delays { look: AtomicU64, switch: AtomicU64, looks: AtomicU64, switches: AtomicU64 }
+
+#[cfg(target_os = "linux")]
+impl Delays {
+    fn pause(length: &AtomicU64) { std::thread::sleep(std::time::Duration::from_millis(length.load(Ordering::Acquire))); }
+}
 
 #[cfg(target_os = "linux")]
 impl FakeDesktop {
     fn rig(name: &'static str, screens: &[(&str, Hdr)]) -> (Rig, std::sync::Arc<Self>) {
         let mode = |refresh| Mode { width: 3840, height: 2160, refresh, id: String::new() };
         let screen = |(name, hdr): &(&str, Hdr)| Screen { name: (*name).into(), modes: vec![mode(60_000), mode(23_976)], mode: Some(mode(60_000)), hdr: *hdr, ..Screen::default() };
-        let desktop = std::sync::Arc::new(Self(std::sync::Mutex::new(screens.iter().map(screen).collect())));
+        let desktop = std::sync::Arc::new(Self(std::sync::Mutex::new(screens.iter().map(screen).collect()), Delays::default()));
         let mut setup = Setup { mpv: FakeMpv::new(name), configure: Box::new(match_everything), ..Setup::default() };
         setup.display.desktop = Some(desktop.clone());
         let rig = Rig::with(setup);
@@ -314,8 +327,17 @@ impl FakeDesktop {
 #[cfg(target_os = "linux")]
 impl Desktop for FakeDesktop {
     fn name(&self) -> String { "fake".into() }
-    fn screens(&self) -> Result<Vec<Screen>, String> { Ok(self.0.lock().unwrap().clone()) }
-    fn set_hdr(&self, name: &str, on: bool) -> Result<(), String> { self.change(name, |screen| screen.hdr = if on { Hdr::On } else { Hdr::Off }) }
+    fn screens(&self) -> Result<Vec<Screen>, String> { 
+        self.1.looks.fetch_add(1, Ordering::AcqRel);
+        Delays::pause(&self.1.look);
+        Ok(self.0.lock().unwrap().clone())
+    }
+    fn set_hdr(&self, name: &str, on: bool) -> Result<(), String> {
+        let result = self.change(name, |screen| screen.hdr = if on { Hdr::On } else { Hdr::Off });
+        self.1.switches.fetch_add(1, Ordering::AcqRel);
+        Delays::pause(&self.1.switch);
+        result
+    }
     fn set_mode(&self, name: &str, mode: &Mode) -> Result<(), String> { self.change(name, |screen| screen.mode = Some(mode.clone())) }
 }
 
@@ -374,4 +396,29 @@ fn the_embedded_player_draws_sdr_and_leaves_hdr_off() {
     let (mut rig, desktop) = FakeDesktop::rig(bloom_mpv::LINUX_LIBMPV, &[("DP-2", Hdr::Off)]);
     rig.play(movie_request("movie-1"));
     assert_eq!(desktop.first(), (Hdr::Off, 23_976));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn stopping_while_the_display_switches_leaves_it_as_it_was() {
+    let of_look: fn(&Delays) -> (&AtomicU64, &AtomicU64) = |delays| (&delays.look, &delays.looks);
+    let of_switch: fn(&Delays) -> (&AtomicU64, &AtomicU64) = |delays| (&delays.switch, &delays.switches);
+    for (during, step) in [("the look at the original mode", of_look), ("the HDR switch", of_switch)] {
+        let (mut rig, desktop) = FakeDesktop::rig("fake", &[("HDMI-A-1", Hdr::Off)]);
+        let (delay, begun) = step(&desktop.1);
+        rig.hold_lane(Lane::Display);
+        rig.play(movie_request("movie-1"));
+        begun.store(0, Ordering::Release);
+        delay.store(300, Ordering::Release);
+        let jobs = rig.take_lane(Lane::Display);
+        let display = std::thread::spawn(move || for job in jobs { job(); });
+        rig.wait_for(during, |_| begun.load(Ordering::Acquire) > 0);
+        rig.act(|player| player.stop());
+        delay.store(0, Ordering::Release);
+        display.join().unwrap();
+        rig.pump();
+        rig.pass(1);
+        assert_eq!((desktop.first(), rig.mpv.starts()), ((Hdr::Off, 60_000), 0), "{during}");
+        assert!(!rig.display.needs_hdr_restore() && !rig.display.needs_refresh_restore(), "{during}");
+    }
 }

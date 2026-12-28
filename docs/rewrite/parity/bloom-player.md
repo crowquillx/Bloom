@@ -43,7 +43,7 @@ video embedded in Bloom's window.
 | Behaviour | Status | Rust |
 |---|---|---|
 | HDR on, then refresh rate, then the settle delay, then mpv | done, with test commands and a stand-in desktop | `launch.rs`: `apply_display_settings` |
-| Restore: HDR off, 300 ms, then the refresh rate; at once when HDR failed | done, as above | `terminal.rs`: `restore_display` |
+| Restore: HDR off, 300 ms, then the refresh rate; at once when HDR failed. Also after a stop while the display still switches | done, as above | `terminal.rs`: `restore_display` |
 | HDR shown as SDR leaves HDR alone | done | `launch.rs` |
 | Linux (new): mpv opens on the switched screen, sends HDR unasked where the desktop needs that; the embedded player leaves HDR off | done | `launch.rs`: `send_hdr_unasked` |
 | A failing display command does not stop playback | done | `launch.rs` |

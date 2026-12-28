@@ -33,7 +33,7 @@ pub use backend::{BackendOptions, Frames, PlayerBackend, VideoFrame, VideoOutput
 #[cfg(target_os = "linux")]
 pub use display::SystemDesktop;
 pub use display::{
-    Desktop, DisplayDiagnostics, DisplayError, DisplayManager, DisplayOperation, DisplayOptions, DisplaySettings, Hdr, Mode,
+    Desktop, DisplayClaim, DisplayDiagnostics, DisplayError, DisplayManager, DisplayOperation, DisplayOptions, DisplaySettings, Hdr, Mode,
     RefreshSwitch, Screen,
 };
 pub use event::{
