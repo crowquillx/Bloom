@@ -34,7 +34,7 @@ video embedded in Bloom's window.
 | mpv profile by series, library, default; profile arguments and `--bloom-*` markers | done | `launch.rs` |
 | Read-ahead before a remote mount starts (60 s of data) | done | `launch.rs`, `events.rs`: `finish_initial_cache` |
 | Limits: loading 30 s (300 s on a remote mount), buffering 60 s | done | `events.rs` |
-| Dolby Vision fallback and enhancement layer arguments | done, unverified: no Dolby Vision file or display | `launch.rs`: `with_dolby_vision_args` |
+| Dolby Vision fallback and enhancement layer arguments; profile 5 goes out as HDR, unlike in Qt | done, tried with a made-up profile 5 file and a virtual HDR screen | `launch.rs`: `with_dolby_vision_args` |
 | Embedded player that cannot draw is replaced by external mpv once | done, unverified: only with a fake | `launch.rs`: `replace_backend` |
 | Artwork, title, subtitle line, chapters, versions for the overlay | done | `../state.rs` |
 
@@ -42,9 +42,10 @@ video embedded in Bloom's window.
 
 | Behaviour | Status | Rust |
 |---|---|---|
-| HDR on, then refresh rate, then the settle delay, then mpv | done, unverified: only with test commands | `launch.rs`: `apply_display_settings` |
-| Restore: HDR off, 300 ms, then the refresh rate; at once when HDR failed | done, unverified as above | `terminal.rs`: `restore_display` |
+| HDR on, then refresh rate, then the settle delay, then mpv | done, with test commands and a stand-in desktop | `launch.rs`: `apply_display_settings` |
+| Restore: HDR off, 300 ms, then the refresh rate; at once when HDR failed | done, as above | `terminal.rs`: `restore_display` |
 | HDR shown as SDR leaves HDR alone | done | `launch.rs` |
+| Linux (new): mpv opens on the switched screen, sends HDR unasked where the desktop needs that; the embedded player leaves HDR off | done | `launch.rs`: `send_hdr_unasked` |
 | A failing display command does not stop playback | done | `launch.rs` |
 | Restore held back for Up Next, a replacement title and the after-movie screen (5 minutes at most) | done | `terminal.rs` |
 

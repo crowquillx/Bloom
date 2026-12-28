@@ -24,17 +24,28 @@ struct Picture {
     must_tone_map: bool,
 }
 
+/// By default mpv sends HDR only to a screen that says it shows HDR, and describes that screen in
+/// its metadata. Where the desktop switches once it sees HDR, that would never happen.
+fn send_hdr_unasked(args: &mut Vec<String>) {
+    const DYNAMIC: &str = "--target-colorspace-hint-mode=source-dynamic";
+    let dynamic = args.iter().any(|arg| arg == DYNAMIC);
+    args.retain(|arg| !arg.starts_with("--target-colorspace-hint=") && !arg.starts_with("--target-colorspace-hint-mode="));
+    args.extend(["--target-colorspace-hint=yes", if dynamic { DYNAMIC } else { "--target-colorspace-hint-mode=source" }].map(String::from));
+}
+
 impl Controller {
     fn picture(&self) -> Picture {
         let Some(part) = self.play.part() else { return Picture::default() };
-        let (kind, play_directly) = (HdrKind::of(&part.source), self.config.dolby_vision_fallback() == DolbyVisionFallback::DirectPlay);
-        Picture { frame_rate: frame_rate(&part.source), is_hdr: kind.is_hdr(), must_tone_map: kind.must_tone_map(play_directly) }
+        let (kind, convert_to_sdr) = (HdrKind::of(&part.source), self.config.dolby_vision_fallback() == DolbyVisionFallback::ToneMapUnsupported);
+        Picture { frame_rate: frame_rate(&part.source), is_hdr: kind.is_hdr(), must_tone_map: kind.must_tone_map(convert_to_sdr) }
     }
 
     fn hdr_output(&self, picture: Picture) -> HdrOutput {
         HdrInput {
             content_is_hdr: picture.is_hdr,
-            content_must_tone_map: picture.must_tone_map,
+            // The embedded Linux player draws SDR frames into Bloom's window. HDR on the display would
+            // only make them wrong.
+            content_must_tone_map: picture.must_tone_map || self.backend.name() == LINUX_LIBMPV,
             hdr_enabled: self.config.hdr_enabled(),
             output_tone_maps: self.config.hdr_output_mode() == HdrOutputMode::ToneMapToSdr,
         }
@@ -56,9 +67,11 @@ impl Controller {
         let turn_on = self.hdr_output(picture) == HdrOutput::Hdr;
         // HDR first: switching it can reset the display mode, and with it the refresh rate.
         if turn_on || self.display.needs_hdr_restore() {
-            // HDR may force 60 Hz; what counts is the rate before it.
-            if turn_on { self.display.capture_original_refresh_rate(); }
-            self.display_work(move |display| display.set_hdr(turn_on), move |c, result| {
+            self.display_work(move |display| {
+                // HDR may force 60 Hz; what counts is the rate before it.
+                if turn_on { display.capture_original_refresh_rate(); }
+                display.set_hdr(turn_on)
+            }, move |c, result| {
                 if let Err(error) = result { log::warn!(target: "bloom.display", "HDR did not switch: {error:?}"); }
                 c.match_refresh_rate(picture);
             });
@@ -106,7 +119,10 @@ impl Controller {
             // FFmpeg's client keeps reconnecting.
             args.push("--curl-enabled=no".into());
         }
-        args.extend(self.config.mpv_args_for_profile(&profile, picture.is_hdr, picture.must_tone_map));
+        let output = self.hdr_output(picture);
+        args.extend(self.config.mpv_args_for_profile(&profile, picture.is_hdr, output == HdrOutput::ToneMapToSdr));
+        if cfg!(target_os = "linux") && output == HdrOutput::Hdr
+            && (self.display.player_must_send_hdr() || self.config.hdr_output_mode() == HdrOutputMode::ForceHdr) { send_hdr_unasked(&mut args); }
         if is_windows_embedded {
             let settings = self.config.mpv_profile(&profile);
             args.push(format!("--bloom-profile-name={profile}"));
@@ -135,6 +151,10 @@ impl Controller {
             ]);
         }
         args.extend(display_sync);
+        if let Some(screen) = self.display.player_screen().filter(|_| !args.iter().any(|arg| arg.starts_with("--fs-screen"))) {
+            // The film belongs on the screen that was switched for it.
+            args.push(format!("--fs-screen-name={screen}"));
+        }
         if self.backend.name() == LINUX_LIBMPV {
             // Options of an external player would break rendering into Bloom's window.
             args = bloom_mpv::args::filter_managed(&args).0;

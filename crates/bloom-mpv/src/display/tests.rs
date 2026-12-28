@@ -9,7 +9,7 @@ fn shell(script: &str) -> String { format!("/bin/sh -c \"{script}\"") }
 fn hdr(script: &str) -> DisplaySettings { DisplaySettings { hdr_command: shell(script), ..Default::default() } }
 
 fn options() -> DisplayOptions {
-    DisplayOptions { deadline: Duration::from_millis(250), max_output_bytes: 1024, current_refresh_rate: Some(Arc::new(|| Some(60.0))) }
+    DisplayOptions { desktop: None, deadline: Duration::from_millis(250), max_output_bytes: 1024, current_refresh_rate: Some(Arc::new(|| Some(60.0))) }
 }
 
 /// For tests where a command has to finish, however busy the machine is.
@@ -181,4 +181,173 @@ fn shutdown_restores_refresh_after_a_failed_hdr_restore() {
     });
     drop(manager);
     wait_until(|| text(&marker) == "hdrrefresh");
+}
+
+// --- Through a desktop ---
+
+/// A desktop with settings that a test can look at and break.
+#[derive(Default)]
+struct FakeDesktop { screens: Mutex<Vec<Screen>>, told: Mutex<Vec<String>>, ignores: Mutex<bool>, slow: Mutex<Duration>, silent: bool }
+
+/// These tests share the one display thread, and some keep it busy.
+fn turn() -> MutexGuard<'static, ()> {
+    static TURN: Mutex<()> = Mutex::new(());
+    TURN.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn mode(refresh: u32) -> Mode { Mode { width: 3840, height: 2160, refresh, id: String::new() } }
+fn screen(name: &str, hdr: Hdr) -> Screen {
+    Screen { name: name.into(), modes: [60_000, 24_000, 23_976, 50_000].map(mode).into(), mode: Some(mode(60_000)), hdr, ..Screen::default() }
+}
+
+impl FakeDesktop {
+    fn with(screens: Vec<Screen>) -> Arc<Self> { Arc::new(Self { screens: Mutex::new(screens), ..Self::default() }) }
+    fn manager(self: &Arc<Self>) -> DisplayManager {
+        DisplayManager::new(DisplaySettings::default(), DisplayOptions { deadline: Duration::from_secs(2), desktop: Some(self.clone()), ..options() })
+    }
+    fn told(&self) -> Vec<String> { std::mem::take(&mut self.told.lock().unwrap()) }
+    fn change(&self, name: &str, note: String, apply: impl FnOnce(&mut Screen)) -> Result<(), String> {
+        self.told.lock().unwrap().push(note);
+        sleep(*self.slow.lock().unwrap());
+        if *self.ignores.lock().unwrap() { return Ok(()); }
+        apply(self.screens.lock().unwrap().iter_mut().find(|screen| screen.name == name).ok_or("gone")?);
+        Ok(())
+    }
+}
+
+impl Desktop for FakeDesktop {
+    fn name(&self) -> String { "fake".into() }
+    fn announces_hdr(&self) -> bool { !self.silent }
+    fn screens(&self) -> Result<Vec<Screen>, String> { Ok(self.screens.lock().unwrap().clone()) }
+    fn set_hdr(&self, name: &str, on: bool) -> Result<(), String> { self.change(name, format!("{name} hdr {on}"), |screen| screen.hdr = if on { Hdr::On } else { Hdr::Off }) }
+    fn set_mode(&self, name: &str, mode: &Mode) -> Result<(), String> { self.change(name, format!("{name} {}", mode.refresh), |screen| screen.mode = Some(mode.clone())) }
+}
+
+#[test]
+fn a_desktop_switches_its_focused_screen_and_back() {
+    let _turn = turn();
+    let desktop = FakeDesktop::with(vec![Screen { primary: true, ..screen("DP-1", Hdr::Off) }, Screen { focused: true, ..screen("HDMI-A-1", Hdr::Off) }]);
+    let before = desktop.screens().unwrap();
+    let manager = desktop.manager();
+    assert_eq!(manager.player_screen(), None);
+    manager.capture_original_refresh_rate();
+    assert_eq!(manager.set_hdr(true), Ok(()));
+    // The focus wanders to the player's window, or to nothing while the mode changes.
+    for screen in desktop.screens.lock().unwrap().iter_mut() { screen.focused = screen.name == "DP-1"; }
+    assert_eq!(manager.set_refresh_rate(23.976), Ok(RefreshSwitch { changed: true, skipped_compatible_multiple: false, effective_rate: 23.976 }));
+    assert_eq!(manager.player_screen().as_deref(), Some("HDMI-A-1"));
+    assert!(!manager.player_must_send_hdr());
+    assert_eq!((manager.set_hdr(false), manager.restore_refresh_rate()), (Ok(()), Ok(())));
+    assert_eq!(desktop.told(), ["HDMI-A-1 hdr true", "HDMI-A-1 23976", "HDMI-A-1 hdr false", "HDMI-A-1 60000"]);
+    assert_eq!(desktop.screens().unwrap()[1].mode, before[1].mode);
+    assert!(!manager.needs_hdr_restore() && !manager.needs_refresh_restore() && manager.player_screen().is_none());
+}
+
+#[test]
+fn hdr_the_user_keeps_on_stays_on() {
+    let _turn = turn();
+    let desktop = FakeDesktop::with(vec![screen("DP-1", Hdr::On)]);
+    let manager = desktop.manager();
+    assert_eq!(manager.set_hdr(true), Ok(()));
+    assert!(!manager.needs_hdr_restore() && desktop.told().is_empty());
+    assert_eq!(manager.set_hdr(false), Ok(()));
+    assert!(!manager.needs_hdr_restore());
+    drop(manager);
+    assert!(desktop.told().is_empty());
+}
+
+#[test]
+fn a_desktop_that_switches_by_itself_is_left_to_it() {
+    let _turn = turn();
+    let desktop = FakeDesktop::with(vec![screen("DP-1", Hdr::Automatic)]);
+    let manager = desktop.manager();
+    assert_eq!(manager.set_hdr(true), Ok(()));
+    assert!(manager.player_must_send_hdr() && !manager.needs_hdr_restore() && desktop.told().is_empty());
+    assert_eq!(manager.set_hdr(false), Ok(()));
+    assert!(!manager.player_must_send_hdr() && !manager.needs_hdr_restore());
+    drop(manager);
+    assert!(desktop.told().is_empty());
+}
+
+#[test]
+fn the_player_must_know_what_the_desktop_keeps_silent_about() {
+    let _turn = turn();
+    for before in [Hdr::Off, Hdr::On] {
+        let desktop = Arc::new(FakeDesktop { screens: Mutex::new(vec![screen("DP-1", before)]), silent: true, ..FakeDesktop::default() });
+        let manager = desktop.manager();
+        manager.set_hdr(true).unwrap();
+        assert!(manager.player_must_send_hdr());
+        manager.set_hdr(false).unwrap();
+        assert!(!manager.player_must_send_hdr());
+        assert_eq!(desktop.screens().unwrap()[0].hdr, before);
+    }
+}
+
+#[test]
+fn a_screen_without_hdr_or_a_matching_mode_is_not_touched() {
+    let _turn = turn();
+    let desktop = FakeDesktop::with(vec![Screen { modes: vec![mode(60_000)], ..screen("DP-1", Hdr::Unsupported) }]);
+    let manager = desktop.manager();
+    assert!(matches!(manager.set_hdr(true), Err(DisplayError::Failed(_))));
+    assert!(matches!(manager.set_refresh_rate(24.0), Err(DisplayError::Failed(_))));
+    assert!(desktop.told().is_empty() && !manager.needs_hdr_restore() && !manager.needs_refresh_restore());
+    // 60 Hz is a whole multiple of 30, and the best there is.
+    assert_eq!(manager.set_refresh_rate(30.0), Ok(RefreshSwitch { changed: false, skipped_compatible_multiple: true, effective_rate: 60.0 }));
+}
+
+#[test]
+fn a_switch_the_desktop_only_promised_is_a_failure() {
+    let _turn = turn();
+    let desktop = FakeDesktop::with(vec![screen("DP-1", Hdr::Off)]);
+    *desktop.ignores.lock().unwrap() = true;
+    let options = DisplayOptions { deadline: Duration::from_millis(500), desktop: Some(desktop.clone()), ..options() };
+    let manager = DisplayManager::new(DisplaySettings::default(), options);
+    assert_eq!(manager.set_hdr(true), Err(DisplayError::Failed("DP-1 did not switch".into())));
+    assert!(!manager.needs_hdr_restore());
+}
+
+#[test]
+fn a_desktop_that_hangs_is_given_up_and_restored() {
+    let _turn = turn();
+    let desktop = FakeDesktop::with(vec![screen("DP-1", Hdr::Off)]);
+    *desktop.slow.lock().unwrap() = Duration::from_millis(400);
+    let options = DisplayOptions { deadline: Duration::from_millis(100), desktop: Some(desktop.clone()), ..options() };
+    let manager = DisplayManager::new(DisplaySettings::default(), options);
+    assert_eq!(manager.set_hdr(true), Err(DisplayError::TimedOut));
+    assert!(manager.needs_hdr_restore(), "it may still have switched");
+    *desktop.slow.lock().unwrap() = Duration::ZERO;
+    drop(manager);
+    assert_eq!(desktop.told(), ["DP-1 hdr true", "DP-1 hdr false"]);
+    assert_eq!(desktop.screens().unwrap()[0].hdr, Hdr::Off);
+}
+
+#[test]
+fn an_unplugged_screen_takes_its_settings_along() {
+    let _turn = turn();
+    let desktop = FakeDesktop::with(vec![Screen { focused: true, ..screen("HDMI-A-1", Hdr::Off) }, screen("DP-1", Hdr::Off)]);
+    let manager = desktop.manager();
+    manager.capture_original_refresh_rate();
+    manager.set_hdr(true).unwrap();
+    manager.set_refresh_rate(24.0).unwrap();
+    desktop.told();
+    desktop.screens.lock().unwrap().remove(0);
+    assert_eq!((manager.set_hdr(false), manager.restore_refresh_rate()), (Ok(()), Ok(())));
+    assert!(desktop.told().is_empty(), "the other screen was never switched");
+    assert!(!manager.needs_hdr_restore() && !manager.needs_refresh_restore());
+}
+
+#[test]
+fn a_command_goes_before_the_desktop() {
+    let _turn = turn();
+    let dir = Dir::new("mixed");
+    let desktop = FakeDesktop::with(vec![screen("DP-1", Hdr::Off)]);
+    let manager = desktop.manager();
+    manager.set_settings(hdr(&format!("printf {{STATE}} >> {}", dir.marker().display())));
+    manager.capture_original_refresh_rate();
+    manager.set_hdr(true).unwrap();
+    manager.set_refresh_rate(24.0).unwrap();
+    assert_eq!((text(&dir.marker()).as_str(), desktop.told()), ("on", vec!["DP-1 24000".to_owned()]));
+    // Quitting restores both, and waits for the desktop.
+    manager.shutdown();
+    assert_eq!((text(&dir.marker()).as_str(), desktop.told()), ("onoff", vec!["DP-1 60000".to_owned()]));
 }

@@ -7,7 +7,7 @@ tracks, HDR, audio and completion live in `bloom-policy`.
 
 "Real mpv" below means mpv and libmpv 0.42.0 from nixpkgs with null outputs. No row was tried on
 Windows: that code only type-checks for `x86_64-pc-windows-msvc`. No row was tried with a real
-display, GPU, HDR screen or receiver.
+display, GPU, HDR screen or receiver; the desktops were tried in a virtual machine (`docs/linux-hdr.md`).
 
 ## External mpv process
 
@@ -85,6 +85,8 @@ display, GPU, HDR screen or receiver.
 | Shutdown restores HDR, then refresh, without waiting | done | `src/display/command.rs` |
 | HDR before refresh at start | the caller's order, so `bloom-services` | |
 | Current refresh rate on Linux | supplied by the UI through `DisplayOptions::current_refresh_rate`; 60 Hz without it | `src/display.rs` |
+| Linux without commands (new): KDE, GNOME, Cinnamon, Sway, Hyprland, Mango, Umbriel, Jay, gamescope, X11 and any `wlr-output-management` desktop | done, tried in a virtual machine with a virtual HDR screen, see `docs/linux-hdr.md` | `src/display/desktop.rs`, `src/display/linux/` |
+| A switch counts once the desktop reports it; the screen, its mode and its HDR go back, also on quitting (new) | done, with a stand-in desktop and as above | `src/display.rs` |
 | Windows refresh and HDR | done, unverified: no Windows machine | `src/display/native.rs` |
 
 ## Audio output

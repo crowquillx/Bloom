@@ -45,10 +45,11 @@ impl HdrKind {
         )
     }
 
-    /// Whether the content itself forces tone mapping. `play_directly` is the experimental Dolby
-    /// Vision setting that sends unsupported profiles out anyway.
-    pub fn must_tone_map(self, play_directly: bool) -> bool {
-        self == Self::DolbyVisionUnsupported && !play_directly
+    /// Whether the content itself forces tone mapping. mpv makes an HDR10 picture of any Dolby
+    /// Vision, so that is only for those who set `convert_to_sdr`, the setting for the profiles
+    /// without one of their own.
+    pub fn must_tone_map(self, convert_to_sdr: bool) -> bool {
+        self == Self::DolbyVisionUnsupported && convert_to_sdr
     }
 
     /// The name in the log.

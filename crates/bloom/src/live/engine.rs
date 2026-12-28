@@ -91,7 +91,7 @@ impl Engine {
             api: server.clone(), config: config.clone(), track_preferences: TrackPreferences::open(config.clone(), timers.clone()),
             backend: bloom_mpv::create(wanted, options()),
             external_backend: Box::new(move || external_backend(external.clone())),
-            display: Arc::new(DisplayManager::new(bloom_mpv::DisplaySettings::default(), DisplayOptions::default())),
+            display: Arc::new(DisplayManager::new(bloom_mpv::DisplaySettings::default(), display_options())),
             audio_output: audio_output.clone(), trickplay: Arc::new(TrickplayProcessor::default()),
             seek_previews: Arc::new(LocalSeekPreview::new(SeekPreviewOptions { timers: timers.clone(), ..SeekPreviewOptions::default() })),
             timers: timers.clone(), notifier: WAKE.clone(), mpv: executable.clone(), spawn: worker_threads(),
@@ -125,6 +125,11 @@ impl Engine {
         Some(frame)
     }
 }
+
+#[cfg(target_os = "linux")]
+fn display_options() -> DisplayOptions { DisplayOptions { desktop: Some(Arc::new(bloom_mpv::SystemDesktop::new())), ..DisplayOptions::default() } }
+#[cfg(not(target_os = "linux"))]
+fn display_options() -> DisplayOptions { DisplayOptions::default() }
 
 #[cfg(not(windows))]
 fn external_backend(options: BackendOptions) -> Arc<dyn bloom_mpv::PlayerBackend> { Arc::new(bloom_mpv::ExternalMpvBackend::new(options)) }

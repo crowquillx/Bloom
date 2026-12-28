@@ -30,8 +30,11 @@ mod windows;
 pub use windows::use_parent_console;
 
 pub use backend::{BackendOptions, Frames, PlayerBackend, VideoFrame, VideoOutput};
+#[cfg(target_os = "linux")]
+pub use display::SystemDesktop;
 pub use display::{
-    DisplayDiagnostics, DisplayError, DisplayManager, DisplayOperation, DisplayOptions, DisplaySettings, RefreshSwitch,
+    Desktop, DisplayDiagnostics, DisplayError, DisplayManager, DisplayOperation, DisplayOptions, DisplaySettings, Hdr, Mode,
+    RefreshSwitch, Screen,
 };
 pub use event::{
     BackendEvent, DiagnosticStage, EndFileReason, ErrorKind, Properties, RECOVERABLE_STREAM_END, RENDER_UNAVAILABLE,

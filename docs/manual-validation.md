@@ -2,6 +2,20 @@
 
 A live gate passes only when the required behavior is observed. Source inspection, a unit test, and a successful HTTP status do not establish a platform runtime pass. `UNAVAILABLE` and `NOT RUN` are not automated passes.
 
+## Linux HDR and refresh rate through the desktop, 2026-12-28 UTC
+
+The Rust app switches screens through the desktop itself ([HDR and refresh rate on Linux](linux-hdr.md)).
+
+| Gate | Result | Evidence or procedure |
+| --- | --- | --- |
+| Desktops in a virtual machine | PASS, VIRTUAL SCREEN | `cargo run -p bloom-mpv --example display -- try 23.976` on every desktop of the page's table, with the kernel's mode and `HDR_OUTPUT_METADATA` read meanwhile. The screen was a patched `vkms`, the renderer software. |
+| GNOME on a real screen | PASS, LOOKED ONLY | GNOME 50 lists the screen, its modes and its HDR, and accepts the change in Mutter's verify mode. Nothing was switched. |
+| HDR on a real screen, per desktop and GPU vendor | NOT RUN | With "Enable HDR" and framerate matching on, play an HDR10 film at 23.976 fps: the TV's info shows HDR and 23.976 Hz, colours look right in mpv's stats (Shift+I), and stopping, Up Next and quitting Bloom bring the old mode and SDR back. |
+| Dolby Vision profiles 5, 7 and 8 on a real HDR screen | NOT RUN | All arrive as HDR10, and 5 has the right colours, neither green nor purple. With "Dolby Vision without HDR10" on "Convert to SDR", 5 arrives as SDR. |
+| Two real screens | NOT RUN | The film opens on Bloom's screen and only that one switches; on GNOME it is the primary screen. |
+| gamescope on SteamOS | NOT RUN | An HDR film turns HDR on, also when it was off in the quick settings, and off again. With the line from [the page](linux-hdr.md#gamescope), a 24 fps film on a 60 Hz TV plays at 24 Hz and menus are back at 60 Hz afterwards. The same from the Flatpak. |
+| Flatpak on KDE and GNOME | NOT RUN | As on a real screen above. |
+
 ## Local-network server discovery, 2026-11-02 UTC
 
 The login screen's "Found on your network" list ([server discovery](server-discovery.md)): Silo over DNS-SD `_silo._tcp` (`getServerIdentity`, `getBranding`), Jellyfin over the UDP 7359 broadcast (`GetPublicSystemInfo`). `Main.qml` is unchanged.

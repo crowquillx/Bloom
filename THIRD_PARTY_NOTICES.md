@@ -60,6 +60,17 @@ Bundled mpv GLSL shaders
   - ArtCNN: https://github.com/Artoriuz/ArtCNN
   - nnedi3: https://github.com/bjin/mpv-prescalers
 
+KDE's Wayland protocols
+- Bloom's Linux build is generated in part from `kde-output-device-v2.xml` and
+  `kde-output-management-v2.xml` under `crates/bloom-mpv/protocols/`. They state the MIT-CMU
+  License and carry their copyright notices.
+- Source: https://invent.kde.org/libraries/plasma-wayland-protocols
+
+gamescope's Wayland protocol
+- Bloom's Linux build is generated in part from `gamescope-control.xml` under
+  `crates/bloom-mpv/protocols/`. It states the MIT License and Valve's copyright notice.
+- Source: https://github.com/ValveSoftware/gamescope
+
 Bundled Gandhi Sans fonts
 - Bloom bundles Gandhi Sans OpenType fonts under `crates/bloom-config/assets/mpv-fonts/` and copies them
   to Bloom's mpv config font directory at runtime for libass subtitle styling.

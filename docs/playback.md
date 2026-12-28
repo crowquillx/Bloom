@@ -81,6 +81,9 @@ Display/HDR operation lifecycle
   startup last; shutdown restores HDR before refresh without holding the GUI
   thread. The existing stabilization delay is applied only after a real mode
   switch.
+- On Linux the Rust app switches the screen through the desktop itself where no
+  command is set, and tells mpv which screen and whether to send HDR unasked. See
+  [HDR and refresh rate on Linux](linux-hdr.md).
 - Linux refresh/HDR commands and Windows custom HDR commands run through an
   event-driven `QProcess`. `DisplayManagerOptions` configures the command
   deadline (5 seconds by default) and per-stream stdout/stderr cap (64 KiB by
@@ -225,12 +228,12 @@ HDR and Dolby Vision policy
 - Bloom keeps `enableHDR` as the master switch. With `enableHDR=false`, HDR and Dolby Vision sources are direct-played where possible and locally tone-mapped to SDR by mpv/libplacebo.
 - With `enableHDR=true`, the default `hdr_output_mode=match-content` keeps SDR content in SDR and switches HDR-capable content to HDR output when the active backend/display path supports it.
 - `hdr_output_mode=tone-map-to-sdr` forces local SDR output for HDR/Dolby Vision sources. `hdr_output_mode=force-hdr-experimental` is intended only for validation/debugging.
-- Dolby Vision detection uses Jellyfin stream metadata including `VideoRangeType`, codec tags/IDs, and Dolby Vision profile/level fields. Profile 7/8 content is treated as HDR-compatible by default; unsupported Dolby Vision profiles are locally tone-mapped to SDR unless `dolby_vision_fallback_mode=experimental-direct-play` is selected.
+- Dolby Vision detection uses Jellyfin stream metadata including `VideoRangeType`, codec tags/IDs, and Dolby Vision profile/level fields. Profile 7/8 content is treated as HDR-compatible by default; profiles without an HDR10 picture, such as 5, go out as HDR too, made by mpv from the RPU, unless `dolby_vision_fallback_mode=tone-map-unsupported` is selected. The Qt app tone-maps those to SDR unless it is `experimental-direct-play`.
 - Bloom does not request server transcoding for HDR/Dolby Vision fallback. Unsupported or unavailable HDR output should prefer local tone-mapping over full transcode.
 - Windows match-content playback toggles OS HDR only for HDR output playback and restores the previous state afterward. SDR playback does not enable Windows HDR just because the setting is on.
 - Windows embedded libmpv keeps the HDR output policy but lets each profile select the Windows render API through `windows_render_api` and HDR metadata behavior through `hdr_metadata_mode`. `target` is the safe default for `--target-colorspace-hint-mode`; `source-dynamic` is experimental and applies only during HDR output, not SDR playback or HDR-to-SDR tone mapping. Unsafe raw render-context overrides such as `gpu-api`, `gpu-context`, `vulkan-*`, and `d3d11-*` are filtered, and unsupported mpv HDR options are logged with the option name and mpv error.
 - Embedded libmpv classifies an early terminal `END_FILE` as a recoverable interruption when mpv/ffmpeg logs show stream failures such as premature HTTP EOF, reconnect attempts, HTTP 5xx, or I/O errors, or mpv's `[curl]` stream reports a retry or failed transfer. `BloomBackend::StreamFailureTracker` (`MpvLibmpvRuntime`) decides whether a failure explains the EOF: the EOF arrives within 30 s of the failure, or at or before where the demuxer cache ended when the stream failed (the demuxer can play minutes of cache after the stream dies). An EOF within 2 s of the known duration is always a genuine end. This prevents hosted/sparse sources from closing the player when mpv reports EOF after a transient stream interruption; Linux also treats `END_FILE reason=unknown` with recent stream-failure logs as recoverable because some libmpv builds report premature remote EOF that way.
-- Linux production HDR should continue to use the external mpv IPC backend unless embedded HDR output has been explicitly selected for validation.
+- Linux HDR needs the external mpv IPC backend. The embedded Linux player draws SDR frames, so the Rust app leaves the display in SDR for it and mpv tone-maps.
 
 Audio/Subtitle Track Selection
 - Call `JellyfinClient::getPlaybackInfo(itemId)` to fetch `PlaybackInfoResponse` containing `MediaSources` with all available streams.

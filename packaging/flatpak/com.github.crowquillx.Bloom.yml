@@ -14,6 +14,12 @@ finish-args:
   # the host; older hosts ignore it and gamepads stay unavailable.
   - --device=input
   - --talk-name=org.freedesktop.secrets
+  # HDR and refresh rate on GNOME and Cinnamon. KDE does it over Wayland. The sockets of Sway,
+  # Hyprland and Umbriel stay out: whoever reaches them can run any program outside the sandbox.
+  - --talk-name=org.gnome.Mutter.DisplayConfig
+  - --talk-name=org.cinnamon.Muffin.DisplayConfig
+  # gamescope takes the refresh rate over its own socket. It runs no programs for those who reach it.
+  - --filesystem=xdg-run/gamescope-0
   - --env=BLOOM_FLATPAK=1
 modules:
   - name: mpv

@@ -656,6 +656,7 @@ dependencies = [
 name = "bloom-mpv"
 version = "0.8.0"
 dependencies = [
+ "bitflags 2.13.2",
  "bloom-models",
  "bloom-policy",
  "bloom-rt",
@@ -667,8 +668,14 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "url",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols-wlr",
+ "wayland-scanner",
  "windows",
  "windows-core",
+ "x11rb",
+ "zbus",
 ]
 
 [[package]]

@@ -42,9 +42,9 @@ fn classifies_hdr_and_dolby_vision() {
 
     assert!(DolbyVisionUnsupported.is_hdr());
     assert!(!Sdr.is_hdr());
-    assert!(DolbyVisionUnsupported.must_tone_map(false));
-    assert!(!DolbyVisionUnsupported.must_tone_map(true));
-    assert!(!DolbyVisionCompatible.must_tone_map(false));
+    assert!(!DolbyVisionUnsupported.must_tone_map(false));
+    assert!(DolbyVisionUnsupported.must_tone_map(true));
+    assert!(!DolbyVisionCompatible.must_tone_map(true));
     assert_eq!(DolbyVisionCompatible.as_str(), "dolby-vision-compatible");
 }
 

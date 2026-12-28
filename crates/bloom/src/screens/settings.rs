@@ -331,16 +331,17 @@ fn video(app: &Bloom, form: &mut Form<'_>) {
         .toggle("hdr", "HDR", "Turns on the display's HDR for HDR videos.", Config::hdr_enabled, Config::set_hdr_enabled)
         .choice("hdr-mode", "Output", "", options(&[("Match the video", HdrOutputMode::MatchContent), ("Always SDR", HdrOutputMode::ToneMapToSdr), ("Force HDR (experimental)", HdrOutputMode::ForceHdr)]),
             c.hdr_output_mode(), Config::set_hdr_output_mode)
-        .choice("dolby-vision", "Unsupported Dolby Vision", "Bloom converts it on this computer; the server does not transcode.",
-            options(&[("Prefer compatible HDR", DolbyVisionFallback::PreferCompatibleHdr), ("Convert to SDR", DolbyVisionFallback::ToneMapUnsupported), ("Play directly (experimental)", DolbyVisionFallback::DirectPlay)]),
-            c.dolby_vision_fallback(), Config::set_dolby_vision_fallback);
+        .choice("dolby-vision", "Dolby Vision without HDR10", "Such as profile 5. Bloom converts it on this computer; the server does not transcode.",
+            options(&[("Send as HDR", DolbyVisionFallback::PreferCompatibleHdr), ("Convert to SDR", DolbyVisionFallback::ToneMapUnsupported)]),
+            // "Play directly" was once a choice of its own and means HDR.
+            if c.dolby_vision_fallback() == DolbyVisionFallback::ToneMapUnsupported { DolbyVisionFallback::ToneMapUnsupported } else { DolbyVisionFallback::PreferCompatibleHdr }, Config::set_dolby_vision_fallback);
     if app.abilities.display_commands {
         form.group("Custom commands").note("{RATE} is the exact refresh rate, such as 23.976. {RATE_INT} is the rounded one. {STATE} is on or off.");
         if cfg!(windows) {
             form.text("hdr-command", "HDR command", "Empty uses Windows itself.", "Command", false, Config::windows_custom_hdr_command, Config::set_windows_custom_hdr_command);
         } else {
             form.text("rate-command", "Refresh rate command", "Empty uses your desktop's own way.", "Command", false, Config::linux_refresh_rate_command, Config::set_linux_refresh_rate_command)
-                .text("hdr-command", "HDR command", "", "Command", false, Config::linux_hdr_command, Config::set_linux_hdr_command);
+                .text("hdr-command", "HDR command", "Empty uses your desktop's own way.", "Command", false, Config::linux_hdr_command, Config::set_linux_hdr_command);
         }
     }
 }

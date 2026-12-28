@@ -5,6 +5,8 @@ use bloom_config::config::{DolbyVisionFallback, HdrOutputMode};
 use bloom_config::Config;
 use bloom_models::MediaSource;
 use bloom_mpv::{BackendEvent, EndFileReason};
+#[cfg(target_os = "linux")]
+use bloom_mpv::{Desktop, Hdr, Mode, Screen};
 
 use super::rig::*;
 use crate::controller::Lane;
@@ -22,16 +24,20 @@ fn hdr_source(id: &str) -> MediaSource {
     source
 }
 
+fn match_everything(config: &Config) {
+    config.set_hdr_enabled(true);
+    config.set_hdr_output_mode(HdrOutputMode::MatchContent);
+    config.set_framerate_matching_enabled(true);
+    config.set_framerate_match_delay(0);
+}
+
 /// A display that writes down what it is told. `hdr` and `rate` run after the note.
 fn with_display(hdr: &str, rate: &str) -> Rig {
     let mut rig = Rig::new();
     let log = rig.directory.path().join("display.txt");
     let command = |note: &str, then: &str| format!("/bin/sh -c \"echo {note} >> {}; {then}\"", log.display());
     let config: &Config = &rig.config;
-    config.set_hdr_enabled(true);
-    config.set_hdr_output_mode(HdrOutputMode::MatchContent);
-    config.set_framerate_matching_enabled(true);
-    config.set_framerate_match_delay(0);
+    match_everything(config);
     config.set_linux_hdr_command(&command("hdr {STATE}", hdr));
     config.set_linux_refresh_rate_command(&command("rate {RATE}", rate));
     rig.pump();
@@ -115,9 +121,9 @@ fn hdr_that_is_shown_as_sdr_leaves_the_display_alone() {
     rig.config.set_hdr_output_mode(HdrOutputMode::ToneMapToSdr);
     rig.play(movie_request("movie-1"));
     assert!(rig.told().is_empty());
-    // Dolby Vision without a compatible picture beneath it is tone-mapped, one with it is HDR.
+    // The setting is only about Dolby Vision without a compatible picture beneath it.
     rig.config.set_hdr_output_mode(HdrOutputMode::MatchContent);
-    rig.config.set_dolby_vision_fallback(DolbyVisionFallback::PreferCompatibleHdr);
+    rig.config.set_dolby_vision_fallback(DolbyVisionFallback::ToneMapUnsupported);
     let mut plain = hdr_source("file-1");
     plain.media_streams[0].video_range_type = "DOVI".into();
     plain.media_streams[0].dolby_vision_profile = 5;
@@ -129,6 +135,22 @@ fn hdr_that_is_shown_as_sdr_leaves_the_display_alone() {
     rig.play(movie_request("movie-1"));
     // Leaving SDR may have changed the mode, so the rate from before is set again.
     assert_eq!(rig.told(), ["hdr on", "rate 60"]);
+}
+
+#[test]
+fn dolby_vision_without_hdr10_goes_out_as_hdr() {
+    for fallback in [DolbyVisionFallback::PreferCompatibleHdr, DolbyVisionFallback::DirectPlay] {
+        let mut rig = with_display("true", "true");
+        rig.config.set_framerate_matching_enabled(false);
+        rig.config.set_dolby_vision_fallback(fallback);
+        let mut plain = hdr_source("file-1");
+        plain.media_streams[0].video_range_type = "DOVI".into();
+        plain.media_streams[0].dolby_vision_profile = 5;
+        rig.server.set_info("movie-1", vec![plain]);
+        rig.play(movie_request("movie-1"));
+        // The rate from before is set again, as the switch may have changed the mode.
+        assert_eq!(rig.told(), ["hdr on", "rate 60"], "{fallback:?}");
+    }
 }
 
 #[test]
@@ -265,4 +287,91 @@ fn quitting_puts_the_display_back() {
     rig.pass(1);
     assert!(finished.try_recv().is_ok());
     assert_eq!(rig.told(), BACK);
+}
+
+/// A desktop that switches its own screens.
+#[cfg(target_os = "linux")]
+struct FakeDesktop(std::sync::Mutex<Vec<Screen>>);
+
+#[cfg(target_os = "linux")]
+impl FakeDesktop {
+    fn rig(name: &'static str, screens: &[(&str, Hdr)]) -> (Rig, std::sync::Arc<Self>) {
+        let mode = |refresh| Mode { width: 3840, height: 2160, refresh, id: String::new() };
+        let screen = |(name, hdr): &(&str, Hdr)| Screen { name: (*name).into(), modes: vec![mode(60_000), mode(23_976)], mode: Some(mode(60_000)), hdr: *hdr, ..Screen::default() };
+        let desktop = std::sync::Arc::new(Self(std::sync::Mutex::new(screens.iter().map(screen).collect())));
+        let mut setup = Setup { mpv: FakeMpv::new(name), configure: Box::new(match_everything), ..Setup::default() };
+        setup.display.desktop = Some(desktop.clone());
+        let rig = Rig::with(setup);
+        rig.server.set_info("movie-1", vec![hdr_source("file-1")]);
+        (rig, desktop)
+    }
+    fn first(&self) -> (Hdr, u32) { let screens = self.0.lock().unwrap(); (screens[0].hdr, screens[0].mode.as_ref().unwrap().refresh) }
+    fn change(&self, name: &str, apply: impl FnOnce(&mut Screen)) -> Result<(), String> {
+        self.0.lock().unwrap().iter_mut().find(|screen| screen.name == name).map(apply).ok_or_else(|| "gone".into())
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Desktop for FakeDesktop {
+    fn name(&self) -> String { "fake".into() }
+    fn screens(&self) -> Result<Vec<Screen>, String> { Ok(self.0.lock().unwrap().clone()) }
+    fn set_hdr(&self, name: &str, on: bool) -> Result<(), String> { self.change(name, |screen| screen.hdr = if on { Hdr::On } else { Hdr::Off }) }
+    fn set_mode(&self, name: &str, mode: &Mode) -> Result<(), String> { self.change(name, |screen| screen.mode = Some(mode.clone())) }
+}
+
+#[cfg(target_os = "linux")]
+fn hints(rig: &Rig) -> Vec<String> { rig.mpv.args().into_iter().filter(|arg| arg.starts_with("--target-colorspace-hint") || arg.starts_with("--fs-screen")).collect() }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_desktop_needs_no_commands() {
+    let (mut rig, desktop) = FakeDesktop::rig("fake", &[("HDMI-A-1", Hdr::Off)]);
+    rig.play(movie_request("movie-1"));
+    assert_eq!((rig.mpv.starts(), desktop.first()), (1, (Hdr::On, 23_976)));
+    // The desktop tells mpv about the screen, and there is only one.
+    assert!(!rig.mpv.has_arg("--target-colorspace-hint=yes") && !hints(&rig).iter().any(|arg| arg.starts_with("--fs-screen")));
+    rig.start_pictures();
+    rig.act(|player| player.stop());
+    rig.pass_ms(300);
+    assert_eq!(desktop.first(), (Hdr::Off, 60_000));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_film_opens_on_the_screen_that_was_switched() {
+    let (mut rig, _desktop) = FakeDesktop::rig("fake", &[("DP-2", Hdr::Off), ("HDMI-A-1", Hdr::Off)]);
+    rig.play(movie_request("movie-1"));
+    assert!(rig.mpv.has_arg("--fs-screen-name=DP-2"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn mpv_sends_hdr_first_where_the_desktop_waits_for_it() {
+    let (mut rig, desktop) = FakeDesktop::rig("fake", &[("DP-2", Hdr::Automatic)]);
+    rig.play(movie_request("movie-1"));
+    assert_eq!(desktop.first().0, Hdr::Automatic, "left to the desktop");
+    assert_eq!(hints(&rig), ["--target-colorspace-hint=yes", "--target-colorspace-hint-mode=source"]);
+    // An SDR film must not follow it into HDR.
+    rig.play(movie_request("movie-sdr"));
+    assert!(!rig.mpv.has_arg("--target-colorspace-hint=yes"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn hdr_can_be_forced_onto_a_screen_that_denies_it() {
+    let (mut rig, _desktop) = FakeDesktop::rig("fake", &[("DP-2", Hdr::Unsupported)]);
+    rig.play(movie_request("movie-1"));
+    assert_eq!(rig.mpv.starts(), 1);
+    assert!(!rig.mpv.has_arg("--target-colorspace-hint=yes"));
+    rig.config.set_hdr_output_mode(HdrOutputMode::ForceHdr);
+    rig.play(movie_request("movie-1"));
+    assert!(rig.mpv.has_arg("--target-colorspace-hint=yes"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_embedded_player_draws_sdr_and_leaves_hdr_off() {
+    let (mut rig, desktop) = FakeDesktop::rig(bloom_mpv::LINUX_LIBMPV, &[("DP-2", Hdr::Off)]);
+    rig.play(movie_request("movie-1"));
+    assert_eq!(desktop.first(), (Hdr::Off, 23_976));
 }

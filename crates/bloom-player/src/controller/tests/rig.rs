@@ -423,7 +423,7 @@ pub struct Setup { pub mpv: FakeMpv, pub display: DisplayOptions, pub configure:
 
 impl Default for Setup {
     fn default() -> Self {
-        let display = DisplayOptions { deadline: Duration::from_secs(10), max_output_bytes: 1024, current_refresh_rate: Some(Arc::new(|| Some(60.0))) };
+        let display = DisplayOptions { deadline: Duration::from_secs(10), max_output_bytes: 1024, current_refresh_rate: Some(Arc::new(|| Some(60.0))), desktop: None };
         Self { mpv: FakeMpv::new("fake"), display, configure: Box::new(|_| {}), preview_helper: vec!["/nonexistent/helper".into()] }
     }
 }

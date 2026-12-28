@@ -90,7 +90,7 @@ Use `nix run .#package-flatpak` to build it.
 | --- | --- |
 | SDR | No added DV filter and no new HDR output request. |
 | HDR10 or HLG | Existing HDR classification, metadata, output switching, and local tone mapping. |
-| DV Profile 5 | Existing unsupported-profile output policy. mpv/gpu-next can still reshape DV before local SDR tone mapping. |
+| DV Profile 5 | mpv/gpu-next reshapes it with the RPU and Bloom sends it as HDR10. "Dolby Vision without HDR10" in the settings tone-maps it to SDR instead, as the Qt app always does by default. |
 | DV Profile 7 MEL | RPU processing. An EL composition pass is not required for a MEL stream. |
 | DV Profile 7 FEL | Preserve the EL, allow BL/EL pairing, and let gpu-next/libplacebo compose it when the runtime supports it. |
 | DV Profile 8 | RPU processing with the compatible base layer. |
@@ -123,6 +123,11 @@ selection keep their existing meaning. The safe metadata default is still
 `target-colorspace-hint-mode=target`. `source-dynamic` remains opt-in. HDR-to-SDR
 output retains DV processing before tone mapping. This change does not request
 native Dolby Vision HDMI signaling or set a fixed peak luminance.
+
+On Linux the display part of this is described in [HDR and refresh rate on
+Linux](linux-hdr.md). No Linux desktop or driver sends Dolby Vision over HDMI, so
+profiles 5, 7 and 8 leave the computer as HDR10 with the RPU (and FEL) already
+applied.
 
 ## Backend limits
 

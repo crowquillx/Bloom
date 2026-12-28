@@ -208,13 +208,13 @@ Video settings
 - `settings.video.hdr_output_mode` (Q_PROPERTY `hdrOutputMode`): HDR output policy. Default: `match-content`. Configurable via Settings > Video > Advanced > HDR Output Mode.
   - `match-content`: SDR in SDR, HDR in HDR when supported.
   - `tone-map-to-sdr`: force local SDR output for HDR/Dolby Vision content.
-  - `force-hdr-experimental`: force HDR output hints for validation/debugging.
+  - `force-hdr-experimental`: force HDR output hints for validation/debugging. On Linux mpv then sends HDR even to a screen that denies it.
   - Windows embedded libmpv preserves these output decisions while allowing per-profile `windows_render_api` selection; unsafe raw render-context overrides such as `gpu-api`, `gpu-context`, `vulkan-*`, and `d3d11-*` are filtered.
-- `settings.video.dolby_vision_fallback_mode` (Q_PROPERTY `dolbyVisionFallbackMode`): Dolby Vision fallback policy. Default: `prefer-compatible-hdr`. Configurable via Settings > Video > Advanced > Dolby Vision Fallback.
-  - `prefer-compatible-hdr`: use HDR-compatible Dolby Vision profile 7/8 paths as HDR; unsupported profiles locally tone-map to SDR.
-  - `tone-map-unsupported`: locally tone-map unsupported Dolby Vision to SDR.
-  - `experimental-direct-play`: allow uncertain Dolby Vision direct playback for validation.
-- `settings.video.linux_refresh_rate_command`, `settings.video.linux_hdr_command`, and `settings.video.windows_custom_hdr_command` store the optional OS-specific commands that Bloom executes when switching refresh rate or HDR modes; leave them blank to use the bundled defaults or specify custom commands for your display hardware. Commands are asynchronous, have a 5-second deadline, and have bounded output capture; a newer display request cancels the older generation.
+- `settings.video.dolby_vision_fallback_mode` (Q_PROPERTY `dolbyVisionFallbackMode`): Dolby Vision fallback policy. Default: `prefer-compatible-hdr`. Configurable via Settings > Video > HDR > Dolby Vision without HDR10. It is about profiles without an HDR10 or HLG picture beneath them, such as 5; the Qt app treats the default differently, as noted.
+  - `prefer-compatible-hdr`: send them as HDR10, which mpv makes from the RPU. The Qt app tone-maps them to SDR.
+  - `tone-map-unsupported`: tone-map them to SDR.
+  - `experimental-direct-play`: means the same as the default and is no longer offered. Only the Qt app tells them apart.
+- `settings.video.linux_refresh_rate_command`, `settings.video.linux_hdr_command`, and `settings.video.windows_custom_hdr_command` store the optional OS-specific commands that Bloom executes when switching refresh rate or HDR modes; leave them blank to let Bloom ask the desktop itself ([which desktops](linux-hdr.md)), or specify custom commands for your display hardware. A command goes first; each of the two is decided on its own. Commands are asynchronous, have a 5-second deadline, and have bounded output capture; a newer display request cancels the older generation.
 # Hero banner
 
 Home hero settings are stored under `settings.ui.hero_banner`: `enabled`, `source`, `max_items`,

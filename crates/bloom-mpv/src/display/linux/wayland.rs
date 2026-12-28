@@ -1,0 +1,59 @@
+//! A short connection of our own to the compositor. The window's belongs to Rune.
+
+use std::os::fd::AsRawFd;
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use wayland_client::globals::{GlobalList, GlobalListContents, registry_queue_init};
+use wayland_client::protocol::wl_registry::WlRegistry;
+use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle};
+
+/// A compositor that does not answer for this long is hung.
+const PATIENCE: Duration = Duration::from_secs(3);
+
+pub(super) fn connect<S: Dispatch<WlRegistry, GlobalListContents> + 'static>() -> Result<(Connection, GlobalList, EventQueue<S>), String> {
+    introduced(Connection::connect_to_env().map_err(|error| format!("no connection to the compositor: {error}"))?)
+}
+
+/// The same through a socket that is not the session's own.
+pub(super) fn connect_to<S: Dispatch<WlRegistry, GlobalListContents> + 'static>(socket: &Path) -> Result<(Connection, GlobalList, EventQueue<S>), String> {
+    let failed = |error: &dyn std::fmt::Display| format!("no connection to {}: {error}", socket.display());
+    let stream = UnixStream::connect(socket).map_err(|error| failed(&error))?;
+    introduced(Connection::from_socket(stream).map_err(|error| failed(&error))?)
+}
+
+fn introduced<S: Dispatch<WlRegistry, GlobalListContents> + 'static>(connection: Connection) -> Result<(Connection, GlobalList, EventQueue<S>), String> {
+    let (globals, queue) = registry_queue_init(&connection).map_err(|error| format!("the compositor did not introduce itself: {error}"))?;
+    Ok((connection, globals, queue))
+}
+
+/// Handles events until `done` holds.
+pub(super) fn wait<S>(connection: &Connection, queue: &mut EventQueue<S>, state: &mut S, done: impl Fn(&S) -> bool) -> Result<(), String> {
+    let lost = |error: &dyn std::fmt::Display| format!("the compositor hung up: {error}");
+    let until = Instant::now() + PATIENCE;
+    loop {
+        queue.dispatch_pending(state).map_err(|error| lost(&error))?;
+        if done(state) { return Ok(()); }
+        connection.flush().map_err(|error| lost(&error))?;
+        let Some(read) = queue.prepare_read() else { continue };
+        let left = until.saturating_duration_since(Instant::now());
+        let mut socket = libc::pollfd { fd: read.connection_fd().as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        // SAFETY: one descriptor, open while `read` lives.
+        let ready = unsafe { libc::poll(&mut socket, 1, left.as_millis() as libc::c_int) };
+        if ready == 0 || left.is_zero() { return Err("the compositor does not answer".into()); }
+        if ready > 0 { read.read().map_err(|error| lost(&error))?; }
+    }
+}
+
+struct Names;
+
+impl Dispatch<WlRegistry, GlobalListContents> for Names {
+    fn event(_: &mut Self, _: &WlRegistry, _: <WlRegistry as wayland_client::Proxy>::Event, _: &GlobalListContents, _: &Connection, _: &QueueHandle<Self>) {}
+}
+
+/// The interfaces the compositor offers.
+pub(super) fn global_names() -> Result<Vec<String>, String> {
+    let (_, globals, _) = connect::<Names>()?;
+    Ok(globals.contents().with_list(|list| list.iter().map(|global| global.interface.clone()).collect()))
+}
