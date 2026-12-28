@@ -9,7 +9,6 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUTPUT="$ROOT/dist"
 CHANNEL="${BLOOM_BUILD_CHANNEL:-stable}"
 BUILD_ID="${BLOOM_BUILD_ID:-}"
-GIT_SHA="${BLOOM_GIT_SHA:-$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || true)}"
 while (($#)); do
     case "$1" in
         --output)
@@ -33,7 +32,7 @@ PLATFORM_COMMIT="$(jq -r .flatpak.platform_commit "$ROOT/packaging/dependencies.
 mkdir -p "$OUTPUT"
 
 appstreamcli validate --no-net \
-    "$ROOT/src/resources/linux/com.github.crowquillx.Bloom.metainfo.xml"
+    "$ROOT/packaging/linux/com.github.crowquillx.Bloom.metainfo.xml"
 
 bwrap --unshare-user --unshare-net --ro-bind / / true || {
     echo "Bubblewrap cannot create the namespaces required by flatpak-builder." >&2
@@ -57,21 +56,32 @@ rm -rf "$ROOT/.flatpak-builder/build" "$ROOT/.flatpak-builder/repo"
 MANIFEST="$ROOT/packaging/flatpak/.build-manifest.yml"
 trap 'rm -f "$MANIFEST"' EXIT
 sed \
-    -e "s|-DBLOOM_BUILD_CHANNEL=stable|-DBLOOM_BUILD_CHANNEL=$CHANNEL|" \
-    -e "/-DBLOOM_BUILD_CHANNEL=$CHANNEL/a\\      - -DBLOOM_BUILD_ID=$BUILD_ID\\
-      - -DBLOOM_GIT_SHA=$GIT_SHA" \
+    -e "s|BLOOM_BUILD_CHANNEL: stable|BLOOM_BUILD_CHANNEL: $CHANNEL|" \
+    -e "s|BLOOM_BUILD_ID: ''|BLOOM_BUILD_ID: '$BUILD_ID'|" \
     "$ROOT/packaging/flatpak/com.github.crowquillx.Bloom.yml" > "$MANIFEST"
+grep -qF "BLOOM_BUILD_CHANNEL: $CHANNEL" "$MANIFEST"
+grep -qF "BLOOM_BUILD_ID: '$BUILD_ID'" "$MANIFEST"
+
+# Only what the build reads, plus the crates Cargo.lock names, because the
+# build has no network. `cargo vendor` checks them against Cargo.lock.
+SOURCE="$ROOT/.flatpak-builder/bloom-source"
+rm -rf "$SOURCE"
+mkdir -p "$SOURCE/.cargo"
+(
+    cd "$ROOT"
+    cp -a Cargo.toml Cargo.lock LICENSE THIRD_PARTY_NOTICES.md crates "$SOURCE/"
+    mkdir "$SOURCE/packaging"
+    cp -a packaging/linux packaging/CRATE-LICENSES.txt "$SOURCE/packaging/"
+)
+(cd "$SOURCE" && cargo vendor --locked vendor > .cargo/config.toml)
+
 # Unchanged dependency modules come from flatpak-builder's stage cache in
-# .flatpak-builder/cache; ccache covers the Bloom module, which changes every
-# build. Bound ccache so a persisted directory does not grow to its 5 GB default.
-mkdir -p "$ROOT/.flatpak-builder/ccache"
-[[ -f "$ROOT/.flatpak-builder/ccache/ccache.conf" ]] ||
-    echo "max_size = 1G" > "$ROOT/.flatpak-builder/ccache/ccache.conf"
-flatpak-builder --user --force-clean --ccache --repo="$ROOT/.flatpak-builder/repo" \
+# .flatpak-builder/cache. Bloom itself compiles in full each time.
+flatpak-builder --user --force-clean --repo="$ROOT/.flatpak-builder/repo" \
     "$ROOT/.flatpak-builder/build" "$MANIFEST"
 flatpak-builder --run "$ROOT/.flatpak-builder/build" \
     "$MANIFEST" \
-    env QT_QPA_PLATFORM=offscreen bloom --version
+    bloom --version
 # The bundled mpv/libmpv must prove Dolby Vision Profile 7 FEL support: mpv
 # parses the EL option, and the built libraries contain the FFmpeg dovi_split
 # BSF and the libplacebo EL renderer.

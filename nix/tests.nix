@@ -1,150 +1,75 @@
+# Runs Cargo over the whole workspace, either the tests or clippy. Neither
+# installs anything; the package itself comes from nix/package.nix.
 {
   lib,
-  stdenv,
-  cmake,
-  ninja,
-  pkg-config,
-  python3,
-  openssl,
-  gtest,
-  libsecret,
+  rustPlatform,
+  clippy,
+  mold,
   mpv,
-  sqlite,
-  qt6,
-  glibcLocales,
+  openssl,
+  python3,
   tzdata,
+  lint ? false,
 }:
 
-stdenv.mkDerivation {
-  pname = "bloom-tests";
-  version = lib.strings.removeSuffix "\n" (builtins.readFile ../VERSION);
+let
+  cargo = import ./cargo.nix { inherit lib; };
+in
+rustPlatform.buildRustPackage {
+  pname = if lint then "bloom-clippy" else "bloom-tests";
+  inherit (cargo) version cargoLock postPatch;
   src = import ./source.nix {
     inherit lib;
     includeTests = true;
   };
 
   nativeBuildInputs = [
-    cmake
-    ninja
-    pkg-config
-    python3
+    mold
+  ]
+  ++ lib.optional lint clippy
+  ++ lib.optionals (!lint) [
     openssl
-    qt6.wrapQtAppsHook
+    python3
   ];
 
-  buildInputs = [
-    gtest
-    libsecret
-    mpv
-    sqlite
-    qt6.qt5compat
-    qt6.qtbase
-    qt6.qtdeclarative
-    qt6.qtimageformats
-    qt6.qtmultimedia
-    qt6.qtshadertools
-    qt6.qtsvg
-    qt6.qttools
-    qt6.qtwayland
-  ];
+  env =
+    cargo.env
+    // {
+      # Many test programs, each linked separately.
+      RUSTFLAGS = "-C link-arg=-fuse-ld=mold";
+    }
+    // lib.optionalAttrs (!lint) {
+      # The mpv tests skip themselves without a real one.
+      BLOOM_TEST_MPV = "${lib.getExe mpv}";
+      BLOOM_LIBMPV = "${lib.getLib mpv}/lib/libmpv.so.2";
+      # Time zone data for tests of local days across clock changes.
+      TZDIR = "${tzdata}/share/zoneinfo";
+    };
 
-  cmakeFlags = [
-    "-GNinja"
-    (lib.cmakeBool "BUILD_TESTING" true)
-    (lib.cmakeBool "BLOOM_BUNDLE_LIBMPV" false)
-    (lib.cmakeBool "BLOOM_BUILD_VISUAL_TESTS" false)
-  ];
-  enableParallelBuilding = false;
-  buildPhase = ''
-    runHook preBuild
-    cmake --build . --parallel "$NIX_BUILD_CORES" --target \
-      BaseViewModelTest \
-      LibraryCacheStoreTest \
-      LibraryItemQueryTest \
-      LibraryViewModelCanonicalTest \
-      LoggingConfigTest \
-      ConfigManagerThemeTest \
-      ConnectionPersistenceTest \
-      BloomProfileRepositoryTest \
-      MergedCatalogPolicyTest \
-      WorkspaceRoutingTest \
-      ProviderTransportTest \
-      SiloAuthenticationTest \
-      ProviderCatalogTest \
-      SiloCatalogServiceTest \
-      ArtworkRefreshTest \
-      ImageCacheStoreTest \
-      RoundedImageTest \
-      SiloPlaybackProviderTest \
-      CanonicalModelsTest \
-      InputBindingManagerTest \
-      PlayerBackendFactoryTest \
-      PlayerProcessManagerTest \
-      PlaybackPolicyTest \
-      ResponsiveLayoutPolicyTest \
-      NavigationBarTest \
-      ModalFocusGuardTest \
-      UserRatingControlTest \
-      ScreensaverFocusMemoryTest \
-      DiscoveryListModelTest \
-      PosterBadgesTest \
-      SubtitleAppearanceTest \
-      SubtitleAppearancePolicyTest \
-      CombinedLibraryTest \
-      AudioPolicyTest \
-      AudioOutputServiceTest \
-      LocalSeekPreviewTest \
-      DisplayManagerTest \
-      SubtitleSyncTest \
-      PlayerControllerAutoplayContextTest \
-      SubtitleSearchTest \
-      ShuffleSessionTest \
-      MediaSegmentProviderServiceTest \
-      NextEpisodeResolverTest \
-      EpisodeSelectionScriptTest \
-      TrackPreferencesManagerTest \
-      SimilarItemsRetryTest \
-      HomeRowsAndWatchlistTest \
-      PersonViewModelTest \
-      WatchHistoryViewModelTest \
-      CollectionViewModelsTest \
-      UpcomingViewModelTest \
-      TasteSeedViewModelTest \
-      LibrarySectionsViewModelTest \
-      ContinueWatchingViewModelTest \
-      MediaRequestServiceTest \
-      UpNextRecommendationsViewModelTest \
-      SessionServiceTest \
-      ServerDiscoveryTest \
-      JellyfinQuickConnectTest \
-      ContinueWatchingTest \
-      HomeRecommendationsTest \
-      HeroBackdropsTest \
-      UpdateServiceTest
-    runHook postBuild
-  '';
+  dontBuild = true;
   doCheck = true;
-  LOCALE_ARCHIVE = "${glibcLocales}/lib/locale/locale-archive";
   checkPhase = ''
     runHook preCheck
     export HOME="$TMPDIR/home"
-    export XDG_CACHE_HOME="$TMPDIR/cache"
-    mkdir -p "$HOME" "$XDG_CACHE_HOME"
-    python3 "$src/tests/contracts/provider_contracts_test.py"
-    # Zone data, so tests of local days across daylight-saving changes
-    # (UpcomingViewModelTest) run instead of skipping; Qt reads TZDIR.
-    export TZDIR="${tzdata}/share/zoneinfo"
-    export QT_QPA_PLATFORM=offscreen
-    export QT_PLUGIN_PATH="${
-      lib.makeSearchPath "lib/qt-6/plugins" [
-        qt6.qtbase
-        qt6.qtimageformats
-      ]
-    }''${QT_PLUGIN_PATH:+:$QT_PLUGIN_PATH}"
-    # QML scene tests (NavigationBarTest, ModalFocusGuardTest, UserRatingControlTest) import QtQuick.Controls.
-    export QML2_IMPORT_PATH="${qt6.qtdeclarative}/lib/qt-6/qml''${QML2_IMPORT_PATH:+:$QML2_IMPORT_PATH}"
-    ctest --output-on-failure \
-      --exclude-regex '^(VisualRegressionTest|SeriesDetailsCacheTest)$'
+    mkdir -p "$HOME"
+  ''
+  + (
+    if lint then
+      ''
+        # The allowed lints judge the shape of an interface, not a mistake.
+        cargo clippy --workspace --all-targets --frozen --keep-going --jobs "$NIX_BUILD_CORES" -- --deny warnings \
+          --allow clippy::result_large_err --allow clippy::too_many_arguments --allow clippy::type_complexity
+      ''
+    else
+      ''
+        python3 tests/contracts/provider_contracts_test.py
+        python3 -I tests/MpvFelVerificationTest.py
+        cargo test --workspace --frozen --no-fail-fast --jobs "$NIX_BUILD_CORES"
+        # Bloom must accept what the release workflow signs.
+        python3 tests/scripts/update_manifest_test.py "$PWD/target/debug/examples/verify_envelope"
+      ''
+  )
+  + ''
     runHook postCheck
   '';
   installPhase = ''

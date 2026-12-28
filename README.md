@@ -7,18 +7,20 @@
 
 **This project is highly opinionated and may not suit everyone's needs, it is made specifically to solve the problems I had with other clients and doesn't really take into consideration what other people may want. For that reason, it's not something I plan on advertising anytime soon, if at all. But, if you happened to stumble across it and find it useful, feel free to let me know if you have any feedback or suggestions.**
 
-A media client for Jellyfin and Silo servers, built for 10-foot TV interfaces with Qt 6/QML and mpv/libmpv.
+A media client for Jellyfin and Silo servers, with one interface for the TV and one for the desktop, written in Rust with [Rune](https://github.com/anomalyco/rune) and mpv/libmpv.
 
 ## What it does
 
-Bloom connects to a Jellyfin or Silo server and provides a TV-friendly interface for browsing and playing media. Native Silo support uses Silo's own API and does not need its Jellyfin compatibility listener. It uses mpv for video playback with `vo=gpu-next` for HDR support.
+Bloom connects to a Jellyfin or Silo server and lets you browse and play its media: from the couch with a remote or controller, or at a desk with mouse and keyboard. The first launch asks which of the two you want, and which server to use; both can be changed later in Settings. Native Silo support uses Silo's own API and does not need its Jellyfin compatibility listener. It uses mpv for video playback with `vo=gpu-next` for HDR support.
 
 **Current state:**
 - Trickplay
 - Skip intro/outro (including TheIntroDB and IntroDB support)
 - Sub and Audio selection UI with track selection memory
 - Playback progress reporting to the connected server
-- 10-Foot Keyboard navigation
+- TV layout for keyboard, remote and controller
+- Desktop layout with a sidebar, context menus and shortcuts
+- First-run setup
 - Configurable gamepad navigation (implemented; real-controller validation pending)
 - Search across connected provider libraries
 - On-screen playback controls
@@ -32,9 +34,7 @@ Bloom connects to a Jellyfin or Silo server and provides a TV-friendly interface
 
 ## Requirements
 
-- Qt 6 (Core, Gui, Quick, Network)
-- CMake 3.16+
-- C++23 compiler
+- To build it: a recent stable Rust, or Nix, which brings the pinned one
 - mpv (in PATH or configured)
 - libsecret (Linux) for credential storage
 
@@ -166,5 +166,5 @@ See [LICENSE](LICENSE).
 Third-party license and attribution details are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## Acknowledgments
-Built with [Qt](https://www.qt.io/), [mpv](https://mpv.io/), for [Jellyfin](https://jellyfin.org/) and Silo servers.
+Built with [Rune](https://github.com/anomalyco/rune), [mpv](https://mpv.io/), for [Jellyfin](https://jellyfin.org/) and Silo servers.
 Playback architecture and embedded mpv design were inspired by [Plezy](https://github.com/edde746/plezy).

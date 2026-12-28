@@ -1,115 +1,67 @@
 <#
 .SYNOPSIS
-    Builds the Bloom project on Windows.
+    Builds Bloom on Windows.
 
 .DESCRIPTION
-    This script checks for prerequisites, configures the project using CMake,
-    builds the application, and optionally deploys Qt dependencies.
+    Fetches and verifies the pinned libmpv, builds the release program with
+    Cargo, and puts both in the install directory.
 
 .PARAMETER BuildDir
-    The directory to build in. Default is "build".
+    Cargo's target directory. Default is "build-windows".
 
 .PARAMETER InstallDir
-    The directory to install/deploy to. Default is "install".
+    Where Bloom.exe and libmpv go, below "bin". Default is "install-windows".
 
 .PARAMETER Config
-    The build configuration (Debug, Release, RelWithDebInfo, MinSizeRel). Default is "Release".
-
-.PARAMETER QtDir
-    Optional path to the Qt6 installation directory (containing bin/qmake.exe or lib/cmake).
-    If not provided, CMake will look in standard locations.
-
-.PARAMETER Generator
-    Optional CMake generator to use (e.g., "Visual Studio 17 2022", "MinGW Makefiles", "Ninja").
-    If not provided, CMake chooses the default.
+    Release or Debug. Default is "Release".
 
 .PARAMETER BuildChannel
     Build metadata channel: stable or dev.
 
 .PARAMETER BuildId
-    Ordered build identifier embedded in the application.
-
-.PARAMETER GitSha
-    Git commit SHA embedded in the application.
+    Ordered build identifier embedded in the application. Default is VERSION.
 
 .PARAMETER BuildTests
-    Configure and build deterministic unit and contract test targets.
-
-.PARAMETER BuildVisualTests
-    Build the environment-sensitive visual regression target. Implies only the
-    CMake option; use together with BuildTests.
+    Also build the tests of every crate.
 
 .PARAMETER Clean
-    If set, removes the build directory before building.
+    Remove the build and install directories first.
 
 .EXAMPLE
     .\scripts\build.ps1
-    Builds in 'build' directory with Release configuration.
-
-.EXAMPLE
-    .\scripts\build.ps1 -QtDir "C:\Qt\6.10.0\msvc2019_64" -Generator "Visual Studio 16 2019"
-    Builds using a specific Qt version and VS generator.
 #>
 
 param (
     [string]$BuildDir = "build-windows",
     [string]$InstallDir = "install-windows",
-    [string]$Config = "Release",
-    [string]$QtDir = "",
-    [string]$Generator = "",
-    [string]$BuildChannel = "stable",
+    [ValidateSet("Release", "Debug")][string]$Config = "Release",
+    [ValidateSet("stable", "dev")][string]$BuildChannel = "stable",
     [string]$BuildId = "",
-    [string]$GitSha = "",
     [bool]$AutoFetchMpvSdk = $true,
     # Fail (instead of warn) when the libmpv runtime lacks Dolby Vision
     # Profile 7 FEL support or is not the pinned SDK. CI/release builds set it.
     [switch]$RequireFelCapableMpv,
     [switch]$BuildTests,
-    [switch]$BuildVisualTests,
     [switch]$Clean
 )
 
 $ErrorActionPreference = "Stop"
 . (Join-Path $PSScriptRoot "MpvFelCapability.ps1")
-
-if ($BuildChannel -notin @("stable", "dev")) {
-    throw "BuildChannel must be 'stable' or 'dev' (got '$BuildChannel')."
-}
-if ($BuildVisualTests -and -not $BuildTests) {
-    throw "BuildVisualTests requires BuildTests."
-}
+$projectRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 
 if ([string]::IsNullOrWhiteSpace($BuildId)) {
-    $BuildId = (Get-Content (Join-Path $PSScriptRoot "..\VERSION") -Raw).Trim()
+    $BuildId = (Get-Content (Join-Path $projectRoot "VERSION") -Raw).Trim()
+}
+
+function Resolve-ProjectPath {
+    param([string]$Path)
+    if ([System.IO.Path]::IsPathRooted($Path)) { return $Path }
+    return Join-Path $projectRoot $Path
 }
 
 function Test-CommandExists {
     param ($Command)
     $null -ne (Get-Command $Command -ErrorAction SilentlyContinue)
-}
-
-function Resolve-MsvcToolPath {
-    param([string]$ToolName)
-
-    $direct = Get-Command $ToolName -ErrorAction SilentlyContinue
-    if ($direct -and $direct.Source) {
-        return $direct.Source
-    }
-
-    $candidates = @()
-    $vsRoot = "C:\Program Files (x86)\Microsoft Visual Studio"
-    if (Test-Path $vsRoot) {
-        $candidates = Get-ChildItem -Path $vsRoot -Recurse -Filter $ToolName -File -ErrorAction SilentlyContinue |
-            Where-Object { $_.FullName -match "\\VC\\Tools\\MSVC\\.*\\bin\\Hostx64\\x64\\" } |
-            Sort-Object FullName -Descending |
-            Select-Object -ExpandProperty FullName
-    }
-
-    if ($candidates -and $candidates.Count -gt 0) {
-        return $candidates[0]
-    }
-
-    return $null
 }
 
 function Get-FirstExistingPath {
@@ -138,7 +90,6 @@ function Test-PinnedMpvSdkStamp {
 
 function Resolve-MpvSdkRoot {
     $roots = @()
-    $projectRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 
     foreach ($envVar in @("MPV_ROOT", "MPV_DIR", "LIBMPV_ROOT")) {
         $value = [Environment]::GetEnvironmentVariable($envVar)
@@ -206,78 +157,6 @@ function Resolve-MpvRuntimeDll {
     )
 }
 
-function Resolve-MpvImportLib {
-    param([string]$MpvRoot)
-    return Get-FirstExistingPath -Candidates @(
-        (Join-Path $MpvRoot "lib\libmpv-2.lib"),
-        (Join-Path $MpvRoot "lib\mpv-2.lib"),
-        (Join-Path $MpvRoot "lib\libmpv.lib"),
-        (Join-Path $MpvRoot "lib\mpv.lib"),
-        (Join-Path $MpvRoot "lib64\libmpv-2.lib"),
-        (Join-Path $MpvRoot "lib64\mpv-2.lib"),
-        (Join-Path $MpvRoot "x86_64\libmpv-2.lib"),
-        (Join-Path $MpvRoot "libs\libmpv-2.lib"),
-        (Join-Path $MpvRoot "bin\libmpv-2.lib"),
-        (Join-Path $MpvRoot "libmpv-2.lib")
-    )
-}
-
-function Ensure-MpvImportLibForMsvc {
-    param([string]$MpvRoot)
-
-    $existing = Resolve-MpvImportLib -MpvRoot $MpvRoot
-    if ($existing) {
-        return $existing
-    }
-
-    $dumpbinPath = Resolve-MsvcToolPath -ToolName "dumpbin.exe"
-    $libToolPath = Resolve-MsvcToolPath -ToolName "lib.exe"
-    if (-not $dumpbinPath -or -not $libToolPath) {
-        return $null
-    }
-
-    $runtimeDll = Resolve-MpvRuntimeDll -MpvRoot $MpvRoot
-    if (-not $runtimeDll) {
-        return $null
-    }
-
-    $libDir = Join-Path $MpvRoot "lib"
-    if (-not (Test-Path $libDir)) {
-        New-Item -ItemType Directory -Path $libDir | Out-Null
-    }
-
-    $exportsRaw = & $dumpbinPath /exports $runtimeDll
-    if ($LASTEXITCODE -ne 0) {
-        return $null
-    }
-
-    $exportNames = New-Object System.Collections.Generic.List[string]
-    foreach ($line in $exportsRaw) {
-        if ($line -match "^\s+\d+\s+[0-9A-F]+\s+[0-9A-F]+\s+(\S+)$") {
-            $name = $matches[1]
-            if ($name -and $name -ne "[NONAME]") {
-                $exportNames.Add($name)
-            }
-        }
-    }
-
-    if ($exportNames.Count -eq 0) {
-        return $null
-    }
-
-    $defPath = Join-Path $libDir "libmpv-2.def"
-    $defContent = @("LIBRARY libmpv-2.dll", "EXPORTS") + ($exportNames | Sort-Object -Unique)
-    Set-Content -Path $defPath -Value $defContent -Encoding ascii
-
-    $outLib = Join-Path $libDir "libmpv-2.lib"
-    & $libToolPath /def:$defPath /machine:x64 /out:$outLib
-    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $outLib)) {
-        return $null
-    }
-
-    return (Resolve-Path $outLib).Path
-}
-
 function Fetch-MpvSdk {
     param([string]$DestinationRoot)
 
@@ -285,12 +164,7 @@ function Fetch-MpvSdk {
         New-Item -ItemType Directory -Path $DestinationRoot | Out-Null
     }
 
-    $projectRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
-    $dependencyManifest = Join-Path $projectRoot "packaging\dependencies.json"
-    if (-not (Test-Path $dependencyManifest)) {
-        throw "Dependency manifest not found: $dependencyManifest"
-    }
-    $dependencies = Get-Content $dependencyManifest -Raw | ConvertFrom-Json
+    $dependencies = Get-BloomDependencyPins
     $mpvReleaseTag = $dependencies.mpv.windows_release_tag
     $mpvSdkVersion = $dependencies.mpv.windows_sdk_version
     $mpvSdkSha256 = $dependencies.mpv.windows_sdk_sha256
@@ -371,227 +245,73 @@ function Fetch-MpvSdk {
     throw "Extracted mpv-dev SDK does not contain include\mpv\client.h"
 }
 
-function Ensure-MpvSdkEnvironment {
+# Returns the verified libmpv DLL. Bloom opens it at run time, so the SDK's
+# headers and import library are not needed.
+function Get-VerifiedMpvDll {
     $resolvedRoot = Resolve-MpvSdkRoot
     if (-not $resolvedRoot -and $AutoFetchMpvSdk) {
-        try {
-            $projectRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
-            $thirdPartyRoot = Join-Path $projectRoot "third_party\mpv"
-            $resolvedRoot = Fetch-MpvSdk -DestinationRoot $thirdPartyRoot
-        } catch {
-            Write-Warning "Auto-fetch mpv SDK failed: $($_.Exception.Message)"
-        }
+        $resolvedRoot = Fetch-MpvSdk -DestinationRoot (Join-Path $projectRoot "third_party\mpv")
     }
-
     if (-not $resolvedRoot) {
-        Write-Warning "Could not auto-detect libmpv SDK root. Set MPV_ROOT (or MPV_DIR/LIBMPV_ROOT) before building."
-        return
+        throw "No libmpv SDK found. Set MPV_ROOT, or leave AutoFetchMpvSdk on."
     }
-
-    $env:MPV_ROOT = $resolvedRoot
     Write-Host "Using MPV_ROOT: $resolvedRoot" -ForegroundColor Gray
 
-    # Headers, import library and runtime DLL all come from this root, so the
-    # DLL is the single source of truth for the linked stack.
     $runtimeDll = Resolve-MpvRuntimeDll -MpvRoot $resolvedRoot
-    if ($runtimeDll) {
-        Assert-MpvDllFelCapability -DllPath $runtimeDll -RequirePinned:$RequireFelCapableMpv `
-            -WarnOnly:(-not $RequireFelCapableMpv) | Out-Null
-    } elseif ($RequireFelCapableMpv) {
-        throw "No libmpv runtime DLL found under $resolvedRoot; cannot verify Dolby Vision FEL support."
+    if (-not $runtimeDll) {
+        throw "No libmpv runtime DLL found under $resolvedRoot."
     }
-
-    $importLib = Ensure-MpvImportLibForMsvc -MpvRoot $resolvedRoot
-    if ($importLib) {
-        Write-Host "libmpv import library: $importLib" -ForegroundColor Gray
-    } else {
-        Write-Warning "No MSVC libmpv import library detected/generated under MPV_ROOT. Configure may fail on Windows direct-libmpv builds."
-    }
+    Assert-MpvDllFelCapability -DllPath $runtimeDll -RequirePinned:$RequireFelCapableMpv `
+        -WarnOnly:(-not $RequireFelCapableMpv) | Out-Null
+    return $runtimeDll
 }
 
-function Resolve-QtEnvironment {
-    Write-Host "Attempting to auto-detect Qt environment..." -ForegroundColor Cyan
-    
-    # Standard Qt location
-    $QtRoot = "C:\Qt"
-    if (-not (Test-Path $QtRoot)) { return }
-
-    # Find latest version (e.g., 6.6.0, 6.10.1) - sort descending
-    $Versions = Get-ChildItem -Path $QtRoot -Directory | 
-                Where-Object { $_.Name -match '^\d+\.\d+\.\d+$' } | 
-                Sort-Object Name -Descending
-
-    if ($Versions.Count -eq 0) { return }
-    $LatestVersion = $Versions[0].FullName
-    Write-Host "Found Qt version: $($Versions[0].Name)" -ForegroundColor Gray
-
-    # Check for installed folders (mingw_64 vs msvc*)
-    $MingwPath = Join-Path $LatestVersion "mingw_64"
-    $MsvcPaths = Get-ChildItem -Path $LatestVersion -Directory | Where-Object { $_.Name -match "msvc" }
-
-    # Preference Logic: Use explicit arguments first, otherwise auto-detect
-    # If standard C++ compiler (MSVC) is found in path, prefer MSVC Qt if available.
-    # If not, or if only MinGW is available, setup MinGW.
-
-    if ($Generator -match "MinGW" -or $Generator -match "Ninja" -or (-not $MsvcPaths -and (Test-Path $MingwPath))) {
-        # SETUP MINGW ENVIRONMENT
-        Write-Host "Configuring for MinGW..." -ForegroundColor Cyan
-        
-        if (-not (Test-Path $MingwPath)) {
-            Write-Warning "MinGW Qt files not found in $LatestVersion"
-            return
-        }
-
-        # Set QtDir if not provided
-        if ([string]::IsNullOrWhiteSpace($script:QtDir)) {
-            $script:QtDir = $MingwPath
-        }
-
-        # Find Tools
-        $ToolsDir = Join-Path $QtRoot "Tools"
-        
-        # Add MinGW Compiler to Path
-        $MingwTools = Get-ChildItem -Path $ToolsDir -Directory | Where-Object { $_.Name -match "mingw" } | Sort-Object Name -Descending
-        if ($MingwTools) {
-            $MingwBin = Join-Path $MingwTools[0].FullName "bin"
-            if (Test-Path $MingwBin) {
-                Write-Host "Adding MinGW to PATH: $MingwBin" -ForegroundColor Gray
-                $env:PATH = "$MingwBin;$env:PATH"
-            }
-        }
-
-        # Add Ninja to Path
-        $NinjaDir = Join-Path $ToolsDir "Ninja"
-        if (Test-Path $NinjaDir) {
-            Write-Host "Adding Ninja to PATH: $NinjaDir" -ForegroundColor Gray
-            $env:PATH = "$NinjaDir;$env:PATH"
-            
-            if ([string]::IsNullOrWhiteSpace($script:Generator)) {
-                $script:Generator = "Ninja"
-            }
-        } elseif ([string]::IsNullOrWhiteSpace($script:Generator)) {
-             $script:Generator = "MinGW Makefiles"
-        }
-
-    } elseif ($MsvcPaths) {
-        # SETUP MSVC ENVIRONMENT
-        Write-Host "Configuring for MSVC..." -ForegroundColor Cyan
-        # Pick the latest MSVC matching system arch (usually just one)
-        $TargetMsvc = $MsvcPaths | Select-Object -Last 1
-        
-        if ([string]::IsNullOrWhiteSpace($script:QtDir)) {
-            $script:QtDir = $TargetMsvc.FullName
-        }
-    }
+if (-not (Test-CommandExists cargo)) {
+    throw "cargo is not on PATH. Install Rust from https://rustup.rs with the MSVC toolchain."
 }
 
-Write-Host "Checking prerequisites..." -ForegroundColor Cyan
-
-# Check for CMake
-if (-not (Test-CommandExists cmake)) {
-    Write-Error "CMake is not found in PATH. Please install CMake."
-}
-
-# Auto-detect Qt if QtDir is missing
-if ([string]::IsNullOrWhiteSpace($QtDir)) {
-    Resolve-QtEnvironment
-}
-
-Ensure-MpvSdkEnvironment
-
-# Clean build directory if requested
+$BuildDir = Resolve-ProjectPath $BuildDir
+$InstallDir = Resolve-ProjectPath $InstallDir
 if ($Clean) {
-    if (Test-Path $BuildDir) {
-        Write-Host "Cleaning build directory '$BuildDir'..." -ForegroundColor Yellow
-        Remove-Item -Path $BuildDir -Recurse -Force
-    }
-    if (Test-Path $InstallDir) {
-        Write-Host "Cleaning install directory '$InstallDir'..." -ForegroundColor Yellow
-        Remove-Item -Path $InstallDir -Recurse -Force
-    }
-}
-
-# Create directories
-if (-not (Test-Path $BuildDir)) {
-    New-Item -ItemType Directory -Path $BuildDir | Out-Null
-}
-
-# Configure CMake arguments
-$CMakeArgs = @(
-    "-S", ".",
-    "-B", $BuildDir,
-    "-DCMAKE_BUILD_TYPE=$Config",
-    "-DCMAKE_INSTALL_PREFIX=$InstallDir",
-    "-DBUILD_TESTING=$($BuildTests.ToString())",
-    "-DBLOOM_BUILD_VISUAL_TESTS=$($BuildVisualTests.ToString())",
-    "-DBLOOM_BUILD_CHANNEL=$BuildChannel",
-    "-DBLOOM_BUILD_ID=$BuildId",
-    "-DBLOOM_GIT_SHA=$GitSha"
-)
-
-if ($QtDir) {
-    Write-Host "Using Qt directory: $QtDir" -ForegroundColor Gray
-    $CMakeArgs += "-DCMAKE_PREFIX_PATH=$QtDir"
-}
-
-if ($Generator) {
-    Write-Host "Using Generator: $Generator" -ForegroundColor Gray
-    $CMakeArgs += "-G", "$Generator"
-}
-
-Write-Host "Configuring project..." -ForegroundColor Cyan
-Write-Host "cmake $CMakeArgs" -ForegroundColor DarkGray
-& cmake $CMakeArgs
-
-if ($LASTEXITCODE -ne 0) {
-    Write-Error "CMake configuration failed."
-}
-
-$cachePath = Join-Path $BuildDir "CMakeCache.txt"
-if (Test-Path $cachePath) {
-    $hasMpvHeaders = Select-String -Path $cachePath -Pattern "^BLOOM_MPV_INCLUDE_DIR:PATH=.*$" | Select-Object -First 1
-    $hasMpvLib = Select-String -Path $cachePath -Pattern "^BLOOM_MPV_LIBRARY:FILEPATH=.*$" | Select-Object -First 1
-    $mpvMissing = (($hasMpvHeaders -and $hasMpvHeaders.Line -match "NOTFOUND") -or ($hasMpvLib -and $hasMpvLib.Line -match "NOTFOUND") -or (-not $hasMpvHeaders) -or (-not $hasMpvLib))
-    if ($mpvMissing) {
-        Write-Error "libmpv SDK not detected during configure (BLOOM_MPV_INCLUDE_DIR/BLOOM_MPV_LIBRARY). Windows embedded backend requires direct libmpv."
-    }
-}
-
-Write-Host "Building project..." -ForegroundColor Cyan
-& cmake --build $BuildDir --config $Config --parallel
-
-if ($LASTEXITCODE -ne 0) {
-    Write-Error "Build failed."
-}
-
-Write-Host "Installing/Deploying..." -ForegroundColor Cyan
-& cmake --install $BuildDir --config $Config
-
-# Windeployqt (Optional but recommended for Windows)
-if ($QtDir) {
-    $Windeployqt = Join-Path $QtDir "bin\windeployqt.exe"
-    if (Test-Path $Windeployqt) {
-        Write-Host "Running windeployqt..." -ForegroundColor Cyan
-        $ExePath = "$InstallDir/bin/Bloom.exe" # Adjust based on actual output structure
-        if (-not (Test-Path $ExePath)) {
-             $ExePath = Get-ChildItem -Path $InstallDir -Filter "*.exe" -Recurse | Select-Object -First 1 -ExpandProperty FullName
-        }
-        
-        if ($ExePath) {
-            # Use --qmldir to ensure all QML plugins (like QtQuick.Controls) are deployed
-            # Path should be relative to the root, not the script directory
-            $ProjectRoot = Get-Item -Path $PSScriptRoot | Select-Object -ExpandProperty Parent
-            $QmlDir = Join-Path $ProjectRoot.FullName "src\ui"
-            
-            Write-Host "QML Source Dir: $QmlDir" -ForegroundColor Gray
-            & $Windeployqt $ExePath --qmldir $QmlDir
-            
-            if ($LASTEXITCODE -ne 0) {
-                Write-Error "windeployqt failed."
-            }
+    foreach ($directory in @($BuildDir, $InstallDir)) {
+        if (Test-Path $directory) {
+            Write-Host "Removing '$directory'..." -ForegroundColor Yellow
+            Remove-Item -Path $directory -Recurse -Force
         }
     }
 }
 
-Write-Host "Build complete!" -ForegroundColor Green
-Write-Host "You can find the artifacts in: $InstallDir"
+$mpvDll = Get-VerifiedMpvDll
+
+# Read at compile time by bloom-updates and bloom-mpv.
+$env:BLOOM_BUILD_CHANNEL = $BuildChannel
+$env:BLOOM_BUILD_ID = $BuildId
+$env:BLOOM_PINNED_MPV_DESCRIBE = (Get-BloomDependencyPins).mpv.describe
+$env:CARGO_TARGET_DIR = $BuildDir
+# Link the C runtime in, so Bloom needs no Visual C++ redistributable.
+$env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = "-C target-feature=+crt-static"
+
+$target = "x86_64-pc-windows-msvc"
+$profileArgs = @()
+if ($Config -eq "Release") { $profileArgs += "--release" }
+Push-Location $projectRoot
+try {
+    Write-Host "Building Bloom ($Config, $BuildChannel, $BuildId)..." -ForegroundColor Cyan
+    & cargo build --locked --package bloom --target $target @profileArgs
+    if ($LASTEXITCODE -ne 0) { throw "Build failed." }
+    if ($BuildTests) {
+        & cargo test --locked --workspace --no-run --target $target @profileArgs
+        if ($LASTEXITCODE -ne 0) { throw "Building the tests failed." }
+    }
+} finally {
+    Pop-Location
+}
+
+$binDir = Join-Path $InstallDir "bin"
+New-Item -ItemType Directory -Path $binDir -Force | Out-Null
+$built = Join-Path $BuildDir (Join-Path $target (Join-Path $Config.ToLowerInvariant() "bloom.exe"))
+Copy-Item -Path $built -Destination (Join-Path $binDir "Bloom.exe") -Force
+# libmpv-2.dll is the first name Bloom looks for beside itself.
+Copy-Item -Path $mpvDll -Destination (Join-Path $binDir "libmpv-2.dll") -Force
+
+Write-Host "Build complete: $binDir" -ForegroundColor Green

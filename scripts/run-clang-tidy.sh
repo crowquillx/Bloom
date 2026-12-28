@@ -5,8 +5,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUILD_DIR="${BLOOM_ANALYSIS_BUILD_DIR:-$ROOT/build-analysis/clang-tidy}"
 JOBS="${BLOOM_BUILD_JOBS:-$(nproc)}"
 
-if [[ -z "${BLOOM_ANALYSIS_SHELL:-}" ]]; then
-    exec nix develop "$ROOT#analysis" --command "$ROOT/scripts/run-clang-tidy.sh"
+if [[ -z "${BLOOM_QT_SHELL:-}" ]]; then
+    exec nix develop "$ROOT#qt" --command "$ROOT/scripts/run-clang-tidy.sh"
 fi
 
 for required_command in cmake clang-tidy xargs; do

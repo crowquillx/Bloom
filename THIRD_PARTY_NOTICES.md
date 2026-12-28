@@ -44,7 +44,7 @@ nv-codec-headers
 - Source: https://github.com/FFmpeg/nv-codec-headers
 
 Bundled mpv GLSL shaders
-- Bloom bundles these shader files under `src/resources/mpv-shaders/` and copies them to Bloom's mpv config shader directory at runtime:
+- Bloom bundles these shader files under `crates/bloom-config/assets/mpv-shaders/` and copies them to Bloom's mpv config shader directory at runtime:
   - `FSRCNNX_x2_8-0-4-1.glsl`
   - `KrigBilateral.glsl`
   - `SSimDownscaler.glsl`
@@ -61,9 +61,9 @@ Bundled mpv GLSL shaders
   - nnedi3: https://github.com/bjin/mpv-prescalers
 
 Bundled Gandhi Sans fonts
-- Bloom bundles Gandhi Sans OpenType fonts under `src/resources/mpv-fonts/` and copies them
+- Bloom bundles Gandhi Sans OpenType fonts under `crates/bloom-config/assets/mpv-fonts/` and copies them
   to Bloom's mpv config font directory at runtime for libass subtitle styling.
-- License text is included at `src/resources/mpv-fonts/LICENSE-GandhiSans.txt`.
+- License text is included at `crates/bloom-config/assets/mpv-fonts/LICENSE-GandhiSans.txt`.
 - Source/license reference: https://www.fontsquirrel.com/license/gandhi-sans
 
 Attribution

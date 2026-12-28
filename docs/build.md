@@ -1,8 +1,13 @@
 # Building and Packaging Bloom
 
-Nix flakes are Bloom's supported development, build, test, and release
-interface. The lock file pins the complete Linux toolchain and dependency
-graph.
+Bloom is a Rust workspace (`Cargo.toml`, `crates/`). Nix flakes are its
+supported development, build, test, and release interface on Linux. The flake
+lock pins the toolchain and system libraries, and `Cargo.lock` pins the crates.
+
+The Qt program this one replaces still builds as `nix build .#bloom-qt`, with
+its tests in `.#bloom-qt-tests`, its QML lint in `.#bloom-qt-qml-lint` and its
+CMake environment in `nix develop .#qt`. CI and `nix flake check` leave them
+out. They go away with the C++ source.
 
 ## Requirements
 
@@ -25,24 +30,61 @@ nix build
 nix run
 ```
 
-The package installs a lowercase `bloom` executable and desktop metadata. CMake
-names the Linux executable `bloom` (`Bloom.exe` on Windows) to match the desktop
-file's `Exec=bloom`, so no packaging step renames it. It uses the dependency versions pinned by `flake.lock` and the mpv stack in
-`packaging/dependencies.json` / `nix/mpv-stack.nix`; it does not use libraries
-from the host distribution.
+The package installs one executable, `bloom`, with its desktop file, icon,
+AppStream metadata and licences. `packaging/linux/install.sh` puts those files
+in place for the Nix package, the portable artifacts, the Flatpak and the Arch
+package alike.
+
+### What Bloom loads at run time
+
+The binary links only glibc and `libgcc_s`. It opens everything else with
+`dlopen`, so no linker or packaging tool can see these dependencies:
+
+| Library | For |
+|---|---|
+| `libmpv.so.2` | embedded playback and seek previews |
+| `libvulkan.so.1` | rendering; Bloom draws nothing without a Vulkan driver, though Mesa's software one (lavapipe) is enough |
+| `libwayland-client.so.0`, `libxkbcommon.so.0` | Wayland windows and keyboards |
+| `libX11.so.6`, `libX11-xcb.so.1`, `libxcb.so.1`, `libXcursor.so.1`, `libXi.so.6`, `libxkbcommon-x11.so.0` | X11 windows and keyboards |
+| `libfontconfig.so.1` | system fonts |
+
+It also starts `mpv`, and `pactl` if there is one. Gamepads are read from
+`/dev/input` without a library, and the keyring is reached over D-Bus, so SDL
+and libsecret are no longer needed.
+
+Bloom looks for libmpv in `../lib/bloom/libmpv.so.2` next to its own directory,
+then by name. The Nix package links the pinned libmpv there, puts the pinned
+`mpv` on `PATH`, and adds the other libraries to the program's `RUNPATH`. A
+`RUNPATH`, unlike `LD_LIBRARY_PATH`, does not reach the programs Bloom starts.
+A library Rune begins to load must be added to `nix/package.nix`,
+`packaging/portable/build.sh` and `PKGBUILD`; the `release-smoke` check opens
+real windows to catch a missing one.
+
+### Build metadata
+
+These environment variables are compiled in. Empty or unset ones use the
+default, and Cargo rebuilds the crate that reads one when it changes.
+
+| Variable | Default | Set by |
+|---|---|---|
+| `BLOOM_BUILD_CHANNEL` | `stable` | every package; `dev` for builds of `main` |
+| `BLOOM_BUILD_ID` | the version | every package; `YYYYMMDDhhmmss-<sha>` for builds of `main` |
+| `BLOOM_PINNED_MPV_DESCRIBE` | none | every package that ships the pinned mpv, from `packaging/dependencies.json` |
+| `BLOOM_UPDATE_MANIFEST_BASE_URL` | the `update-manifests` branch | nobody; for tests of the updater |
+| `BLOOM_UPDATE_AUTHENTICODE_PUBLISHER` | none, which accepts unsigned installers | nobody until releases are signed ([updates](updates.md#authenticode)) |
 
 ## Fast incremental development builds
 
-For local edit/build cycles, use the persistent Ninja build wrapper:
+For local edit/build cycles, use the build wrapper:
 
 ```bash
 ./scripts/dev-build.sh
 ./scripts/dev-build.sh --run
 ```
 
-The script enters `nix develop` automatically, configures `build-dev/`, enables
-ccache, supplies the pinned Qt plugin/QML runtime paths, and rebuilds only
-changed targets on later runs. Useful options include:
+The script enters `nix develop` automatically and runs Cargo with
+`build-dev/` as its target directory, so later runs rebuild only what changed.
+Useful options include:
 
 ```bash
 ./scripts/dev-build.sh --tests
@@ -51,12 +93,21 @@ changed targets on later runs. Useful options include:
 ./scripts/dev-build.sh --jobs 4
 ```
 
-`build-dev/` is intentionally outside the Nix store and is ignored by Git.
+`--tests` also builds the tests of every crate. Run them, or some of them, with
+Cargo in the same environment:
+
+```bash
+CARGO_TARGET_DIR=build-dev nix develop --command cargo test --workspace
+CARGO_TARGET_DIR=build-dev nix develop --command cargo test -p bloom-policy
+```
+
+`build-dev/` is ignored by Git. `.cargo/config.toml` links with clang and mold,
+which the shell provides; package builds use the plain system linker. Binaries
+built in the shell need its glibc, so do not share a target directory with a
+Cargo from outside it.
+
 Use `nix build` and `nix flake check` for clean reproducibility and final
 verification.
-
-The `BloomUI` application and visual-test modules use Qt's normal QML cache
-generation; changes must continue to pass both cache generation and QML lint.
 
 ## Local checks
 
@@ -65,91 +116,62 @@ nix flake check --print-build-logs \
   --option max-jobs 1 --option cores 2
 ```
 
-This builds Bloom and runs the deterministic unit/contract tests, QML lint,
-desktop/AppStream validation, release-manifest validation, and an offscreen
-Release startup/version smoke test. It also checks the deployed mpv/libmpv FEL
-capabilities and dependency pins. ShellCheck validates every `scripts/*.sh` and
-`packaging/portable/*.sh`, and actionlint every workflow in
-`.github/workflows/`. The CI `nix`
-job builds the same `.#checks.x86_64-linux.tests` derivation alongside the
-other checks, so pull requests and dependency updates exercise automated
-tests. Live provider/server, display, GPU, and playback contracts that require
-hosts or runtime hardware remain manual validation; unavailable environments
-are recorded as unavailable rather than treated as automated passes.
+| Check | What it does |
+|---|---|
+| `bloom` | the release package |
+| `tests` | the tests of every crate, including those that play files with the pinned mpv and libmpv; the provider contract, FEL script and update manifest tests in `tests/` |
+| `clippy` | clippy over every target; warnings are errors |
+| `release-smoke` | `--version`, `--help`, the seek preview self-test, and a real window on a headless X11 and a headless Wayland server |
+| `seek-preview-no-scripting` | seek previews with an mpv built without scripting, as the portable and Flatpak builds have it |
+| `mpv-fel-capability`, `dependency-pins` | the packaged mpv stack and the pins behind it ([Dolby Vision](dolby-vision.md)) |
+| `automation-lint` | ShellCheck for every shell script, actionlint for every workflow |
+| `metadata`, `release-manifest` | desktop file, AppStream metadata, `packaging/dependencies.json` |
 
-QML lint treats structural diagnostics such as duplicate bindings, cycles,
-invalid directives, assignments in conditions, and unreachable code as
-errors. Context-property and generated-type diagnostics remain visible but are
-not promoted globally because several runtime-injected QML objects cannot yet
-be modeled accurately by `qmllint`.
+The CI `nix` job builds the same derivations, so pull requests and dependency
+updates exercise them. Live provider/server, display, GPU, and playback
+contracts that require hosts or runtime hardware remain manual validation;
+unavailable environments are recorded as unavailable rather than treated as
+automated passes.
+
+A few tests skip themselves without a real mpv. Outside the Nix check, name one
+in `BLOOM_TEST_MPV` (the executable) and `BLOOM_LIBMPV` (the library).
+
+When the `rune` revision in `Cargo.toml` changes, Nix reports a hash mismatch
+once. Put the hash it prints into `nix/cargo.nix`. Crates from crates.io need no
+such step.
 
 ## Deep analysis
 
-The normal pull-request workflow stays focused on the reproducible Release
-build, deterministic tests, QML lint, and Windows packaging. More expensive
-compiler instrumentation runs every Sunday and on demand through the `Deep
-analysis` workflow:
+The normal pull-request workflow stays focused on the reproducible release
+build, tests, clippy, and Windows packaging. Instrumented runs happen every
+Sunday and on demand through the `Deep analysis` workflow:
 
 ```bash
-./scripts/run-clang-tidy.sh
 ./scripts/run-sanitizers.sh address
 ./scripts/run-sanitizers.sh thread
 ./scripts/run-coverage.sh
 ```
 
-Each script enters the pinned `.#analysis` Nix shell automatically, leaving the
-normal development shell unchanged, and uses a separate ignored directory
-below `build-analysis/`. The clang-tidy gate covers
-the image-cache, process/IPC, display, playback-policy, and updater ownership
-boundaries with high-confidence analyzer, lifetime, optional, move, and copy
-checks. The address job combines ASan with UBSan; vptr instrumentation alone is
-disabled because focused updater tests intentionally link a narrow
-`PlayerController` stub instead of the full facade. TSAN is limited to the
-process-manager and display-manager concurrency tests. The image-cache worker
-remains covered by direct concurrent-access tests and ASan/UBSan; TSAN against
-the system's uninstrumented Qt library reports the queued
-`QMetaObject::invokeMethod` allocation handoff as a framework race, so Bloom
-does not hide that report with a broad Qt-event suppression.
+Both scripts need `rustup` and run outside Nix: nixpkgs' rustc comes without the
+sanitizer runtimes, and its LLVM cannot read the coverage profiles its programs
+write. They install the toolchain pinned in `packaging/dependencies.json`. The
+address job covers the crates that own
+processes, foreign code, files and untrusted input. Tests that leak on purpose
+are listed in `scripts/sanitizer-leaks.txt`. The thread job covers
+`bloom-rt` and `bloom-mpv` with an instrumented standard library.
 
-Coverage runs the deterministic Linux suite and writes Cobertura XML, HTML,
-JSON summary, and text output to `build-analysis/coverage-report/`. Scheduled
-runs publish the text totals in the GitHub Actions run summary and retain the
-full report for 90 days, providing a lightweight history without adding a
-third-party reporting credential. Coverage is a trend signal rather than a
-line-percentage merge gate; behavior-specific regression tests remain the
-primary requirement. The initial deterministic-suite baseline measured on
-August 11, 2026 is 54.9% lines (16,352/29,781), 57.5% functions
-(1,422/2,471), and 45.4% branches (19,633/43,247).
+Coverage runs the tests of every crate with `cargo llvm-cov` and writes Cobertura XML, HTML, a JSON summary, and text to
+`build-analysis/coverage-report/`. Scheduled runs publish the totals in the
+GitHub Actions run summary and keep the full report for 90 days. Coverage is a
+trend signal, not a merge gate.
 
-For custom CMake-based instrumentation, `BLOOM_SANITIZER` accepts `none`,
-`address`, or `thread`, and `BLOOM_ENABLE_COVERAGE=ON` enables gcov-compatible
-coverage. Sanitizer and coverage instrumentation must use separate build
-trees. These options require GCC or Clang and are intentionally off for MSVC,
-packaging, and release builds.
-
-Production models, configuration, transport, provider, and network code is
-compiled through reusable `Bloom::*` CMake libraries. Tests link those targets
-instead of recompiling the same `.cpp` files into every executable. Keep new
-production sources in the narrowest reusable layer and link tests to production
-targets; do not add a second test-only compilation of shared implementation
-files. A `PRIVATE BLOOM_TESTING` define on a production library may add test
-hook methods, but must never change data members in a header other targets
-include: consumers compiled without the define allocate a smaller object, and
-the library's constructor overruns the heap in any `BUILD_TESTING=ON` build.
-Clean Nix builds use Ninja, matching the incremental development path.
-The Nix source sets contain only build inputs, so documentation and workflow
-changes do not invalidate unrelated C++ derivations.
-
-Measured on the pinned Release toolchain on August 10, 2026, the test build
-phase fell from 13m24s at the former two-core baseline to 4m47s with reusable
-targets and two-core Ninja, then to 2m46s with the four-core CI setting. All 26
-Nix-selected tests passed in each optimized run.
+## CI
 
 The CI `nix` job wraps each `nix build` invocation in a retry loop with
 exponential backoff. `cache.nixos.org` nar downloads occasionally drop
 mid-transfer on GitHub-hosted runners (broken pipe or `HTTP 416` on a resumed
-range), which cascades through `mpv-with-scripts`/`qtmultimedia` and fails
-otherwise-unrelated derivations such as `qml-lint`. The retry recovers from
+range), which cascades through the dependencies of mpv and fails
+otherwise-unrelated derivations. The retry recovers from
 these transient substituter failures without code changes; a genuinely missing
 path still fails after three attempts. A retry happens only when one of Nix's
 own `error:` lines (not prefixed builder output) reports a download
@@ -162,12 +184,11 @@ checks from saturating interactive workstations. CI uses four compile jobs to
 match the hosted runner; controlled builders can choose another value with
 `--option cores`.
 
-The `nix` job is a matrix of three groups, each on its own runner: `app`
-(the `bloom` package plus the smoke, seek-preview, and FEL checks that use
-it), `tests`, and `lint` (QML lint, automation lint, metadata, release
-manifest, and dependency pins). Each group compiles Bloom separately, so
-running them on one runner serialized three full builds (about 20 minutes);
-in parallel the gate takes about as long as one build.
+The `nix` job is a matrix of three groups, each on its own runner: `app` (the
+`bloom` package plus the smoke, seek-preview, and FEL checks that use it),
+`tests`, and `lint` (clippy, automation lint, metadata, release manifest, and
+dependency pins). Each group compiles the workspace with other settings, so
+running them side by side takes about as long as the slowest one.
 
 The portable Linux, Flatpak, and Windows packaging jobs start as soon as build
 metadata is resolved and run in parallel with the `nix` validation job. The
@@ -196,24 +217,19 @@ Packaging jobs reuse GitHub Actions caches so unchanged work is not rebuilt:
 |---|---|---|---|
 | Windows | sccache directory | per run, restores the newest | `main` pushes only |
 | Flatpak | `.flatpak-builder/{cache,downloads,git}` stages | manifest + `dependencies.json` | once per key |
-| Flatpak | `.flatpak-builder/ccache` (Bloom module) | per run, restores the newest | `main` pushes only |
 | Portable Linux | finished `/opt/bloom-mpv` prefix archive | `build-mpv.sh` + `dependencies.json` | once per key |
-| Portable Linux | ccache directory (Bloom compile) | per run, restores the newest | `main` pushes only |
+| Portable Linux | Cargo's downloads and target directory | `Cargo.lock` + `Cargo.toml` + `dependencies.json` | once per key, `main` pushes only |
 
 Compiler caches are saved only from `main` so pull requests and tags reuse
-them without filling the repository's cache quota. Build metadata
-(`BLOOM_BUILD_ID`, `BLOOM_GIT_SHA`, channel) reaches only the files that
-include the generated `version.h`, so the rest of the build stays cacheable;
-keep it out of global compile definitions. Release MSVC flags carry no `/Zi`,
-which sccache cannot cache. A restored portable mpv prefix still passes the
-FEL capability check before it is used, and flatpak-builder validates its own
-stage checksums, so a stale cache only causes a rebuild.
+them without filling the repository's cache quota. The Cargo cache holds
+compiled dependencies; Bloom's own crates build again in every run. A restored
+portable mpv prefix still passes the FEL capability check before it is used,
+and flatpak-builder validates its own stage checksums, so a stale cache only
+causes a rebuild.
 
 Locally, `BLOOM_PORTABLE_CACHE_DIR=<dir> nix run .#package-linux` mounts
 `<dir>` at `/cache` in the packaging container to get the same reuse.
-`package-flatpak` always enables flatpak-builder's ccache and caps it at
-1 GB through `.flatpak-builder/ccache/ccache.conf`. It writes the
-channel-patched manifest to the stable, ignored
+`package-flatpak` writes the channel-patched manifest to the stable, ignored
 `packaging/flatpak/.build-manifest.yml`: flatpak-builder names its stage-cache
 refs after the manifest file, so a randomized name would never hit the cache.
 
@@ -232,31 +248,30 @@ Nix launches a digest-pinned Ubuntu 24.04 container and produces:
 
 These artifacts target Ubuntu 24.04 and newer (glibc 2.39).
 
-The tarball and AppImage contain the deployed tree: `bin/` (Bloom, the seek
-preview helper, the pinned `mpv`, and a `qt.conf`), `lib/`, Qt `plugins/` and
-`qml/`, and `share/`. The Debian package installs that tree under `/opt/bloom`,
-so its bundled Qt, FFmpeg, libmpv, Wayland/Vulkan clients, and `mpv` never
+The tarball and AppImage contain the deployed tree: `bin/` (Bloom and the
+pinned `mpv`), `lib/` and `share/`. The Debian package installs that tree under
+`/opt/bloom`, so its bundled FFmpeg, libmpv, Wayland/Vulkan clients, and `mpv` never
 replace or shadow distribution packages such as `mpv`. `/usr` receives only the
 `/usr/bin/bloom` symlink and the desktop entry, icon, and AppStream metainfo
-(`packaging/portable/build-deb.sh` fails if anything else lands there). Qt's
-`applicationDirPath()` and the loader's `$ORIGIN` resolve the symlink, so Bloom
-still finds `qt.conf`, its libraries, plugins, QML, and `mpv`. Packaging
-installs the `.deb` in the build container and starts Bloom, `mpv`, and the
-seek preview helper without `LD_LIBRARY_PATH` to prove the relocated tree is
-self-contained. The packaging
+(`packaging/portable/build-deb.sh` fails if anything else lands there). The
+kernel and the loader's `$ORIGIN` resolve the symlink, so Bloom still finds its
+libraries and `mpv`. Packaging installs the `.deb` in the build container and
+starts Bloom, `mpv`, and the seek preview helper without `LD_LIBRARY_PATH`, then
+opens a window on a virtual display and checks that the libraries in use are the
+packaged ones (`packaging/portable/check-window.sh`). X11, xcb, fontconfig, the
+OpenGL and Vulkan drivers and glibc come from the host. The packaging
 container is a compatibility boundary, not an alternate development
 environment. Versions, URLs, hashes, and the container digest live in
 `packaging/dependencies.json`.
 
 Portable builds compile the pinned post-FEL mpv, libplacebo, and FFmpeg stack.
-They enable FFmpeg's libzimg support for HDR seek preview conversion and deploy
-`bloom-seek-preview` next to `bloom`. Packaging runs the helper's `--self-test`
-against the deployed libraries. The same check runs in Flatpak and Windows
-packaging. See [seek previews](seek-previews.md) for cache and process ownership.
+They enable FFmpeg's libzimg support for HDR seek preview conversion. Seek
+previews come from a second Bloom process (`bloom --seek-preview-helper`).
+Packaging runs its `--self-test` against the deployed libraries, and so does
+Flatpak and Windows packaging. See [seek previews](seek-previews.md) for cache
+and process ownership.
 They bundle the required Wayland client libraries and Vulkan loader while
-retaining host GPU drivers. The executable linker searches `/opt/bloom-mpv/lib`
-first for indirect dependencies. This prevents the Qt SDK's older Wayland
-client library from replacing the pinned library required by mpv.
+retaining host GPU drivers.
 Packaging checks the deployed executable and
 libraries, and fails if the FEL capabilities are absent. See
 [Dolby Vision dependencies](dolby-vision.md#dependency-audit-and-pins).
@@ -275,13 +290,15 @@ nix run .#package-flatpak -- --output dist
 The command installs the exact KDE SDK/runtime commits recorded in the
 dependency manifest, builds a temporary local repository, and emits a
 single-file Flatpak bundle. The canonical manifest in `packaging/flatpak/`
-builds the pinned mpv, FFmpeg, libplacebo, and libass dependencies under `/app`.
-It checks FEL support before creating the bundle. The old root-level manifest
-has been removed to prevent builds against a different mpv stack.
+builds the pinned mpv, FFmpeg, libplacebo, and libass dependencies under `/app`,
+then Bloom with the pinned Rust toolchain. Flatpak builds have no network, so
+the script first vendors the crates from `Cargo.lock`. It checks FEL support
+before creating the bundle. Bloom itself no longer needs Qt; the KDE runtime
+stays because the mpv stack is known to build against it.
 
 The Flatpak supports network access, Secret Service, Wayland/X11, audio, GPU
 rendering, and gamepad devices. Gamepads use `--device=input`, which needs
-Flatpak 1.15.6 or newer on the host; older hosts ignore the permission and SDL
+Flatpak 1.15.6 or newer on the host; older hosts ignore the permission and Bloom
 sees no controllers. Host shutdown/restart and arbitrary display command
 settings are intentionally unavailable in the sandbox. The bundle records the
 Flathub repository as its runtime source, so `flatpak install` can fetch the
@@ -292,45 +309,26 @@ Flatpak Builder requires unprivileged user and network namespaces. Ubuntu
 Flatpak job disables `kernel.apparmor_restrict_unprivileged_userns` on its
 ephemeral runner and verifies a minimal Bubblewrap sandbox before building.
 
-Portable artifacts bundle Qt's XCB and Wayland platform plugins. Packaging
-validates that both platform backends exist, rejects unresolved ELF
-dependencies, and smoke-tests Bloom and mpv before publishing artifacts.
-
 ## Windows
 
-Windows remains a native MSVC build because Qt and embedded libmpv are runtime
-validated in that environment:
+Windows is a native MSVC build:
 
 ```powershell
 .\scripts\build.ps1 -Clean -BuildTests -RequireFelCapableMpv
-.\scripts\run-windows-tests.ps1 -Config Release -OutputOnFailure
+.\scripts\run-windows-tests.ps1
 .\scripts\package-windows.ps1 -InstallDir install-windows -OutputDir Bloom-Windows
 ```
 
-`build.ps1` defaults to `-DBUILD_TESTING=OFF`. Pass `-BuildTests` to configure
-and build the deterministic test targets so `run-windows-tests.ps1` has
-something to run. Environment-sensitive visual tests remain opt-in through
-`-BuildVisualTests`:
-
-```powershell
-.\scripts\build.ps1 -Clean -BuildTests -BuildVisualTests
-.\scripts\run-windows-tests.ps1 -Config Release -OutputOnFailure
-```
-
-The Windows CI job builds and packages only the application
-(`BUILD_TESTING=OFF`), so shipped binaries never contain test-only code paths.
-For stable `vX.Y.Z` tags, a separate `windows-tests` job builds Bloom with
-`-BuildTests` in its own `build-windows-tests/` tree and runs
-`run-windows-tests.ps1`. The `release` job waits for it and does not publish a
-stable release if it fails. Pull requests and `main` pushes skip the job and
-never wait for it, so development builds are no slower. To run it on any
-branch, start the `CI and Release` workflow manually with **windows_tests**
-enabled. Run the Windows test suite locally with the commands above when
-touching Windows-specific code. Both jobs share the Qt, mpv SDK, sccache, and
-MSVC setup in `.github/actions/windows-build`. CI caches the checksum-pinned Qt
-and mpv SDKs.
-The Windows scripts and workflow read those pins from
-`packaging/dependencies.json`.
+`build.ps1` builds only the program unless `-BuildTests` is given. The Windows
+CI job builds and packages the application. For stable `vX.Y.Z` tags, a
+separate `windows-tests` job builds the tests in its own `build-windows-tests/`
+tree and runs `run-windows-tests.ps1`. The `release` job waits for it and does
+not publish a stable release if it fails. Pull requests and `main` pushes skip
+the job and never wait for it. To run it on any branch, start the `CI and
+Release` workflow manually with **windows_tests** enabled. Run the Windows test
+suite locally with the commands above when touching Windows-specific code. Both
+jobs share the setup in `.github/actions/windows-build`: the Rust toolchain
+pinned in `packaging/dependencies.json`, sccache, and the mpv SDK archive.
 
 The current SDK is `20261017-git-dde0671072`. The build verifies its archive
 SHA-256, ignores stale cached extractions, and checks the DLL's compiled FEL
@@ -349,11 +347,10 @@ upgrade, and uninstall.
 ## Arch Linux
 
 The root `PKGBUILD` is a `bloom-jellyfin-git` package that builds the current
-`main` branch with the distribution's Qt, SDL2, and mpv
-(`-DBLOOM_BUNDLE_LIBMPV=OFF`). Its `pkgver()` combines `VERSION` with the
-commit count and short hash, so a version bump needs no `PKGBUILD` edit. It
-provides and conflicts with the old `bloom-jellyfin` package, so installing it
-offers to remove that package:
+`main` branch with the distribution's Rust and uses its mpv. Its `pkgver()`
+combines `VERSION` with the commit count and short hash, so a version bump needs
+no `PKGBUILD` edit. It provides and conflicts with the old `bloom-jellyfin`
+package, so installing it offers to remove that package:
 
 ```bash
 makepkg -si
@@ -363,29 +360,30 @@ makepkg -si
 
 Bloom tracks current `nixos-unstable` and the latest portable/Windows
 dependencies that pass builds, tests, packaging validation, and runtime smoke
-tests. A scheduled workflow opens weekly flake update pull requests. GitHub
-Actions updates are handled by Dependabot.
+tests. A scheduled workflow opens weekly flake update pull requests. Dependabot
+handles GitHub Actions and the crates from crates.io. Rune is a Git dependency
+whose revision and `[patch.crates-io]` entries change together by hand.
+
+`rust.version` in `packaging/dependencies.json` is the toolchain of the portable,
+Flatpak and Windows builds. The Nix builds use the rustc of nixpkgs. When you
+change the version, take `linux_sha256` from
+`https://static.rust-lang.org/dist/rust-<version>-x86_64-unknown-linux-gnu.tar.xz.sha256`
+and update the Flatpak manifest; the `dependency-pins` check compares them.
 
 Temporary version holds must be documented in the dependency manifest or the
 pull request that introduces them. The public `crowquillx-bloom` Cachix cache
 only substitutes store paths whose hashes match the locked derivations; it
-does not alter reproducibility. The CI, deep-analysis, and dependency-update
-workflows configure it through `cachix-action`. Pull requests, and scheduled
-or manual analysis and update runs outside `main`, only read from it.
+does not alter reproducibility. The CI and dependency-update workflows
+configure it through `cachix-action`. Pull requests, and scheduled or manual
+update runs outside `main`, only read from it.
 The flake has no `nixConfig`, so local builds use it only after
 `cachix use crowquillx-bloom`.
-
-As of October 25, 2026, nixpkgs supplies Qt 6.12.0, matching the portable
-Linux and Windows builds, which install it via aqtinstall. Windows CI pins aqtinstall to
-a pre-release commit (miurahr/aqtinstall@bbfb1f7) because 3.3.0 cannot
-install Qt 6.11+ on Windows (repo layout changed); revert to
-`aqtinstall==3.3.*` once 3.3.1 ships.
 
 ## Release artifacts
 
 Pull requests run validation and produce workflow artifacts, but do not publish
-GitHub releases. Linux packages, the Windows installer, and `PKGBUILD` all take
-their version from `VERSION`, so the bump scripts edit only that file and
+GitHub releases. `VERSION` and the workspace version in `Cargo.toml` must agree,
+which the Nix build checks. The bump scripts set both, update `Cargo.lock`, and
 generate release notes. Successful pushes to `main` replace the rolling
 `dev-latest` prerelease named `Development Build`. Its tag follows the current
 `main` commit, its assets use stable development filenames such as

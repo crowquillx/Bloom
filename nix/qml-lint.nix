@@ -13,7 +13,7 @@
 stdenv.mkDerivation {
   pname = "bloom-qml-lint";
   version = lib.strings.removeSuffix "\n" (builtins.readFile ../VERSION);
-  src = import ./source.nix { inherit lib; };
+  src = import ./qt-source.nix { inherit lib; };
 
   nativeBuildInputs = [
     cmake

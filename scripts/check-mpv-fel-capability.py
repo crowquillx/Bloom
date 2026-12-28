@@ -121,6 +121,12 @@ def check_pins(deps: dict, flatpak_manifest: Path | None, portable_script: Path 
     require(version_tuple(mpv.get("linux_ffmpeg_version", "0")) >= min_ffmpeg,
             "mpv.linux_ffmpeg_version predates the dovi_split BSF")
 
+    rust = deps.get("rust", {})
+    require(re.fullmatch(r"\d+\.\d+\.\d+", rust.get("version", "")) is not None,
+            "rust.version must be an exact release")
+    require(re.fullmatch(r"[0-9a-f]{64}", rust.get("linux_sha256", "")) is not None,
+            "rust.linux_sha256 must be a SHA-256 hex digest")
+
     if flatpak_manifest is not None:
         text = flatpak_manifest.read_text(encoding="utf-8")
         require(revision in text, "Flatpak manifest does not build mpv at mpv.source_revision")
@@ -136,15 +142,19 @@ def check_pins(deps: dict, flatpak_manifest: Path | None, portable_script: Path 
         require(f"release-{zimg.get('version')}.tar.gz" in text
                 and zimg.get("sha256", "missing") in text and "--enable-libzimg" in text,
                 "Flatpak must build the pinned zimg and enable FFmpeg zscale")
-        require("/app/bin/bloom-seek-preview --self-test" in text,
+        require("/app/bin/bloom --seek-preview-helper --self-test" in text,
                 "Flatpak must check the deployed seek preview helper")
+        require(f"rust-{rust.get('version')}-x86_64-unknown-linux-gnu.tar.xz" in text
+                and rust.get("linux_sha256", "missing") in text,
+                "Flatpak must build with the pinned Rust toolchain")
 
     if portable_script is not None:
         text = portable_script.read_text(encoding="utf-8")
         portable = deps.get("portable", {})
-        require("--executable /build/stage/usr/bin/bloom-seek-preview" in text
-                and '"$APPDIR/usr/bin/bloom-seek-preview" --self-test' in text,
-                "portable build must deploy and check the seek preview helper")
+        require('"$APPDIR/usr/bin/bloom" --seek-preview-helper --self-test' in text,
+                "portable build must check the seek preview helper")
+        require("--library /opt/bloom-mpv/lib/libmpv.so.2" in text,
+                "portable build must deploy the pinned libmpv, which Bloom opens at run time")
         uses_distribution_mpv = re.search(r"\blibmpv-dev\b", text) is not None
         if portable.get("fel_capable", False):
             require(not uses_distribution_mpv,

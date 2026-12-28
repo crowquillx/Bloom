@@ -1,50 +1,52 @@
 # Building Bloom Packages for Windows
 
 Windows builds are native MSVC x64 builds with the embedded `win-libmpv`
-backend. There is no cross-compiled or MinGW build: Windows always uses
-embedded libmpv, and only `scripts/build.ps1` fetches and verifies the pinned
-mpv SDK. For a first local build, see [WINDOWS-README.md](WINDOWS-README.md).
+backend. Windows always uses embedded libmpv, and only `scripts/build.ps1`
+fetches and verifies the pinned one. For a first local build, see
+[WINDOWS-README.md](WINDOWS-README.md).
 
 ## Pinned versions
 
 `packaging/dependencies.json` is the single source for the Windows toolchain
 inputs, and CI reads it directly:
 
-- `qt.version` and `qt.windows_arch` (for example `6.12.0` and
-  `win64_msvc2022_64`): the Qt SDK, installed with aqtinstall into
-  `<root>\<version>\msvc2022_64`.
+- `rust.version`: the Rust toolchain. CI installs it with rustup. Locally, any
+  newer stable toolchain works too.
 - `mpv.windows_sdk_*`: the libmpv SDK archive, its SHA-256, and mirrors.
   `build.ps1` downloads it into `third_party\mpv`, verifies the checksum, and
-  checks the DLL's Dolby Vision FEL support.
+  checks the DLL's Dolby Vision FEL support. Bloom opens the DLL at run time, so
+  nothing links against the SDK.
 
 CI builds on `windows-2025` with the runner image's newest Visual Studio MSVC
-x64 tools and Ninja.
+x64 tools, which rustc and the `cc` crate find by themselves.
 
 ## Build, test, and package
 
-From a PowerShell prompt where the MSVC x64 tools are available (for example
-the "x64 Native Tools" prompt, or after `Enter-VsDevShell -Arch x64`):
+From any PowerShell prompt:
 
 ```powershell
-$qt = "C:\Qt\6.12.0\msvc2022_64"   # match qt.version in dependencies.json
-.\scripts\build.ps1 -QtDir $qt -Generator Ninja -Clean -RequireFelCapableMpv
-.\scripts\package-windows.ps1 -InstallDir install-windows -OutputDir Bloom-Windows -QtDir $qt
+.\scripts\build.ps1 -Clean -RequireFelCapableMpv
+.\scripts\package-windows.ps1 -InstallDir install-windows -OutputDir Bloom-Windows
 makensis installer.nsi
 ```
 
-`build.ps1` configures `build-windows\`, installs to `install-windows\`, and
-runs `windeployqt`. `package-windows.ps1` stages the portable `Bloom-Windows\`
-tree with Qt, libmpv, SDL2, `qt.conf`, and `mpv-provenance.json`.
-`installer.nsi` packages that tree into `Bloom-Setup-<version>.exe`.
+`build.ps1` uses `build-windows\` as Cargo's target directory and puts
+`Bloom.exe` and `libmpv-2.dll` into `install-windows\bin\`. The C runtime is
+linked in, so the program needs no Visual C++ redistributable.
+`package-windows.ps1` stages the portable `Bloom-Windows\` tree: those two
+files, `licenses\`, and `mpv-provenance.json`. It starts the staged program and
+decodes a test frame with its libmpv. `installer.nsi` packages that tree into
+`Bloom-Setup-<version>.exe`.
+
+`-BuildChannel` and `-BuildId` set the metadata the updater compares; see
+[build metadata](build.md#build-metadata).
 
 To build and run the tests, use a separate build tree so the packaged binaries
-stay free of test code (CI does the same for stable releases):
+stay as they are (CI does the same for stable releases):
 
 ```powershell
-.\scripts\build.ps1 -QtDir $qt -Generator Ninja -BuildDir build-windows-tests `
-  -InstallDir install-windows-tests -Clean -BuildTests
-.\scripts\run-windows-tests.ps1 -BuildDir build-windows-tests `
-  -InstallDir install-windows-tests -Config Release -OutputOnFailure
+.\scripts\build.ps1 -BuildDir build-windows-tests -InstallDir install-windows-tests -Clean -BuildTests
+.\scripts\run-windows-tests.ps1 -BuildDir build-windows-tests -InstallDir install-windows-tests
 ```
 
 ## Installer
@@ -52,7 +54,7 @@ stay free of test code (CI does the same for stable releases):
 The installer version comes from `VERSION`. CI passes it explicitly with
 `makensis /DVERSION=X.Y.Z installer.nsi`; without `/DVERSION` the script reads
 the `VERSION` file. The installer and uninstaller use
-`src\resources\images\app\logo.ico`.
+`packaging\windows\bloom.ico`.
 
 Install:
 
@@ -64,8 +66,8 @@ Install:
 - Always installs into a folder named `Bloom`. A new install into a typed
   folder such as `C:\Apps` goes to `C:\Apps\Bloom`. A folder that already
   contains `Bloom.exe` is upgraded in place.
-- Before copying, removes the previous version's payload, so plugins and QML
-  modules dropped by a newer Qt do not linger. `package-windows.ps1` stages
+- Before copying, removes the previous version's payload, so files a newer
+  version dropped, such as the Qt libraries of 0.8 and older, do not linger. `package-windows.ps1` stages
   `bloom-install-manifest.txt`, which lists every packaged file and then every
   packaged directory deepest-first. The installer deletes exactly those files
   and removes a directory only once it is empty, so other files in a shared

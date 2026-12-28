@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Builds the Debian package from the deployed portable AppDir.
 #
-# The AppDir bundles Qt, FFmpeg, libmpv, Wayland/Vulkan clients, a qt.conf, and
-# its own mpv. All of it stays under /opt/bloom so it never replaces or shadows
+# The AppDir bundles FFmpeg, libmpv, Wayland/Vulkan clients, and its own mpv. All
+# of it stays under /opt/bloom so it never replaces or shadows
 # distribution packages such as mpv. /usr receives only the bloom launcher and
 # the desktop entry, icon, and AppStream metainfo.
 set -euo pipefail
@@ -26,9 +26,8 @@ cp -a "$APPDIR/usr/." "$DEBROOT$PREFIX/"
 for dir in applications icons metainfo; do
     mv "$DEBROOT$PREFIX/share/$dir" "$DEBROOT/usr/share/$dir"
 done
-# Qt's applicationDirPath() and the loader's $ORIGIN both resolve this symlink,
-# so Bloom still finds its qt.conf, bundled libraries, plugins, QML, mpv, and
-# seek-preview helper in $PREFIX/bin.
+# The kernel and the loader's $ORIGIN both resolve this symlink, so Bloom still
+# finds its bundled libraries and mpv below $PREFIX.
 ln -s "$PREFIX/bin/bloom" "$DEBROOT/usr/bin/bloom"
 
 unexpected="$(cd "$DEBROOT" && find usr \( -type f -o -type l \) \
@@ -45,7 +44,7 @@ Version: ${VERSION}
 Section: video
 Priority: optional
 Architecture: amd64
-Depends: libc6 (>= 2.39), libgl1, libopengl0, libsecret-1-0
+Depends: libc6 (>= 2.39), libegl1, libfontconfig1, libgl1, libx11-6, libx11-xcb1, libxcb1, mesa-vulkan-drivers | vulkan-icd
 Maintainer: Bloom Contributors <crowquillx@users.noreply.github.com>
 Homepage: https://github.com/crowquillx/Bloom
 Description: Media client for Jellyfin and Silo servers

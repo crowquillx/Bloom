@@ -34,7 +34,6 @@ jobs:
       version: ${{ steps.metadata.outputs.version }}
       channel: ${{ steps.metadata.outputs.channel }}
       build_id: ${{ steps.metadata.outputs.build_id }}
-      git_sha: ${{ steps.metadata.outputs.git_sha }}
       is_tagged_release: ${{ steps.metadata.outputs.is_tagged_release }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -66,7 +65,6 @@ jobs:
             echo "version=$VERSION"
             echo "channel=$CHANNEL"
             echo "build_id=$BUILD_ID"
-            echo "git_sha=$SHA"
             echo "is_tagged_release=$IS_TAGGED_RELEASE"
           } >> "$GITHUB_OUTPUT"
 
@@ -85,7 +83,7 @@ jobs:
           - group: tests
             checks: tests
           - group: lint
-            checks: qml-lint automation-lint metadata release-manifest dependency-pins
+            checks: clippy automation-lint metadata release-manifest dependency-pins
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -103,7 +101,7 @@ jobs:
           set -euo pipefail
           # cache.nixos.org nar downloads occasionally drop mid-transfer on
           # GitHub-hosted runners (broken pipe / HTTP 416 on resumed ranges),
-          # which cascades through mpv/qtmultimedia and fails unrelated
+          # which cascades through mpv's dependencies and fails unrelated
           # derivations. Retry the whole nix invocation with backoff so a
           # transient substituter failure does not fail the run. Only Nix's
           # own error lines are inspected (builder output is prefixed
@@ -165,26 +163,30 @@ jobs:
         with:
           path: ${{ runner.temp }}/portable-cache/bloom-mpv.tar
           key: portable-mpv-${{ hashFiles('packaging/portable/build-mpv.sh', 'packaging/dependencies.json') }}
-      - name: Restore portable compiler cache
+      # Compiled dependencies, which only change with these files. Bloom's own
+      # crates always build again. No partial match, so the cache cannot pile up
+      # artifacts of older dependencies.
+      - name: Restore Cargo cache
+        id: cargo-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/portable-cache/ccache
-          key: portable-ccache-${{ github.run_id }}
-          restore-keys: portable-ccache-
+          path: ${{ runner.temp }}/portable-cache/cargo
+          key: portable-cargo-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'packaging/dependencies.json') }}
       - name: Build AppImage, deb, and tarball
         env:
           BLOOM_PORTABLE_CACHE_DIR: ${{ runner.temp }}/portable-cache
           BLOOM_CONTAINER_ENGINE: docker
           BLOOM_BUILD_CHANNEL: ${{ needs.metadata.outputs.channel }}
           BLOOM_BUILD_ID: ${{ needs.metadata.outputs.build_id }}
-          BLOOM_GIT_SHA: ${{ needs.metadata.outputs.git_sha }}
         run: nix run .#package-linux -- --output dist
-      - name: Save portable compiler cache
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      - name: Save Cargo cache
+        if: >-
+          github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+          steps.cargo-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/portable-cache/ccache
-          key: portable-ccache-${{ github.run_id }}
+          path: ${{ runner.temp }}/portable-cache/cargo
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: Bloom-Linux
@@ -224,24 +226,11 @@ jobs:
             .flatpak-builder/downloads
             .flatpak-builder/git
           key: flatpak-stages-${{ hashFiles('packaging/flatpak/com.github.crowquillx.Bloom.yml', 'packaging/dependencies.json') }}
-      - name: Restore Flatpak compiler cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .flatpak-builder/ccache
-          key: flatpak-ccache-${{ github.run_id }}
-          restore-keys: flatpak-ccache-
       - name: Build Flatpak bundle
         env:
           BLOOM_BUILD_CHANNEL: ${{ needs.metadata.outputs.channel }}
           BLOOM_BUILD_ID: ${{ needs.metadata.outputs.build_id }}
-          BLOOM_GIT_SHA: ${{ needs.metadata.outputs.git_sha }}
         run: nix run .#package-flatpak -- --output dist
-      - name: Save Flatpak compiler cache
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .flatpak-builder/ccache
-          key: flatpak-ccache-${{ github.run_id }}
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: Bloom-Flatpak
@@ -259,14 +248,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Shipped binaries are built without tests (BUILD_TESTING=OFF).
       - uses: ./.github/actions/windows-build
         with:
           build-dir: build-windows
           install-dir: install-windows
           channel: ${{ needs.metadata.outputs.channel }}
           build-id: ${{ needs.metadata.outputs.build_id }}
-          git-sha: ${{ needs.metadata.outputs.git_sha }}
       - name: Save compiler cache
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -276,8 +263,7 @@ jobs:
       - name: Package portable build
         shell: pwsh
         run: |
-          ./scripts/package-windows.ps1 -InstallDir install-windows `
-            -OutputDir Bloom-Windows -QtDir "$env:QT_ROOT_DIR"
+          ./scripts/package-windows.ps1 -InstallDir install-windows -OutputDir Bloom-Windows
           Compress-Archive Bloom-Windows/* Bloom-Windows.zip -Force
       - uses: ./.github/actions/setup-nsis
       - name: Build installer
@@ -314,12 +300,11 @@ jobs:
           build-tests: 'true'
           channel: ${{ needs.metadata.outputs.channel }}
           build-id: ${{ needs.metadata.outputs.build_id }}
-          git-sha: ${{ needs.metadata.outputs.git_sha }}
       - name: Run Windows tests
         shell: pwsh
         run: |
           ./scripts/run-windows-tests.ps1 -BuildDir build-windows-tests `
-            -InstallDir install-windows-tests -Config Release -OutputOnFailure
+            -InstallDir install-windows-tests
 
   # The release is published as soon as validation and the Windows build pass,
   # so the Windows updater and Scoop never wait on Linux packaging. Linux and

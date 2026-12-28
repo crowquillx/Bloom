@@ -123,16 +123,33 @@ modules:
           - type: git
             url: https://github.com/haasn/libplacebo.git
             commit: 0df80ae5229e8e520c0fa4e3d666098a3ffa1cbc
+  # The toolchain pinned in packaging/dependencies.json, only for the build.
+  - name: rust
+    buildsystem: simple
+    build-commands:
+      - ./install.sh --prefix=/app/rust --disable-ldconfig
+        --components=rustc,cargo,rust-std-x86_64-unknown-linux-gnu
+    cleanup:
+      - '*'
+    sources:
+      - type: archive
+        url: https://static.rust-lang.org/dist/rust-1.99.1-x86_64-unknown-linux-gnu.tar.xz
+        sha256: 231fcae47ee950621374725b5fc3b5441d2fbda2955ac45dd7dc816d8876cfe7
+  # Builds without network. scripts/package-flatpak.sh vendors the crates from
+  # Cargo.lock and fills in the metadata below.
   - name: bloom
-    buildsystem: cmake-ninja
-    config-opts:
-      - -DCMAKE_BUILD_TYPE=Release
-      - -DCMAKE_INSTALL_PREFIX=/app
-      - -DBUILD_TESTING=OFF
-      - -DBLOOM_BUILD_CHANNEL=stable
+    buildsystem: simple
+    build-options:
+      append-path: /app/rust/bin
+      env:
+        CARGO_HOME: /run/build/bloom/cargo-home
+        BLOOM_BUILD_CHANNEL: stable
+        BLOOM_BUILD_ID: ''
+        BLOOM_PINNED_MPV_DESCRIBE: v0.41.0-1200-gdde067107
+    build-commands:
+      - cargo build --release --frozen --package bloom --jobs "$FLATPAK_BUILDER_N_JOBS"
+      - bash packaging/linux/install.sh target/release/bloom /app
+      - /app/bin/bloom --seek-preview-helper --self-test
     sources:
       - type: dir
-        path: ../..
-    post-install:
-      - test -x /app/bin/bloom-seek-preview
-      - /app/bin/bloom-seek-preview --self-test
+        path: ../../.flatpak-builder/bloom-source
