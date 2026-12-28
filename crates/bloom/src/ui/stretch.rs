@@ -155,9 +155,10 @@ impl<S: 'static> rune::Compositor<S> for Stretch {
         for format in [f.format, LAYERS] { for entry in ["behind", "shade", "picture"] { gpu.pipeline(f.device, format, entry); } }
         let mut next = 0;
         if !hidden && !behind.is_empty() { gpu.join(f.device, f.queue, f.encoder, &behind, &mut next); }
-        // The page's own colour is under the layers, and it is what the window is cleared with.
+        // The page's own colour is under everything, and it is what the window is cleared with.
         self.instances.clone_from(&f.rt.instances);
-        if let (Some(own), Some(layer)) = (self.instances.first_mut(), behind.first()) && own.kind() == Some(Kind::Rect) && own.rect == layer.3 { own.rect = [0.0; 4]; }
+        let whole = [0.0, 0.0, f.size.0 as f32, f.size.1 as f32];
+        if let Some(own) = self.instances.first_mut() && own.kind() == Some(Kind::Rect) && own.rect == whole && own.fill == f.rt.clear_color() { own.rect = [0.0; 4]; }
         let clear = f.rt.clear_color();
         // Every slot shows the picture it names, so equal slots look equal, unless one just came.
         if !came { f.effects_unchanged(); }

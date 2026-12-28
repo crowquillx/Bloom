@@ -32,7 +32,7 @@ Nothing here was tried on Windows, with a real controller, on a TV, or against a
 | `DiscoverScreen`, `BrowseScreen` | Requests, rows, brands, categories, paging | `screens/discover.rs` | T, S with a stand-in Seerr; rows on R |
 | `MediaRequestDialog` | Server, profile, folder, seasons, follow, watchlist, withdraw | `screens/request.rs` | T, S with a stand-in Seerr; no request was sent to a real server |
 | `UpNextScreen`, `AfterMovieScreen` | Countdown, still watching, shuffle, caught up, rating, because you watched | `screens/after.rs` | T S |
-| `ScreensaverOverlay` | Library backdrops, bouncing logo, black | `screens/saver.rs` | T; the live start by idling was not waited for |
+| `ScreensaverOverlay` | Library backdrops, bouncing logo, black | `screens/saver.rs`, drawn through `ui/stretch.rs` | T; the live start by idling was not waited for |
 | `UserRatingControl`, `UserRatingDialog` | Stars or thumbs; the same again clears it | `ui/rating.rs` | T S |
 | `MediaSourceSelectionDialog` | Version choice before playback | `screens/player.rs` | T |
 | `SpacePickerDialog`, spaces in Settings | Switch, add, merge, reorder, rename, hide libraries, sign out | `screens/spaces.rs`, `screens/account.rs` | T S |

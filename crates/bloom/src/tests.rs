@@ -790,10 +790,14 @@ fn choosing_a_rating_again_clears_it() {
 fn a_key_only_ends_the_screensaver() {
     let mut rt = start("home-tv", TV);
     press(&mut rt, &[Key::Right]);
+    let cards = |rt: &Runtime<Bloom>| rt.effect_slots().filter(|slot| slot.rect[2] < TV.0 / 2.0).count();
+    assert!(cards(&rt) > 0);
     rt.update(screens::saver::open);
     wait(&mut rt, 20);
+    assert_eq!(cards(&rt), 0, "the page under it is not drawn");
     press(&mut rt, &[Key::Enter]);
     assert!(rt.state.saver.is_none());
+    assert!(cards(&rt) > 0, "the page is back");
     assert_eq!((rt.state.page, focus(&mut rt).as_str()), (app::Page::Home, "hero-details"), "Details was not opened");
 }
 

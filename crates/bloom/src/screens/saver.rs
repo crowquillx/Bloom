@@ -4,7 +4,7 @@
 use crate::app::Bloom;
 use crate::library::{Art, Title, pixels};
 use crate::ui::Ui;
-use crate::ui::stage;
+use crate::ui::{baked, stretch};
 use bloom_config::config::ScreensaverMode;
 use rune::{El, Tx, col, el};
 
@@ -59,9 +59,10 @@ pub fn poll(s: &Bloom, clock: f64, tx: &mut Tx) -> bool {
     !still
 }
 
+/// `app::view` makes the window black for it and leaves out what it covers.
 pub fn view(app: &Bloom, u: &Ui, since: f64) -> El {
     let (m, (w, h)) = (&u.m, u.m.window);
-    let base = el().key("saver").role("img").label("Screensaver").absolute(0.0, 0.0).w_full().h_full().hit().clip_soft(0.0).fill(rune::Color::BLACK)
+    let base = el().key("saver").role("img").label("Screensaver").absolute(0.0, 0.0).w_full().h_full().hit().clip_soft(0.0)
         .on_press_tx(|s: &mut Bloom, tx: &mut Tx| { dismiss(s, tx); }).on_pointer_move_local(move |s: &mut Bloom, _, tx: &mut Tx| if s.clock > since + 1.0 { dismiss(s, tx); });
     let titles = titles(app);
     let mode = app.config.screensaver_mode();
@@ -79,16 +80,16 @@ pub fn view(app: &Bloom, u: &Ui, since: f64) -> El {
     let picture = |t: &Title, at: f32| {
         let grow = 1.0 + GROWTH * at;
         let (pw, ph) = (w * grow, h * grow);
-        el().key(format!("saver-{}", t.id)).absolute((w - pw) / 2.0, (h - ph) / 2.0).size(pw, ph)
+        (el().key(format!("saver-{}", t.id)).absolute((w - pw) / 2.0, (h - ph) / 2.0).size(pw, ph), pw)
     };
     let mut e = base;
     // The last picture stays under the new one until that has faded in.
     let fade = (part * STAY as f32 / 1.5).min(1.0);
     if turn > 0 && fade < 1.0 {
         let last = pick(&titles, turn - 1);
-        if last.id != title.id && let Some(art) = pixels(&last.backdrop) { e = e.child(picture(last, 1.0).pixels_fit(art, rune::SurfaceFit::Fill)); }
+        if last.id != title.id && let Some(art) = pixels(&last.backdrop) { let (place, width) = picture(last, 1.0); e = e.child(stretch::covered(place, art, width)); }
     }
-    if let Some(art) = pixels(&title.backdrop) { e = e.child(picture(title, part).pixels_fit(art, rune::SurfaceFit::Fill).opacity(fade)); }
+    if let Some(art) = pixels(&title.backdrop) { let (place, width) = picture(title, part); e = e.child(stretch::covered(place, art, width).opacity(fade)); }
     let edge = m.page_x;
     let mut copy = col().gap(m.space_m).max_w(m.px(if m.is_desktop() { 460.0 } else { 760.0 }));
     if !bouncing { copy = copy.child(name(w * 0.3, h * 0.16).0); }
@@ -103,8 +104,8 @@ pub fn view(app: &Bloom, u: &Ui, since: f64) -> El {
         _ => copy.items_end().pin(None, None, Some(edge), Some(edge)),
     };
     // Dark enough not to light a room, or wear out a panel.
-    let veil = el().absolute(0.0, 0.0).w_full().h_full().fill(rune::Color::BLACK.alpha(if bouncing { 0.62 } else { 0.25 }));
-    e = e.child(veil).child(stage::vignette(u, w, h)).child(copy.key("saver-copy"));
+    let veil = baked::veil(u.c.art_scrim, (w, h), if bouncing { 0.62 } else { 0.25 });
+    e = e.child(stretch::shade(el().absolute(0.0, 0.0).w_full().h_full(), &veil)).child(copy.key("saver-copy"));
     if !bouncing { return e; }
     let (logo, (lw, lh)) = name(w * 0.28, h * 0.16);
     let inset = m.space_l;

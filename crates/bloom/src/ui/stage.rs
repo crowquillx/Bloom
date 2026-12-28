@@ -2,7 +2,6 @@ use super::Ui;
 use super::baked::{self, Shade};
 use super::stretch;
 use rune::{El, Pixels, el};
-use std::f32::consts::PI;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
@@ -10,13 +9,6 @@ pub enum Stage {
     Hero,
     /// Softened, quiet art behind dense content.
     Ambient,
-}
-
-/// Darkens the edges of a picture that has words on it and no page behind it.
-pub fn vignette(u: &Ui, w: f32, h: f32) -> El {
-    let c = u.c.art_scrim;
-    let band = |top: f32, stops: [(f32, f32); 2]| el().absolute(0.0, top).size(w, h * 0.4).linear_gradient(PI, stops.map(|(at, a)| (at, c.alpha(a))));
-    el().absolute(0.0, 0.0).size(w, h).a11y_hidden().child(band(0.0, [(0.0, 0.8), (1.0, 0.0)])).child(band(h * 0.6, [(0.0, 0.0), (1.0, 0.86)]))
 }
 
 /// The full-bleed layer under every page. Never draw a page background by hand.

@@ -782,20 +782,24 @@ pub fn view(s: &Bloom, cx: &mut Cx<Bloom>) -> El {
     let controls = cx.window_key() == Some(live::controls::KEY);
     // Everything is in the other window for now.
     if !controls && s.controls.is_open() { return el().w_full().h_full().fill(rune::Color::BLACK); }
-    let root = row().key("root").w_full().h_full().fill(if controls { u.c.base.alpha(0.0) } else { u.c.base }).on_key_preview(|s: &mut Bloom, ev: &KeyEvent, tx: &mut Tx| {
+    // The screensaver covers everything. What is under it keeps its place and focus, but is not drawn.
+    let covered = s.saver.is_some();
+    let under = move |e: El| if covered { e.layer_opacity(0.0) } else { e };
+    let ground = if covered { rune::Color::BLACK } else if controls { u.c.base.alpha(0.0) } else { u.c.base };
+    let root = row().key("root").w_full().h_full().fill(ground).on_key_preview(|s: &mut Bloom, ev: &KeyEvent, tx: &mut Tx| {
         s.key_sound(ev);
         // Holding Confirm presses once.
         if live::controls::held() && !tx.text_focused() && (ev.key == Key::Enter || ev.key == Key::Text(" ".into())) { return true; }
         // A control that has focus must not see the key that ends the screensaver.
         s.saver.is_some() && s.key(ev, tx) || tx.text_focused() && matches!(ev.key, Key::Up | Key::Down | Key::Escape | Key::Function(_) | Key::Command('q' | 'f' | 'k' | ',')) && s.key(ev, tx)
     }).on_pointer_move_local(|s: &mut Bloom, at: rune::PointerEvent, _: &mut Tx| { s.pointer.0 = (at.x, at.y); live::engine::note_pointer(s, at.x, at.y); });
-    if let Some(setup) = &s.onboarding { return overlays(s, &u, root.child(onboarding::view(s, setup, &u))); }
+    if let Some(setup) = &s.onboarding { return overlays(s, &u, root.child(under(onboarding::view(s, setup, &u)))); }
     if s.page == Page::After { 
         // The whole window, without the sidebar.
         let wide = Ui { m: Metrics { sidebar_w: 0.0, ..u.m }, ..u };
-        return overlays(s, &wide, root.child(after::view(s, &wide)));
+        return overlays(s, &wide, root.child(under(after::view(s, &wide))));
     }
-    if s.page == Page::Player { return overlays(s, &u, root.child(player::view(s, &u))); }
+    if s.page == Page::Player { return overlays(s, &u, root.child(under(player::view(s, &u)))); }
     let page = match s.page {
         Page::Home => home::view(s, &u),
         Page::Title(at) => title::view(s, &u, at),
@@ -814,8 +818,8 @@ pub fn view(s: &Bloom, cx: &mut Cx<Bloom>) -> El {
         Page::Player | Page::After => el(),
     };
     let page = el().key("page").grow(1.0).min_w(0.0).h_full().clip_soft(0.0).child(page);
-    let root = if u.m.is_desktop() { root.child(chrome::sidebar(&u, s)).child(page) }
-    else { root.child(page.child(chrome::top_bar(&u, s, matches!(s.page, Page::Home | Page::Title(_) | Page::Episode(..) | Page::Discover)))) };
+    let root = if u.m.is_desktop() { root.child(under(chrome::sidebar(&u, s))).child(under(page)) }
+    else { root.child(under(page.child(chrome::top_bar(&u, s, matches!(s.page, Page::Home | Page::Title(_) | Page::Episode(..) | Page::Discover))))) };
     overlays(s, &u, root)
 }
 

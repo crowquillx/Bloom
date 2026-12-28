@@ -29,7 +29,7 @@ pub struct Shade {
 }
 
 #[derive(Clone, PartialEq)]
-enum Key { Page { height: usize, glow_w: f32, shaded: bool, colors: [Color; 4] }, Art { art: (u64, u64), height: usize, base: Color }, Shade { height: usize, shade: Shade, base: Color } }
+enum Key { Page { height: usize, glow_w: f32, shaded: bool, colors: [Color; 4] }, Art { art: (u64, u64), height: usize, base: Color }, Shade { height: usize, shade: Shade, base: Color }, Veil { height: usize, dark: f32, edge: Color } }
 
 thread_local! { static KEPT_LAYERS: RefCell<Vec<(Key, Pixels)>> = const { RefCell::new(Vec::new()) }; }
 
@@ -120,6 +120,26 @@ pub fn shade(c: &Colors, size: (f32, f32), shade: Shade) -> Pixels {
             let down = if low > 0.0 { along(&shade.down, low) } else { 0.0 };
             rgba.extend([r, g, b, dithered((1.0 - (1.0 - across) * (1.0 - down)) * 255.0, x, y)]);
         } }
+        (LAYER_W, rgba)
+    })
+}
+
+/// How dark [`veil`] makes the edges, from the top (0) to the bottom (1) of the screen.
+const EDGES: [(f32, f32); 4] = [(0.0, 0.8), (0.4, 0.0), (0.6, 0.0), (1.0, 0.86)];
+
+/// Darkens a whole picture evenly, and its top and bottom further towards `edge` for the words there.
+pub fn veil(edge: Color, size: (f32, f32), dark: f32) -> Pixels {
+    let height = rows(LAYER_W, size);
+    kept(Key::Veil { height, dark, edge }, || {
+        let color = stored(edge);
+        let mut rgba = Vec::with_capacity(LAYER_W * height * 4);
+        for y in 0..height {
+            let at_edge = along(&EDGES, (y as f32 + 0.5) / height as f32);
+            // The edge lies over an even black.
+            let alpha = 1.0 - (1.0 - dark) * (1.0 - at_edge);
+            let [r, g, b] = color.map(|value| (value * at_edge / alpha.max(f32::EPSILON)).round() as u8);
+            for x in 0..LAYER_W { rgba.extend([r, g, b, dithered(alpha * 255.0, x, y)]); }
+        }
         (LAYER_W, rgba)
     })
 }
