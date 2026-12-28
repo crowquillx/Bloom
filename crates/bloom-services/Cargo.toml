@@ -1,0 +1,27 @@
+[package]
+name = "bloom-services"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Bloom's authentication, library, playback, segment and session services"
+
+[dependencies]
+bloom-config = { path = "../bloom-config" }
+bloom-http = { path = "../bloom-http" }
+bloom-jellyfin = { path = "../bloom-jellyfin" }
+bloom-models = { path = "../bloom-models" }
+bloom-policy = { path = "../bloom-policy" }
+bloom-rt = { path = "../bloom-rt" }
+bloom-silo = { path = "../bloom-silo" }
+gethostname = "1"
+jiff = "0.2"
+log = "0.4"
+percent-encoding = "2"
+serde_json = "1"
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+bloom-http = { path = "../bloom-http", features = ["testing"] }
+percent-encoding = "2"
+tempfile = "3"

@@ -1,0 +1,53 @@
+[package]
+name = "bloom-mpv"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "mpv process, IPC and libmpv backends, display modes, audio endpoints and seek previews"
+
+# Its tests start this same executable as a stand-in for mpv, so it brings its own `main`.
+[[test]]
+name = "player"
+harness = false
+
+[dependencies]
+bloom-models = { path = "../bloom-models" }
+bloom-policy = { path = "../bloom-policy" }
+bloom-rt = { path = "../bloom-rt" }
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
+libloading = "0.8.9"
+log = "0.4.35"
+serde_json = "1.0.154"
+sha2 = "0.10.9"
+url = "2"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.189"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = [
+    "Win32_Devices_Display",
+    "Win32_Devices_FunctionDiscovery",
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Media_Audio",
+    "Win32_Media_KernelStreaming",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Console",
+    "Win32_System_IO",
+    "Win32_System_JobObjects",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_UI_WindowsAndMessaging",
+] }
+windows-core = "0.62.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+drm = "0.15.0"

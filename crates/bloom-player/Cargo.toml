@@ -1,0 +1,17 @@
+[package]
+name = "bloom-player"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Playback session: the player state machine, shuffle, theme songs and the screensaver"
+
+[dependencies]
+bloom-config = { path = "../bloom-config" }
+bloom-models = { path = "../bloom-models" }
+bloom-mpv = { path = "../bloom-mpv" }
+bloom-policy = { path = "../bloom-policy" }
+bloom-rt = { path = "../bloom-rt" }
+url = "2"
+log = "0.4.35"
+serde_json = "1.0.154"
+tempfile = "3"

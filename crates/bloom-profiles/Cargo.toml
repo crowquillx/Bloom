@@ -1,0 +1,23 @@
+[package]
+name = "bloom-profiles"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Spaces, the merged catalog, session routing and poster badges"
+
+[dependencies]
+bloom-config = { path = "../bloom-config" }
+bloom-http = { path = "../bloom-http" }
+bloom-models = { path = "../bloom-models" }
+bloom-policy = { path = "../bloom-policy" }
+bloom-rt = { path = "../bloom-rt" }
+bloom-services = { path = "../bloom-services" }
+jiff = "0.2"
+log = "0.4"
+serde_json = "1"
+url = "2"
+uuid = { version = "1", features = ["v4", "v5"] }
+
+[dev-dependencies]
+bloom-http = { path = "../bloom-http", features = ["testing"] }
+tempfile = "3"

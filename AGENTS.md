@@ -4,49 +4,50 @@
 playback, Wayland-first Linux, Windows via embedded libmpv. Every screen MUST be
 fully keyboard/gamepad navigable.
 
-Stack: C++23, Qt 6/QML, CMake, mpv (external JSON IPC or embedded libmpv).
-Logic (network, data models, services, policy) lives in C++; QML is UI,
-animation, and theming.
+Two implementations share this repository while Bloom moves to Rust:
+
+- **Rust, the app to work on**: `crates/`, UI in [Rune](https://github.com/anomalyco/rune),
+  mpv (external JSON IPC or embedded libmpv). Read `docs/rewrite/ARCHITECTURE.md` (crates,
+  rules) and `docs/rewrite/DESIGN.md` (TV and desktop layouts) before changing it.
+  `docs/rewrite/parity/<crate>.md` lists every feature, where it lives and how it was tried:
+  keep it current in the same change.
+- **C++23, Qt 6/QML, the reference**: `src/`, `tests/*.cpp`, `CMakeLists.txt`. Leave it as it is
+  until the user decides to remove it. The class names below and in `docs/` are from there; the
+  parity lists say which crate owns each area now. The behaviour they describe holds for both.
 
 ## Build, test, verify
 
-All builds go through Nix; run CMake/Ninja only via `./scripts/dev-build.sh`.
-
-- Incremental build: `./scripts/dev-build.sh` (`--run` to launch, `--tests` to
-  build test targets into `build-dev/`).
-- Run tests: from `build-dev/`,
-  `LC_ALL=C QT_QPA_PLATFORM=offscreen nix develop .. --command ctest --output-on-failure`
-  (add `-R '^NameTest$'` for one test). `LC_ALL=C` is required: under a UTF-8
-  locale `mpv_create()` returns null and libmpv tests fail spuriously.
-- `VisualRegressionTest` always skips locally, so its pass proves nothing.
-  `./src/bloom --test-mode` ignores SIGTERM; kill it explicitly.
-- QML lint: `nix build .#checks.x86_64-linux.qml-lint`.
-- Final verification: `nix flake check` (tests, QML lint, release smoke, pins).
-  CI runs the same checks; sanitizers, TSAN, clang-tidy and coverage run in the
-  scheduled deep-analysis workflow.
-- Live server, display, GPU, and playback contracts are manual validation
+- Build and run: `cargo run -p bloom`, or `./scripts/dev-build.sh` for the pinned toolchain from
+  Nix (`--run` to launch).
+- Tests: `cargo test -p <crate>`; they use no network, no real config directory and no keyring.
+  The UI tests in `crates/bloom` drive the real views with keys, pad and mouse.
+- Pictures of a page without a display: `cargo build -p bloom`, then
+  `target/debug/bloom --snap out.png --scene home-tv --size 1920x1080 --settle`. The scenes are in
+  `crates/bloom/src/main.rs`.
+- Lint: `cargo clippy --workspace --all-targets`; warnings are errors in CI.
+- After changing Cargo.lock: `scripts/collect-crate-licenses.py`. After using a new icon:
+  `scripts/build-icon-fonts.py`.
+- Final verification: `nix flake check`. CI runs the same checks; sanitizers and coverage run in
+  the scheduled deep-analysis workflow.
+- Live server, display, GPU, controller and Windows contracts are manual validation
   (`docs/manual-validation.md`); an unavailable environment is not a pass.
+- The Qt reference: `nix develop .#qt` and `nix build .#bloom-qt`.
 
-Tests link the narrowest production `Bloom::*` target instead of compiling
-shared `.cpp` files. Library dependencies stay acyclic: models →
-configuration/transport → providers → network services.
+Dependencies between crates stay acyclic: models → configuration/transport → providers →
+services → player and profiles → UI. Only `crates/bloom` may depend on Rune.
 
 ## UI rules
 
-- Navigable views use a `FocusScope` root; non-focusable views use `Item`.
-  Restore focus with `Qt.callLater` after async model updates.
-- Size everything with `Theme` tokens or `Math.round(N * Theme.layoutScale)`.
-  Scaling is resolution- and OS-scaling-independent (`docs/responsive.md`).
-- Show focus with the shared `FocusRing` and selection with `selection*` tokens
-  (the Home hero uses edge light cues instead). Build from shared components
-  (`ActionButton`, `BloomMenu`, `DialogSurface`, `StateMessage`, ...) and
-  semantic tokens in `src/ui/Theme.qml`, the single token source.
-- Follow `docs/style-guide.md`: every page sits on a `StageBackdrop`, cards are
-  `MediaCard`, and only Home, detail pages and the post-playback screens (Up
-  Next, after-movie) carry a hero. The `NavigationBar.qml` top bar floats over
-  pages; non-hero pages start at `Theme.pageMarginTop`, and Up at a page's top
-  edge must reach the bar.
-- Full QML/focus conventions: `docs/developer_notes.md`.
+- TV layout: exactly one element has focus at all times, and everything works with a D-pad,
+  Confirm, Back and Menu. Desktop layout: mouse first, and fully keyboard operable.
+  Both are specified in `docs/rewrite/DESIGN.md`.
+- Sizes come from `metrics.rs`, colours from `theme.rs`. No literal sizes or colours in screens.
+- Build from the parts in `crates/bloom/src/ui/` (`Button`, `Card`, `Menu`, `Dialog`, `Form`,
+  `page`). Focus is the ring; selection is a fill or a mark.
+- A new page gets its rows in `Bloom::rows`, a scene in `main.rs` and a UI test for its focus.
+- Screens ask servers only through `crates/bloom/src/live/`, never on the UI thread.
+- Every page sits on artwork, cards are `Card`, and only Home, title pages and the pages after
+  playback carry a hero.
 
 ## Ownership map
 
@@ -118,8 +119,8 @@ move/clip across show/hide, resize, minimize/restore, maximize, and fullscreen.
 
 ## Conventions
 
-- C++: PascalCase classes, camelCase methods, `m_` members. QML: PascalCase
-  components, camelCase properties.
+- Rust as `docs/rewrite/ARCHITECTURE.md` describes: typed models, small modules, comments that
+  say why. `bloom` forbids `unsafe`; other crates use it for platform calls only.
 - Commits follow Conventional Commits (`docs/conventional-commits.md`).
 - Update the relevant `docs/` page in the same change. A new major component
   gets its own page plus a line below. Edit this file only for architecture or

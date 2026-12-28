@@ -1,0 +1,5 @@
+# Errors carry what went wrong for the user and for the log. They only move when a request failed.
+large-error-threshold = 192
+# Handlers are closures over the state, spelled out where they are taken.
+type-complexity-threshold = 500
+too-many-arguments-threshold = 9

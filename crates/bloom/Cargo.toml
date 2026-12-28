@@ -1,0 +1,33 @@
+[package]
+name = "bloom"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+bloom-config = { path = "../bloom-config" }
+bloom-discovery = { path = "../bloom-discovery" }
+bloom-http = { path = "../bloom-http" }
+bloom-images = { path = "../bloom-images" }
+bloom-models = { path = "../bloom-models" }
+bloom-mpv = { path = "../bloom-mpv" }
+bloom-player = { path = "../bloom-player" }
+bloom-policy = { path = "../bloom-policy" }
+bloom-profiles = { path = "../bloom-profiles" }
+bloom-requests = { path = "../bloom-requests" }
+bloom-rt = { path = "../bloom-rt" }
+bloom-services = { path = "../bloom-services" }
+bloom-updates = { path = "../bloom-updates" }
+rune = { workspace = true }
+jiff = "0.2"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+log = "0.4"
+url = "2"
+
+[dev-dependencies]
+bloom-http = { path = "../bloom-http", features = ["testing"] }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"

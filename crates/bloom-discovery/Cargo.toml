@@ -1,0 +1,20 @@
+[package]
+name = "bloom-discovery"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Finds Jellyfin and Silo servers on the local network"
+
+[dependencies]
+bloom-http = { path = "../bloom-http" }
+bloom-models = { path = "../bloom-models" }
+bloom-rt = { path = "../bloom-rt" }
+# `link-local` lists interfaces that only have an fe80:: address, which still carry multicast.
+if-addrs = { version = "0.16", features = ["link-local"] }
+log = "0.4"
+serde_json = "1"
+socket2 = "0.6"
+url = "2"
+
+[dev-dependencies]
+bloom-http = { path = "../bloom-http", features = ["testing"] }
