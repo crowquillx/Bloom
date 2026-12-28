@@ -126,6 +126,10 @@ modules:
   # The toolchain pinned in packaging/dependencies.json, only for the build.
   - name: rust
     buildsystem: simple
+    # Splitting the debug symbols off breaks the toolchain's own libLLVM.
+    build-options:
+      no-debuginfo: true
+      strip: false
     build-commands:
       - ./install.sh --prefix=/app/rust --disable-ldconfig
         --components=rustc,cargo,rust-std-x86_64-unknown-linux-gnu
