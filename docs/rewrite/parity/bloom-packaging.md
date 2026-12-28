@@ -80,7 +80,8 @@ they call were run here where the tables above say so.
 
 The `windows-tests` job blocks a stable release. Its first run (2026-12-28, run
 52205003121) passed everything, the UI tests of `bloom` among them, except five
-tests. All five pass under Wine now; the next run on Windows has to confirm it:
+tests. With these changes everything passed on Windows (run 52211640667), with
+mpv v0.42.0-269-gafd386480:
 
 - `bloom-http` `cancellation_interrupts_a_blocked_read_at_once`: a fault in the
   app. On Windows a shutdown does not wake a thread that already waits for data,
