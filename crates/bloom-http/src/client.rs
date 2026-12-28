@@ -149,6 +149,8 @@ fn follow(request: &mut Request, from: &Url, to: &Url, status: u16) -> Result<()
     // other origin gets none, whatever header they were in.
     let upgraded = from.scheme() == "http" && to.scheme() == "https" && from.host() == to.host();
     if from.origin() != to.origin() && !upgraded {
+        // A body can hold a password or a token, and nothing here can tell.
+        if request.body.as_ref().is_some_and(|body| !body.is_empty()) { return Err(NetworkFailure::ForeignRedirect); }
         request.headers.retain(|name| {
             const PLAIN: [&str; 7] = ["accept", "accept-encoding", "accept-language", "content-type", "if-none-match",
                 "if-modified-since", "user-agent"];

@@ -130,6 +130,20 @@ fn redirects_keep_credentials_on_their_own_origin() {
 }
 
 #[test]
+fn a_redirect_takes_no_body_to_another_origin() {
+    for status in [307, 308] {
+        let other = Server::new(|_| ok("other"));
+        let away = other.url("/landing");
+        let server = Server::new(move |_| format!("HTTP/1.1 {status} Moved\r\nlocation: {away}\r\ncontent-length: 0\r\n\r\n").into_bytes());
+        let login = Request::post(server.url("/login"), r#"{"Username":"a","Pw":"secret"}"#);
+        assert_eq!(direct().send(&once(), login).unwrap_err().network, Some(NetworkFailure::ForeignRedirect));
+        assert!(other.seen().is_empty(), "{status}");
+        // Without one there is nothing to give away.
+        assert_eq!(direct().send(&once(), Request::get(server.url("/a"))).unwrap().body, b"other");
+    }
+}
+
+#[test]
 fn a_silent_server_runs_into_the_deadline() {
     let server = Server::new(|head| match path(head) {
         "/body" => b"HTTP/1.1 200 OK\r\ncontent-length: 10\r\n\r\nhalf".to_vec(),

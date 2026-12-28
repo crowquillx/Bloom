@@ -18,7 +18,7 @@ policy and request types that providers share live in `bloom-models`; `src/conve
 | Network, HTTP and provider error fields apart; Jellyfin envelope and `problem+json` | done | `src/error.rs` |
 | Error bodies kept up to 64 KiB, answers bounded per request (after decompression) | done | `src/transport.rs`, `src/client.rs` |
 | `ETag` and `Last-Modified` validators, 304 as an answer | done | `src/request.rs` |
-| Redirects: at most 50, never from HTTPS to HTTP, credentials stay on their origin, manual mode | done | `src/client.rs` |
+| Redirects: at most 50, never from HTTPS to HTTP, credentials stay on their origin, a body that would be sent again to another one is refused (new), manual mode | done | `src/client.rs` |
 | Proxies only from `http_proxy`, `https_proxy` and `no_proxy`; loopback is never proxied | done; SOCKS proxies are ignored with a warning | `src/client.rs` |
 | Addresses of one host tried side by side, names remembered for a minute | done | `src/net.rs` |
 | TLS verified against the system's certificates | done, unverified: only a failing handshake was tested, no real HTTPS server | `src/client.rs` |

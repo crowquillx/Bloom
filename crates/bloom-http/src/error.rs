@@ -25,6 +25,8 @@ pub enum NetworkFailure {
     Protocol,
     /// An HTTPS server redirected to plain HTTP.
     InsecureRedirect,
+    /// A redirect would have sent the request's body to another server.
+    ForeignRedirect,
     TooManyRedirects,
     ResponseTooLarge,
     InvalidRequest,
@@ -47,7 +49,7 @@ impl NetworkFailure {
             Self::Timeout => NetworkErrorKind::Timeout,
             Self::Proxy => NetworkErrorKind::Proxy,
             Self::Tls | Self::InsecureRedirect => NetworkErrorKind::Tls,
-            Self::Protocol | Self::TooManyRedirects | Self::ResponseTooLarge => NetworkErrorKind::ProtocolFailure,
+            Self::Protocol | Self::ForeignRedirect | Self::TooManyRedirects | Self::ResponseTooLarge => NetworkErrorKind::ProtocolFailure,
             // Permanent, as the caller has to change the request.
             Self::InvalidRequest => NetworkErrorKind::Unsupported,
             Self::Canceled => NetworkErrorKind::Canceled,
@@ -81,6 +83,7 @@ impl fmt::Display for NetworkFailure {
             Self::Tls => "Secure connection failed",
             Self::Protocol => "Invalid HTTP response",
             Self::InsecureRedirect => "Redirect from HTTPS to HTTP refused",
+            Self::ForeignRedirect => "Redirect to another server refused",
             Self::TooManyRedirects => "Too many redirects",
             Self::ResponseTooLarge => "Response too large",
             Self::InvalidRequest => "Invalid request",
