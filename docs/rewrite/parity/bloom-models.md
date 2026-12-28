@@ -19,7 +19,7 @@ C++ reference: `src/models`, `src/providers/*.h/.cpp` (top level), `src/network/
 | Playback descriptor, stream request, tracks, reporting | done | `playback.rs` |
 | Audio source metadata and fidelity, endpoint capabilities, output plan (data) | done | `audio.rs` |
 | Library kinds, sorts, filters, rows, filter options | done | `library.rs` |
-| Merging libraries ("All Movies") | done | `combined_library.rs` |
+| Merging libraries ("All Movies"); titles without a date or runtime go where their server puts them (new) | done | `combined_library.rs` |
 | Continue Watching order | done | `continue_watching.rs` |
 | Home movie recommendation rows | done | `home_recommendations.rs` |
 | Hero backdrops, artwork of a remapped detail | done | `hero_backdrops.rs`, `ArtworkSet::update_from` |

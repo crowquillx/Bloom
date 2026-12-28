@@ -188,6 +188,24 @@ fn sorts_by_runtime_and_knows_what_it_can_merge() {
 }
 
 #[test]
+fn undated_titles_do_not_break_the_order_of_the_dated_ones() {
+    let of = |id: &str, date: &str| MediaItem { premiere_date: date.into(), ..movie(id) };
+    // Servers put undated titles first or last, whichever way they sort.
+    for (order, a, b, expected) in [
+        (SortOrder::Ascending, ["", "1940-01-01", "1960-01-01"], ["1950-01-01", "1980-01-01"], ["a0", "a1", "b0", "a2", "b1"]),
+        (SortOrder::Ascending, ["1940-01-01", "1960-01-01", ""], ["1950-01-01", "1980-01-01"], ["a0", "b0", "a1", "b1", "a2"]),
+        (SortOrder::Descending, ["1960-01-01", "1940-01-01", ""], ["1980-01-01", "1950-01-01"], ["b0", "a0", "b1", "a1", "a2"]),
+        (SortOrder::Descending, ["", "1960-01-01", "1940-01-01"], ["1980-01-01", "1950-01-01"], ["a0", "b0", "a1", "b1", "a2"]),
+    ] {
+        let mut cursor = cursor(LibrarySort::ReleaseDate, order);
+        let page = |library: &str, dates: &[&str]| dates.iter().enumerate().map(|(at, date)| of(&format!("{library}{at}"), date)).collect::<Vec<_>>();
+        cursor.add_page("a", page("a", &a), 3);
+        cursor.add_page("b", page("b", &b), 2);
+        assert_eq!(ids(&cursor.take(10)), expected, "{order:?} {a:?}");
+    }
+}
+
+#[test]
 fn failed_library_does_not_block_others() {
     let mut cursor = cursor(LibrarySort::Title, SortOrder::Unspecified);
     cursor.add_page("a", vec![titled("a1", "A")], 1);

@@ -243,14 +243,9 @@ fn source(version: &Object) -> Option<MediaSource> {
     };
     let audio_streams = list(audio, MediaStreamKind::Audio);
     let subtitle_streams = list(subtitles, MediaStreamKind::Subtitle);
-    // Without a flagged track the first one is the default.
-    let default_index = |tracks: &[Value], streams: &[MediaStream]| {
-        streams
-            .iter()
-            .filter(|stream| stream.is_default)
-            .map(|stream| stream.index)
-            .find(|index| *index >= 0)
-            .or_else(|| (!tracks.is_empty()).then_some(0))
+    let index = |stream: &MediaStream| Some(stream.index).filter(|index| *index >= 0);
+    let flagged = |streams: &[MediaStream]| {
+        streams.iter().filter(|stream| stream.is_default).find_map(index)
     };
 
     Some(MediaSource {
@@ -265,8 +260,10 @@ fn source(version: &Object) -> Option<MediaSource> {
         playback_variant_id: version.owned("playback_variant_id"),
         presentation_part_index: int("presentation_part_index"),
         presentation_part_total: int("presentation_part_total"),
-        default_audio_stream_index: default_index(audio, &audio_streams),
-        default_subtitle_stream_index: default_index(subtitles, &subtitle_streams),
+        default_audio_stream_index: flagged(&audio_streams)
+            .or_else(|| audio_streams.first().and_then(index)),
+        // Subtitles nobody flagged stay off.
+        default_subtitle_stream_index: flagged(&subtitle_streams),
         server_track_preferences: ServerTrackPreferences {
             audio_stream_index: preferred_audio_index(version, audio),
             resolved_audio_stream_index: effective_audio_index(version, audio),

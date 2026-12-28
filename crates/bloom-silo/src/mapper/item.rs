@@ -67,7 +67,7 @@ pub(crate) fn item(wire: &Value, connection_id: &str) -> Option<MediaItem> {
     let duration_ms = seconds(wire.at("duration_seconds"))
         .or_else(|| seconds(state.own?.at("duration_seconds")))
         .or_else(|| Some(variants.first()?.total_duration_ms).filter(|length| *length > 0))
-        .or_else(|| Some(files.first()?.duration_ms))
+        .or_else(|| Some(files.first()?.duration_ms).filter(|length| *length > 0))
         .or_else(|| Some(milliseconds(wire.number("runtime")? * 60.0)))
         .unwrap_or_default();
     let default_file_id = [

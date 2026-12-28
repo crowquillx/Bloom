@@ -16,6 +16,8 @@ struct Source {
     total: usize,
     exhausted: bool,
     requested: bool,
+    /// An item with a value for the sort has been taken from here.
+    past_known: bool,
 }
 
 /// Providers page one library at a time. The caller fetches the pages this cursor asks for
@@ -100,7 +102,9 @@ impl CombinedLibraryCursor {
             let Some(chosen) = self.next_source() else {
                 break;
             };
-            taken.extend(self.sources[chosen].buffer.pop_front());
+            let item = self.sources[chosen].buffer.pop_front();
+            self.sources[chosen].past_known |= item.as_ref().is_some_and(|item| is_known(item, self.sort));
+            taken.extend(item);
         }
         taken
     }
@@ -124,10 +128,21 @@ impl CombinedLibraryCursor {
         }
         candidates.into_iter().reduce(|best, candidate| {
             let head = |index: usize| &self.sources[index].buffer[0];
-            let earlier =
-                compare(head(candidate), head(best), self.sort, self.descending) == Ordering::Less;
-            if earlier { candidate } else { best }
+            let order = self.place(candidate).cmp(&self.place(best))
+                .then_with(|| compare(head(candidate), head(best), self.sort, self.descending));
+            if order.is_lt() { candidate } else { best }
         })
+    }
+
+    /// Where a library's next item belongs among the others'. Servers put titles without a date or a
+    /// runtime either first or last, and which it is shows in what came before them.
+    fn place(&self, index: usize) -> Place {
+        let source = &self.sources[index];
+        match (is_known(&source.buffer[0], self.sort), source.past_known) {
+            (true, _) => Place::Sorted,
+            (false, false) => Place::First,
+            (false, true) => Place::Last,
+        }
     }
 
     /// The sum of every library's total once its first page arrived.
@@ -159,16 +174,24 @@ impl CombinedLibraryCursor {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Place { First, Sorted, Last }
+
+/// Whether the item has the value this sort goes by.
+fn is_known(item: &MediaItem, sort: LibrarySort) -> bool {
+    let dated = |text: &str| parse_epoch_ms(text).is_some();
+    match sort {
+        LibrarySort::ReleaseDate => dated(&item.premiere_date),
+        LibrarySort::DatePlayed => dated(&item.user_state.last_played_at),
+        LibrarySort::DateAdded => dated(&item.date_added),
+        LibrarySort::Runtime => item.duration_ms > 0,
+        _ => true,
+    }
+}
+
 /// How two items sort under a Bloom sort key. Title breaks ties, and is the whole order for title
 /// and library order.
-pub fn compare(a: &MediaItem, b: &MediaItem, sort: LibrarySort, descending: bool) -> Ordering {
-    // An unknown runtime sorts last either way, as Silo orders it.
-    if sort == LibrarySort::Runtime {
-        let unknown_last = (a.duration_ms <= 0).cmp(&(b.duration_ms <= 0));
-        if unknown_last.is_ne() {
-            return unknown_last;
-        }
-    }
+fn compare(a: &MediaItem, b: &MediaItem, sort: LibrarySort, descending: bool) -> Ordering {
     let primary = compare_key(a, b, sort);
     if primary.is_ne() {
         return if descending {
@@ -187,7 +210,7 @@ pub fn compare(a: &MediaItem, b: &MediaItem, sort: LibrarySort, descending: bool
 }
 
 fn compare_key(a: &MediaItem, b: &MediaItem, sort: LibrarySort) -> Ordering {
-    let date = |text: &str| parse_epoch_ms(text).unwrap_or(0);
+    let date = parse_epoch_ms;
     match sort {
         LibrarySort::ReleaseDate => date(&a.premiere_date).cmp(&date(&b.premiere_date)),
         LibrarySort::DatePlayed => {

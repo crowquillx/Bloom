@@ -556,6 +556,25 @@ fn audio_metadata_reaches_the_source() {
     assert!(stream.atmos);
 }
 
+#[test]
+fn only_a_flagged_subtitle_is_the_default() {
+    let defaults = |audio: Value, subtitles: Value| {
+        let wire = json!({"versions": [{"file_id": "f", "audio_tracks": audio, "subtitle_tracks": subtitles}]});
+        let source = SiloProviderAdapter::new().map_playback_info(&wire).media_sources.remove(0);
+        (source.default_audio_stream_index, source.default_subtitle_stream_index)
+    };
+    let external = json!([{"index": 0, "language": "eng", "external": true}]);
+    assert_eq!(defaults(json!([{"index": 1}, {"index": 2}]), external), (Some(1), None));
+    let flagged = json!([{"index": 3}, {"index": 4, "default": true}]);
+    assert_eq!(defaults(json!([{"index": 1}, {"index": 2, "default": true}]), flagged), (Some(2), Some(4)));
+}
+
+#[test]
+fn a_file_without_a_length_leaves_the_runtime_to_the_title() {
+    let wire = json!({"content_id": "m", "type": "movie", "runtime": 100, "versions": [{"file_id": "f"}]});
+    assert_eq!(item(&wire).duration_ms, 6_000_000);
+}
+
 // siloPlaybackFallbacksAndExternalSubtitleMetadata
 #[test]
 fn playback_fallbacks_and_external_subtitle_metadata() {
