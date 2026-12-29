@@ -560,6 +560,30 @@ fn a_denied_code_stops() {
 }
 
 #[test]
+fn an_abandoned_code_does_not_end_the_next_one() {
+    let queue = Queue::new();
+    let app = App::new(&queue.http);
+    begin_code(&queue, &app, 900);
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let (auth, timers) = (app.auth.clone(), app.timers.clone());
+    let (send, threads) = std::sync::mpsc::channel();
+    // While the first reads its profiles, the next one is started and approved.
+    let next = move || {
+        auth.start_device_sign_in(SILO).unwrap();
+        let _ = send.send(std::thread::spawn(move || timers.advance(Duration::from_secs(1))));
+        eventually("the next approval", || auth.device_sign_in().state == DeviceSignInState::SigningIn);
+    };
+    queue.reply(200, approved()).during(next, answer(200, ONE_PROFILE)).reply(201, started(900));
+    queue.reply(200, approved()).during(move || { let _ = held.recv(); }, answer(200, ONE_PROFILE));
+    wait(&app, 1);
+    assert_eq!(app.auth.device_sign_in().state, DeviceSignInState::SigningIn);
+    drop(release);
+    threads.recv().unwrap().join().unwrap();
+    assert!(app.auth.is_authenticated());
+    assert_eq!(app.auth.device_sign_in().state, DeviceSignInState::Idle);
+}
+
+#[test]
 fn canceling_withdraws_the_code_and_stops_polling() {
     let queue = Queue::new();
     let app = App::new(&queue.http);

@@ -132,13 +132,17 @@ pub fn step_back(s: &mut Bloom) -> bool {
     let Some(live) = &s.live else { return false };
     let (auth, attempt) = (live.reader.auth.clone(), live.signing.clone());
     let Some(setup) = &mut s.onboarding else { return false };
+    if setup.step == Step::SignIn && (setup.busy || setup.gate == Gate::Code) {
+        // Here and not on a thread, so that it cannot reach a sign-in that is started next.
+        attempt.cancel();
+        // Too late: it is done, and the news of it is on its way.
+        if auth.has_signed_in(&attempt) { return true; }
+    }
     // Whatever is being asked is about the step that is left, and must not lead on from the one before.
     let asking = std::mem::take(&mut setup.busy);
     setup.problem.clear();
     let step = setup.step;
     s.forget("sign-in");
-    // Here and not on a thread, so that it cannot reach a sign-in that is started next.
-    if asking { attempt.cancel(); }
     let abandon = |attempt: Attempt| { let auth = auth.clone(); std::thread::spawn(move || auth.abandon_sign_in(&attempt)); };
     let Some(setup) = s.onboarding.as_mut().filter(|_| step == Step::SignIn) else { return false };
     match setup.gate {
@@ -147,7 +151,6 @@ pub fn step_back(s: &mut Bloom) -> bool {
         Gate::Code => {
             setup.gate = Gate::Password;
             let password = setup.password_allowed;
-            attempt.cancel();
             auth.cancel_device_sign_in();
             abandon(attempt);
             password
@@ -169,10 +172,15 @@ fn refresh_code(s: &mut Bloom) {
     setup.problem = match now.state { DeviceSignInState::Expired => "The code expired.".into(), DeviceSignInState::Denied => "The request was declined.".into(), _ => now.error };
 }
 
+fn is_signed_in(s: &Bloom) -> bool { s.live.as_ref().is_some_and(|live| live.reader.auth.is_authenticated()) }
+
 pub fn happened(s: &mut Bloom, event: &AuthEvent, tx: &mut Tx) {
     if matches!(event, AuthEvent::AccountChanged | AuthEvent::SignedIn { .. } | AuthEvent::SignedOut | AuthEvent::SessionExpired { .. }) { super::requests::viewer_changed(s); }
     match event {
         AuthEvent::AccountChanged => pages::forget(s, tx),
+        // Whoever is signed in by now counts: another account may have come or gone since.
+        AuthEvent::SignedIn { .. } if !is_signed_in(s) => {}
+        AuthEvent::SignedOut if is_signed_in(s) => {}
         AuthEvent::SignedIn { .. } => {
             shown(s);
             if let Some(setup) = &mut s.onboarding {

@@ -112,6 +112,7 @@ impl Auth {
 
     pub(super) fn begin_attempt(&self) -> Attempt {
         let attempt = Attempt::default();
+        let _turn = lock(&self.0.turn);
         let old = std::mem::replace(&mut lock(&self.0.state).attempt, attempt.clone());
         old.cancel();
         attempt
@@ -119,6 +120,7 @@ impl Auth {
 
     /// Makes `attempt` the one in progress, unless it was abandoned before it began.
     pub(super) fn begin(&self, attempt: &Attempt) -> Result<()> {
+        let _turn = lock(&self.0.turn);
         let mut state = lock(&self.0.state);
         attempt.check()?;
         // A sign-in with only one profile goes on into it.
@@ -241,17 +243,23 @@ impl Auth {
                 &connection.account_id,
             );
         }
-        let connection = config.upsert_connection(connection, true).ok_or_else(|| ServiceError::refused(INCOMPLETE))?;
-
+        if connection.credential_reference.is_empty() {
+            connection.credential_reference = ServerConnection::create_credential_reference(&connection.connection_id);
+        }
         let credentials = Credentials {
             access: result.access_token.clone(),
             refresh: result.refresh_token.clone(),
             profile: result.profile_token.clone(),
         };
         // Another step may follow, and be abandoned. Read before the new tokens replace it; when in
-        // doubt there was one, so that nothing saved is lost.
+        // doubt there was one, so that nothing saved is lost. The keyring may keep this waiting, so
+        // nothing is changed before.
         let unfinished = adapter.supports_capability(ProviderCapability::Profiles)
             && self.0.vault.read(&connection).is_ok_and(|saved| !saved.can_sign_in());
+
+        let turn = lock(&self.0.turn);
+        attempt.check()?;
+        let connection = config.upsert_connection(connection, true).ok_or_else(|| ServiceError::refused(INCOMPLETE))?;
         let session = self.create_session(adapter, connection.clone(), credentials.clone());
         {
             let mut state = lock(&session.state);
@@ -260,8 +268,8 @@ impl Auth {
             state.unfinished = unfinished;
         }
         let replaced = {
+            // Abandoned from here on, it is all undone by whoever does that, once they have the turn.
             let mut state = lock(&self.0.state);
-            attempt.check()?;
             state.replaced += 1;
             state.active = Some(session.clone());
             self.0.vault.save(&connection, &credentials);
@@ -270,6 +278,7 @@ impl Auth {
         if let Some(replaced) = replaced {
             replaced.supersede();
         }
+        drop(turn);
         self.continue_sign_in(&session, attempt)
     }
 
@@ -286,13 +295,15 @@ impl Auth {
     /// Publishes the account before the step: views navigate on the step and may start reading at
     /// once.
     pub(super) fn finish_sign_in(&self, session: &Arc<Session>, attempt: &Attempt) -> Result<SignIn> {
-        attempt.check()?;
-        {
+        let changed = {
+            let mut shared = lock(&self.0.state);
+            attempt.check()?;
             let mut state = lock(&session.state);
             (state.expiry, state.unfinished) = (Expiry::None, false);
-        }
+            std::mem::replace(&mut shared.step, SignInStep::Authenticated) != SignInStep::Authenticated
+        };
         self.emit(AuthEvent::AccountChanged);
-        self.set_step(SignInStep::Authenticated);
+        self.step_changed(attempt, changed.then_some(SignInStep::Authenticated));
         self.emit(AuthEvent::SignedIn { connection_id: session.id.clone() });
         Ok(SignIn::Done)
     }
@@ -314,7 +325,10 @@ impl Auth {
             }
             Err(ConnectFailure::Refused) => {
                 log::warn!(target: AUTH, "The saved session is invalid or expired");
-                self.discard();
+                if !self.leave_if(Leaving::SignOut, &Attempt::default(), |_| attempt.check().is_ok()) {
+                    return Err(ServiceError::SessionChanged);
+                }
+                self.emit(AuthEvent::SignedOut);
                 Err(ServiceError::NotSignedIn)
             }
             Err(ConnectFailure::Failed(error)) => Err(error),
@@ -402,6 +416,7 @@ impl Auth {
 
     /// Moves the active pointer.
     fn switch_to(&self, session: &Arc<Session>, attempt: &Attempt) -> Result<()> {
+        let turn = lock(&self.0.turn);
         let (previous, had_profiles, had_sessions) = {
             let mut state = lock(&self.0.state);
             attempt.check()?;
@@ -418,6 +433,7 @@ impl Auth {
             previous.end();
         }
         self.0.config.set_active_connection(&session.id);
+        drop(turn);
         if had_profiles {
             self.emit(AuthEvent::ProfilesChanged);
         }

@@ -43,12 +43,15 @@ impl Auth {
         profiles: Result<Vec<ProviderProfile>>,
         without_any: SignInStep,
     ) -> Result<SignIn> {
-        attempt.check()?;
         let (profiles, failure) = match profiles {
             Ok(profiles) => (profiles, None),
             Err(error) => (Vec::new(), Some(error)),
         };
-        lock(&self.0.state).profiles.clone_from(&profiles);
+        {
+            let mut state = lock(&self.0.state);
+            attempt.check()?;
+            state.profiles.clone_from(&profiles);
+        }
         self.emit(AuthEvent::ProfilesChanged);
         if let Some(failure) = failure {
             return Err(failure);
@@ -56,13 +59,13 @@ impl Auth {
         match &profiles[..] {
             [] => {
                 if without_any == SignInStep::Authenticated {
-                    self.set_step(without_any);
+                    self.set_step(attempt, without_any)?;
                 }
                 Err(ServiceError::refused("No profiles are available for this account."))
             }
             [only] => self.choose_profile(session, attempt, only),
             _ => {
-                self.set_step(SignInStep::Profile);
+                self.set_step(attempt, SignInStep::Profile)?;
                 Ok(SignIn::ChooseProfile)
             }
         }
@@ -95,7 +98,7 @@ impl Auth {
             return self.verify(session, attempt, profile, &Secret::default());
         }
         self.begin_profile(session, attempt, &profile.id)?;
-        self.set_step(SignInStep::Pin);
+        self.set_step(attempt, SignInStep::Pin)?;
         Ok(SignIn::EnterPin)
     }
 
@@ -143,7 +146,7 @@ impl Auth {
                     })?;
                 match authenticator.parse_profile_login_response(&body) {
                     Some(ProviderProfileAuthenticationResult::IncorrectPin) => {
-                        self.set_step(SignInStep::Pin);
+                        self.set_step(attempt, SignInStep::Pin)?;
                         return Err(ServiceError::refused(WRONG_PIN));
                     }
                     Some(ProviderProfileAuthenticationResult::Accepted { profile_token })
@@ -160,6 +163,7 @@ impl Auth {
     }
 
     fn enter_profile(&self, session: &Arc<Session>, attempt: &Attempt, profile_id: &str, token: Secret) -> Result<()> {
+        let turn = lock(&self.0.turn);
         let connection = {
             let shared = lock(&self.0.state);
             attempt.check()?;
@@ -173,6 +177,7 @@ impl Auth {
         };
         session.change_identity();
         self.0.config.upsert_connection(connection, true);
+        drop(turn);
         Ok(())
     }
 
@@ -183,12 +188,19 @@ impl Auth {
             return Err(ServiceError::unsupported());
         }
         let attempt = self.begin_attempt();
-        self.leave_profile(&session);
+        self.leave_profile(&session, &attempt)?;
         let profiles = self.fetch_profiles(&session, &attempt);
         self.offer_profiles(&session, &attempt, profiles, SignInStep::Authenticated)
     }
 
-    fn leave_profile(&self, session: &Arc<Session>) {
+    fn leave_profile(&self, session: &Arc<Session>, attempt: &Attempt) -> Result<()> {
+        let turn = lock(&self.0.turn);
+        {
+            let mut state = lock(&self.0.state);
+            attempt.check()?;
+            state.profiles.clear();
+            state.auth_sessions.clear();
+        }
         session.change_identity();
         let connection = {
             let mut state = lock(&session.state);
@@ -198,16 +210,12 @@ impl Auth {
             self.0.vault.remove_profile_token(&state.connection);
             state.connection.clone()
         };
-        {
-            let mut state = lock(&self.0.state);
-            state.profiles.clear();
-            state.auth_sessions.clear();
-        }
         self.0.config.upsert_connection(connection, true);
+        drop(turn);
         self.emit(AuthEvent::ProfilesChanged);
         self.emit(AuthEvent::AuthSessionsChanged);
         self.emit(AuthEvent::AccountChanged);
-        self.set_step(SignInStep::Profile);
+        self.set_step(attempt, SignInStep::Profile)
     }
 
     /// The devices signed in to the active account, as last read.

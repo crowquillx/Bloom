@@ -22,6 +22,7 @@ the caller's job (`Generation`, `CancelToken`). Nothing here has run against a r
 | `isRestoringSession` | not here: `restore` and `activate` block, `bloom` shows that they run | |
 | Restore at startup: only a 401 that cannot be renewed deletes the sign-in. An unreachable server, a 403, an unreadable answer and another account's answer keep it, each with its own message | done; C++ deleted it on all but the first | `Auth::restore`, `src/auth/renewal.rs` |
 | Choosing a server type, or backing out of the profiles (`abandon_sign_in`), forgets only a sign-in that was never completed | done; C++ deleted the active one | `Leaving`, `tests/saved_sign_ins.rs` |
+| An account comes or goes as one step: state, settings and credentials change together (new) | done | `Inner::turn`, `tests/saved_sign_ins.rs` |
 | Backing out ends the sign-in it was about (`Attempt`), also one no thread has begun, and never a newer one (new) | done | `sign_in_as`, `abandon_sign_in`, `tests/saved_sign_ins.rs`, `tests/quick_connect.rs` |
 | A Jellyfin login from before connections moves to the keyring | done | `src/auth/vault.rs` |
 | Renewal: one per connection however many requests wait, 15 s deadline, kept through an outage, saved even when the connection was dropped meanwhile | done | `src/auth/renewal.rs` |

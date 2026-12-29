@@ -41,12 +41,19 @@ pub fn eventually(what: &str, mut done: impl FnMut() -> bool) {
 }
 
 #[derive(Default)]
-pub struct Keyring(Mutex<BTreeMap<(String, String), Secret>>, AtomicUsize);
+pub struct Keyring(Mutex<BTreeMap<(String, String), Secret>>, AtomicUsize, Mutex<Option<Hook>>);
+
+type Hook = Box<dyn FnOnce() + Send>;
 
 impl Keyring {
     /// Takes none of the next `count` changes.
     pub fn refuse(&self, count: usize) {
         self.1.store(count, Ordering::SeqCst);
+    }
+
+    /// Runs `hook` while the next read waits.
+    pub fn during_read(&self, hook: impl FnOnce() + Send + 'static) {
+        *lock(&self.2) = Some(Box::new(hook));
     }
 
     fn check(&self) -> Result<(), String> {
@@ -63,6 +70,10 @@ impl SecretStore for Keyring {
     }
 
     fn get(&self, service: &str, account: &str) -> Result<Option<Secret>, String> {
+        let hook = lock(&self.2).take();
+        if let Some(hook) = hook {
+            hook();
+        }
         Ok(lock(&self.0).get(&(service.into(), account.into())).cloned())
     }
 

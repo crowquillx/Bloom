@@ -484,6 +484,24 @@ fn a_part_that_cannot_be_opened_is_not_where_the_viewer_stopped() {
 }
 
 #[test]
+fn a_second_jump_that_fails_too_is_not_where_the_viewer_stopped() {
+    let mut rig = in_two_parts(false);
+    rig.act(|player| player.play(movie_request("movie-1")));
+    rig.server.edit(|library| library.describe = Some(Box::new(|_| Err(offline()))));
+    rig.server.hold("descriptor");
+    rig.act(|player| player.seek(150.0));
+    rig.at(0.0);
+    rig.emit(waits_for_data(false));
+    rig.act(|player| player.seek(160.0));
+    rig.release("descriptor");
+    rig.release("descriptor");
+    rig.at(2.0);
+    positions(&rig);
+    rig.act(|player| player.stop());
+    assert_eq!(positions(&rig).last(), Some(&(Report::Stop, "movie-1".into(), Some(2_000))));
+}
+
+#[test]
 fn a_seek_while_mpv_opens_another_file_waits_for_it() {
     let mut rig = in_part_two(false);
     rig.mpv.take_commands();

@@ -103,7 +103,7 @@ impl Controller {
     }
 
     pub fn seek_relative(&mut self, seconds: f64) {
-        let place = self.play.as_ref().and_then(|play| play.jump).map_or_else(|| self.place(), |jump| jump.target);
+        let place = self.play.as_ref().and_then(|play| play.jump.map(|jump| jump.target).or(play.heading.as_ref().map(|heading| heading.target))).unwrap_or_else(|| self.place());
         let target = place.moved(seconds);
         if self.state() == PlaybackState::Loading { return self.seek(target); }
         if !self.state().is_running() { return; }
@@ -168,7 +168,7 @@ impl Controller {
             if c.play.as_mut().and_then(|play| play.jump.take_if(|jump| jump.id == id)).is_none() { return; }
             let is_valid = answer.as_ref().is_ok_and(|descriptor| descriptor.stream.is_valid());
             // It stays where it is, so that is the place to report again.
-            if !is_valid && let Some(play) = &mut c.play { play.approach.take_if(|approach| approach.target == target); }
+            if !is_valid && let Some(play) = &mut c.play { play.stays_in_part(); }
             match answer {
                 Ok(descriptor) if is_valid => c.go_on_in_part(index, within, descriptor, sessions_expire),
                 Ok(_) => log::warn!(target: "bloom.playback", "The server has no stream for part {}", index + 1),
@@ -244,7 +244,7 @@ impl Controller {
             }
             Err(error) => {
                 log::warn!(target: "bloom.playback", "The server did not change the stream: {}", error.user_message);
-                self.undo_replan(previous);
+                self.undo_replan(previous, request.is_seek);
             }
             Ok(_) => {
                 self.replans.queued = None;
@@ -253,7 +253,7 @@ impl Controller {
         }
     }
 
-    fn undo_replan(&mut self, (audio, subtitle): (Option<Option<i32>>, Option<Option<i32>>)) {
+    fn undo_replan(&mut self, (audio, subtitle): (Option<Option<i32>>, Option<Option<i32>>), is_seek: bool) {
         if let Some(audio) = audio.filter(|&audio| audio != self.audio_track()) {
             if let Some(part) = self.part_mut() { part.audio = audio; }
             self.update_audio_plan();
@@ -267,6 +267,8 @@ impl Controller {
         self.check_pending_download();
         // This stream stays, and is where the viewer wants it.
         self.replans.queued.take_if(|queued| queued.is_seek && queued.is_there);
+        // The seek did not happen, and none is waiting to.
+        if is_seek && self.replans.queued.is_none() && let Some(play) = &mut self.play { play.heading = None; }
         self.send_queued_replan(self.play.as_ref().map_or_else(PartPosition::default, |play| play.at));
         self.release_held_picks();
     }
@@ -361,10 +363,17 @@ impl Controller {
 }
 
 impl Play {
+    /// Another part cannot be opened, so playback is not on its way there any more.
+    fn stays_in_part(&mut self) {
+        let target = self.approach.as_ref().map(|approach| approach.target);
+        if target.is_some_and(|target| self.find(target).0 != self.active) { self.approach = None; }
+    }
+
     /// The viewer goes somewhere: what was asked for before does not matter any more.
     /// `waits` when mpv has no file to do it in yet.
     fn goes_to(&mut self, target: TitlePosition, waits: bool) {
         self.jump = None;
+        self.heading = Some(Approach::new(target, Some(self.position())));
         if waits {
             self.at = PartPosition(target.0).moved(-self.part_offset());
             self.approach = Some(Approach::new(target, None));

@@ -238,6 +238,22 @@ fn a_seek_within_the_stream_outlives_the_one_that_was_asked_for() {
 }
 
 #[test]
+fn steps_before_mpv_moved_add_up_during_a_change_of_tracks() {
+    let mut rig = watching_packaged(30_000, 100_000);
+    rig.at(10.0);
+    rig.emit(BackendEvent::CacheEnd(60.0));
+    rig.act(|player| player.set_subtitle_track(Some(2)));
+    rig.act(|player| player.seek_relative(10.0));
+    rig.act(|player| player.seek_relative(10.0));
+    let mut whole = packaged(0, 40_000);
+    whole.stream.seek_requires_reanchor = false;
+    rig.answer_replan(whole);
+    rig.mpv.take_commands();
+    rig.emit(BackendEvent::FileLoaded);
+    assert_eq!(rig.mpv.named("seek"), [json!(["seek", 60.0, "absolute"])]);
+}
+
+#[test]
 fn a_seek_outlives_a_change_of_tracks() {
     let mut rig = watching_packaged(30_000, 100_000);
     rig.at(10.0);

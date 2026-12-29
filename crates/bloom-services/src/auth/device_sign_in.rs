@@ -291,10 +291,11 @@ impl Auth {
     }
 
     /// The sign-in moved on to profiles, a PIN or the app.
-    pub(super) fn finish_device_sign_in(&self) {
+    pub(super) fn finish_device_sign_in(&self, attempt: &Attempt) {
         let changed = {
             let mut flow = lock(&self.0.device_sign_in.flow);
-            flow.state == DeviceSignInState::SigningIn && flow.reset()
+            let is_its_own = flow.target.as_ref().is_some_and(|target| target.attempt.0.is_same(&attempt.0));
+            is_its_own && flow.state == DeviceSignInState::SigningIn && flow.reset()
         };
         if changed {
             self.emit(AuthEvent::DeviceSignInChanged);
@@ -594,7 +595,7 @@ impl Auth {
         let adapter = target.adapter.clone();
         let outcome = self.accept_login(&target.attempt, adapter, &target.base_url, target.detected.clone(), result);
         match outcome {
-            Ok(_) | Err(ServiceError::SessionChanged) => self.finish_device_sign_in(),
+            Ok(_) | Err(ServiceError::SessionChanged) => self.finish_device_sign_in(&target.attempt),
             // Profiles can still fail to load after the approval.
             Err(error) => self.end_flow(cancel, DeviceSignInState::Failed, error.user_message()),
         }

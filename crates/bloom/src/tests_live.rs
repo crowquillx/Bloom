@@ -477,6 +477,25 @@ fn back_during_a_sign_in_abandons_it() {
 }
 
 #[test]
+fn back_after_a_sign_in_is_done_comes_too_late() {
+    let mut rig = opening("", |_| {});
+    rig.rt.update(|s, tx| {
+        let setup = s.onboarding.as_mut().expect("setup");
+        (setup.step, setup.gate, setup.address) = (Step::SignIn, Gate::Password, TextEdit::new("https://media.test"));
+        (setup.username, setup.password) = (TextEdit::new("alice"), TextEdit::new("secret"));
+        live::account::sign_in(s, tx);
+        // The screen has yet to hear of it.
+        let auth = s.live.as_ref().expect("servers").reader.auth.clone();
+        for _ in 0..500 { if auth.is_authenticated() { break; } std::thread::sleep(std::time::Duration::from_millis(10)); }
+        assert!(auth.is_authenticated());
+        assert!(live::account::step_back(s), "Back left the page as well");
+    });
+    rig.quiet();
+    assert!(rig.rt.state.live.as_ref().expect("servers").reader.auth.is_authenticated());
+    assert!(rig.rt.state.onboarding.as_ref().is_none_or(|setup| setup.step != Step::SignIn && !setup.busy));
+}
+
+#[test]
 fn a_sign_in_left_before_a_worker_took_it_on_never_begins() {
     let mut rig = opening("", |_| {});
     let (release, held) = std::sync::mpsc::channel::<()>();

@@ -2,6 +2,7 @@
 
 mod support;
 
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bloom_config::security::CredentialKind::{AccessToken, RefreshToken};
@@ -159,6 +160,47 @@ fn an_abandoned_sign_in_touches_no_other() {
     // Its own is left.
     auth.abandon_sign_in(&second);
     assert!(!auth.is_authenticated());
+}
+
+#[test]
+fn a_sign_in_abandoned_while_the_keyring_is_read_leaves_nothing_active() {
+    let queue = Queue::new();
+    let app = App::new(&queue.http);
+    let attempt = Attempt::default();
+    let (auth, abandoned) = (app.auth.clone(), attempt.clone());
+    app.keyring.during_read(move || auth.abandon_sign_in(&abandoned));
+    app.auth.set_provider_choice(Some(ProviderKind::Silo));
+    queue.reply(200, SILO_LOGIN).reply(200, ONE_PROFILE);
+    let result = app.auth.sign_in_as(&attempt, SILO, "Alice", &"password".into());
+    assert_eq!(result, Err(ServiceError::SessionChanged));
+    assert_eq!(app.config.active_connection(), None);
+}
+
+#[test]
+fn a_sign_in_waits_for_the_one_that_is_being_left() {
+    let queue = Queue::new();
+    let app = App::new(&queue.http);
+    app.auth.set_provider_choice(Some(ProviderKind::Silo));
+    queue.reply(200, SILO_LOGIN).reply(200, TWO_PROFILES);
+    let first = Attempt::default();
+    assert_eq!(app.auth.sign_in_as(&first, SILO, "Alice", &"password".into()), Ok(SignIn::ChooseProfile));
+    queue.reply(200, SILO_LOGIN).reply(200, ONE_PROFILE);
+    // The next one begins while the first is only half gone.
+    let (auth, next) = (app.auth.clone(), Arc::new(Mutex::new(None)));
+    let (started, begun) = (next.clone(), Mutex::new(Some(auth)));
+    let _watch = app.config.changes().subscribe(move |_| {
+        let auth = lock(&begun).take();
+        if let Some(auth) = auth {
+            *lock(&started) = Some(std::thread::spawn(move || auth.sign_in(SILO, "Alice", &"password".into())));
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    });
+    app.auth.abandon_sign_in(&first);
+    let next = lock(&next).take().expect("the settings changed");
+    assert_eq!(next.join().unwrap(), Ok(SignIn::Done));
+    assert!(app.auth.is_authenticated());
+    let id = app.config.active_connection().expect("an active connection").connection_id;
+    assert_eq!(app.stored(&id, AccessToken), "access-1");
 }
 
 #[test]

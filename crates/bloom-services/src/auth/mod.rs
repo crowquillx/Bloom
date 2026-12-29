@@ -122,6 +122,9 @@ struct Inner {
     executor: Executor,
     events: Signal<AuthEvent>,
     state: Mutex<State>,
+    /// Held while an account comes or goes, which changes the state, the settings and the
+    /// credentials together. Taken before any other lock, and never while events are sent.
+    turn: Mutex<()>,
     /// Carries token renewals: the server may have replaced the refresh token already, so ending a
     /// session must not cut its answer off.
     renewals: HttpTransport,
@@ -189,6 +192,7 @@ impl Auth {
             executor,
             events: Signal::new(),
             state: Mutex::default(),
+            turn: Mutex::default(),
         }))
     }
 
@@ -390,15 +394,20 @@ impl Auth {
         self.0.events.emit(event);
     }
 
-    fn set_step(&self, step: SignInStep) {
+    /// Moves a sign-in on, unless it was abandoned.
+    fn set_step(&self, attempt: &Attempt, step: SignInStep) -> Result<()> {
         let changed = {
             let mut state = lock(&self.0.state);
+            attempt.check()?;
             std::mem::replace(&mut state.step, step) != step
         };
-        if changed {
-            if step != SignInStep::Credentials {
-                self.finish_device_sign_in();
-            }
+        self.step_changed(attempt, changed.then_some(step));
+        Ok(())
+    }
+
+    fn step_changed(&self, attempt: &Attempt, step: Option<SignInStep>) {
+        if let Some(step) = step {
+            self.finish_device_sign_in(attempt);
             self.emit(AuthEvent::StepChanged(step));
         }
     }
@@ -482,6 +491,12 @@ impl Auth {
         lock(&self.0.state).attempt.clone()
     }
 
+    /// Whether this sign-in is complete, so that it is too late to back out of a step of it.
+    pub fn has_signed_in(&self, attempt: &Attempt) -> bool {
+        let state = lock(&self.0.state);
+        state.attempt.0.is_same(&attempt.0) && state.active.is_some() && state.step == SignInStep::Authenticated
+    }
+
     /// Backs out of a sign-in, also while a profile or its PIN is asked for. An account that was
     /// saved before stays signed in on its server and saved; a sign-in that was never completed is
     /// forgotten. Nothing happens when a newer sign-in has begun meanwhile, or this one never did.
@@ -561,7 +576,8 @@ impl Auth {
     /// Leaves if `may`, which is asked under the same lock that puts `next` in place: whoever
     /// comes late must not end what began after it.
     fn leave_if(&self, leaving: Leaving, next: &Attempt, may: impl Fn(&State) -> bool) -> bool {
-        let (session, unfinished, had, dropped) = {
+        let turn = lock(&self.0.turn);
+        let (session, unfinished, had, dropped, stepped) = {
             let mut state = lock(&self.0.state);
             if !may(&state) {
                 return false;
@@ -580,9 +596,9 @@ impl Auth {
             if let Some(session) = &dropped {
                 state.sessions.remove(&session.id);
             }
-            (session, unfinished, had, dropped)
+            let stepped = std::mem::replace(&mut state.step, SignInStep::Credentials) != SignInStep::Credentials;
+            (session, unfinished, had, dropped, stepped)
         };
-        self.end_abandoned_device_sign_in();
         // Signed for the account that leaves.
         self.0.adapters.iter().filter_map(|adapter| adapter.artwork_sources()).for_each(|sources| sources.clear());
         let connection = session.map(|session| session.connection());
@@ -605,6 +621,8 @@ impl Auth {
             }
             None => config.clear_active_connection(),
         }
+        drop(turn);
+        self.end_abandoned_device_sign_in();
         if had.0 {
             self.emit(AuthEvent::ProfilesChanged);
         }
@@ -612,7 +630,9 @@ impl Auth {
             self.emit(AuthEvent::AuthSessionsChanged);
         }
         self.emit(AuthEvent::AccountChanged);
-        self.set_step(SignInStep::Credentials);
+        if stepped {
+            self.emit(AuthEvent::StepChanged(SignInStep::Credentials));
+        }
         true
     }
 

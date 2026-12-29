@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bloom_config::Config;
 use bloom_config::logging::category::AUTH;
@@ -152,12 +152,19 @@ impl Vault {
     /// Tries once more what storage did not take, and waits until every change is stored, but not
     /// longer than `limit`. False when something is still not stored.
     pub fn flush(&self, limit: Duration) -> bool {
+        let ends = Instant::now() + limit;
+        // What was being written already may fail only now, and has its second try coming too.
+        let was_running = lock(&self.shared.queue).running;
+        self.settled(ends) || (was_running && self.settled(ends))
+    }
+
+    fn settled(&self, ends: Instant) -> bool {
         self.enqueue(|_| {});
         let queue = lock(&self.shared.queue);
         let (queue, _) = self
             .shared
             .idle
-            .wait_timeout_while(queue, limit, |queue| queue.running)
+            .wait_timeout_while(queue, ends.saturating_duration_since(Instant::now()), |queue| queue.running)
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         !queue.running && queue.failed.is_empty()
     }

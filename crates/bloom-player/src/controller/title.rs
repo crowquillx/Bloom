@@ -105,6 +105,12 @@ impl Approach {
         let began = *self.began.get_or_insert(position);
         position.0 + ARRIVED_WITHIN >= self.target.0 || (position.0 - began.0).abs() >= NEVER_ARRIVES
     }
+
+    /// The same for a seek either way within a file that plays.
+    fn has_settled(&mut self, position: TitlePosition) -> bool {
+        let began = *self.began.get_or_insert(position);
+        (position.0 - self.target.0).abs() <= ARRIVED_WITHIN || (position.0 - began.0).abs() >= NEVER_ARRIVES
+    }
 }
 
 /// The title that plays, or is about to. There is none once playback ended.
@@ -138,6 +144,9 @@ pub(crate) struct Play {
     /// How far the active part's file got.
     pub at: PartPosition,
     pub approach: Option<Approach>,
+    /// The last seek within the part, until mpv is there: a further step counts from its target.
+    /// What is reported does not follow it.
+    pub heading: Option<Approach>,
     pub duration: f64,
     /// Up to where mpv has read, on mpv's clock.
     pub cache_end: f64,
@@ -190,6 +199,7 @@ impl Play {
         self.at = position;
         let position = self.position();
         if self.approach.as_mut().is_some_and(|approach| approach.has_arrived(position)) { self.approach = None; }
+        if self.heading.as_mut().is_some_and(|heading| heading.has_settled(position)) { self.heading = None; }
     }
 
     /// The parts after the active one, up to the first that has no session yet: mpv's playlist

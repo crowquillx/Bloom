@@ -530,7 +530,7 @@ impl Controller {
         let Some(play) = &mut self.play else { return };
         play.active = index;
         play.activation += 1;
-        (play.at, play.approach, play.cache_end) = (PartPosition::default(), None, 0.0);
+        (play.at, play.approach, play.heading, play.cache_end) = (PartPosition::default(), None, None, 0.0);
         (play.asked_next_part, play.part_retry) = (false, None);
         (play.skip, play.segments) = Default::default();
         // Answers about the part before are dropped, and with them the picks they would confirm.
