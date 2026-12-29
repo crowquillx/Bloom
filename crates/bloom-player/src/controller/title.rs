@@ -105,11 +105,20 @@ impl Approach {
         let began = *self.began.get_or_insert(position);
         position.0 + ARRIVED_WITHIN >= self.target.0 || (position.0 - began.0).abs() >= NEVER_ARRIVES
     }
+}
 
-    /// The same for a seek either way within a file that plays.
+/// Where the last seek within a part goes. mpv may stop at the targets of earlier ones first.
+pub(crate) struct Heading { pub target: TitlePosition, last: TitlePosition, played: f64 }
+
+impl Heading {
+    pub fn new(target: TitlePosition, from: TitlePosition) -> Self { Self { target, last: from, played: 0.0 } }
+
+    /// mpv is there, or plays on elsewhere and will not go.
     fn has_settled(&mut self, position: TitlePosition) -> bool {
-        let began = *self.began.get_or_insert(position);
-        (position.0 - self.target.0).abs() <= ARRIVED_WITHIN || (position.0 - began.0).abs() >= NEVER_ARRIVES
+        let step = position.0 - std::mem::replace(&mut self.last, position).0;
+        // Anything longer is a seek.
+        if (0.0..NEVER_ARRIVES).contains(&step) { self.played += step; }
+        (position.0 - self.target.0).abs() <= ARRIVED_WITHIN || self.played >= NEVER_ARRIVES
     }
 }
 
@@ -146,7 +155,7 @@ pub(crate) struct Play {
     pub approach: Option<Approach>,
     /// The last seek within the part, until mpv is there: a further step counts from its target.
     /// What is reported does not follow it.
-    pub heading: Option<Approach>,
+    pub heading: Option<Heading>,
     pub duration: f64,
     /// Up to where mpv has read, on mpv's clock.
     pub cache_end: f64,

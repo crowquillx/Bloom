@@ -62,6 +62,8 @@ struct State {
     /// Home's cards and the history of the Silo account.
     dismissed: BTreeSet<String>,
     removed: BTreeSet<String>,
+    /// The Silo account's only profile has a PIN.
+    has_pin: bool,
 }
 
 /// Two accounts of a Jellyfin server, "alice" and "bob", and "erin" on a Silo server.
@@ -103,6 +105,7 @@ impl Servers {
 
     pub fn fail(&self, of: &str, status: u16) { lock(&self.state).broken.push((words(of), status)); }
     /// Nothing fails any more.
+    pub fn ask_for_a_pin(&self) { lock(&self.state).has_pin = true; }
     pub fn recover(&self) { lock(&self.state).broken.clear(); }
 
     /// The requests that match all of these words, in order.
@@ -206,7 +209,7 @@ fn silo(state: &mut State, request: &Request, path: &str) -> Reply {
     let shelf = |all: bool| { let items: Vec<Value> = (0..if all { 30 } else { 20 }).map(|at| film(&format!("crime-{at:02}"))).collect(); json!({ "id": "crime", "section_type": "genre", "title": "Crime", "featured": false, "item_limit": 20, "total_count": 30, "is_custom": false, "customized": false, "items": items }) };
     match path {
         "/api/v2/account/me" => answer(json!({ "id": "u-erin", "username": "erin", "role": "user", "permissions": [], "download_allowed": false })),
-        "/api/v2/profiles" => answer(json!({ "items": [{ "id": "p-1", "name": "Erin", "has_pin": false, "is_child": false, "is_primary": true }] })),
+        "/api/v2/profiles" => answer(json!({ "items": [{ "id": "p-1", "name": "Erin", "has_pin": state.has_pin, "is_child": false, "is_primary": true }] })),
         "/api/v2/user/libraries" => answer(json!([{ "id": "vault", "name": "Vault", "type": "movies" }])),
         "/api/v2/home/capabilities" => answer(json!({ "revision": "r1", "state": "available", "allowed": true, "section_item_limit_max": 20 })),
         "/api/v2/home/sections" => {

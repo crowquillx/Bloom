@@ -251,16 +251,15 @@ impl Auth {
             refresh: result.refresh_token.clone(),
             profile: result.profile_token.clone(),
         };
-        // Another step may follow, and be abandoned. Read before the new tokens replace it; when in
+        // The rest may be abandoned. Read before the new tokens replace it; when in
         // doubt there was one, so that nothing saved is lost. The keyring may keep this waiting, so
         // nothing is changed before.
-        let unfinished = adapter.supports_capability(ProviderCapability::Profiles)
-            && self.0.vault.read(&connection).is_ok_and(|saved| !saved.can_sign_in());
+        let unfinished = self.0.vault.read(&connection).is_ok_and(|saved| !saved.can_sign_in());
 
         let turn = lock(&self.0.turn);
         attempt.check()?;
         let connection = config.upsert_connection(connection, true).ok_or_else(|| ServiceError::refused(INCOMPLETE))?;
-        let session = self.create_session(adapter, connection.clone(), credentials.clone());
+        let session = self.create_session(adapter, connection.clone(), credentials.clone(), CancelToken::new());
         {
             let mut state = lock(&session.state);
             state.facts = (&result).into();
@@ -273,10 +272,13 @@ impl Auth {
             state.replaced += 1;
             state.active = Some(session.clone());
             self.0.vault.save(&connection, &credentials);
+            if let Some(earlier) = state.sign_ins.insert(connection.connection_id.clone(), session.sign_in.clone()) {
+                earlier.cancel();
+            }
             state.sessions.insert(connection.connection_id, session.clone())
         };
         if let Some(replaced) = replaced {
-            replaced.supersede();
+            replaced.end();
         }
         drop(turn);
         self.continue_sign_in(&session, attempt)

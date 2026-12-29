@@ -240,6 +240,7 @@ fn a_seek_within_the_stream_outlives_the_one_that_was_asked_for() {
 #[test]
 fn steps_before_mpv_moved_add_up_during_a_change_of_tracks() {
     let mut rig = watching_packaged(30_000, 100_000);
+    rig.at(70.0);
     rig.at(10.0);
     rig.emit(BackendEvent::CacheEnd(60.0));
     rig.act(|player| player.set_subtitle_track(Some(2)));
@@ -251,6 +252,48 @@ fn steps_before_mpv_moved_add_up_during_a_change_of_tracks() {
     rig.mpv.take_commands();
     rig.emit(BackendEvent::FileLoaded);
     assert_eq!(rig.mpv.named("seek"), [json!(["seek", 60.0, "absolute"])]);
+}
+
+#[test]
+fn a_step_counts_from_the_last_one_and_not_from_the_one_mpv_is_at() {
+    let mut rig = watching_packaged(30_000, 100_000);
+    rig.at(70.0);
+    rig.at(10.0);
+    rig.emit(BackendEvent::CacheEnd(60.0));
+    rig.act(|player| player.set_subtitle_track(Some(2)));
+    rig.act(|player| player.seek_relative(10.0));
+    rig.act(|player| player.seek_relative(10.0));
+    rig.at(20.0);
+    rig.mpv.take_commands();
+    rig.act(|player| player.seek_relative(10.0));
+    assert_eq!(rig.mpv.named("seek"), [json!(["seek", 40.0, "absolute"])]);
+}
+
+#[test]
+fn a_step_after_a_refused_seek_counts_from_where_playback_is() {
+    let mut rig = watching_packaged(30_000, 100_000);
+    rig.at(10.0);
+    rig.emit(BackendEvent::CacheEnd(60.0));
+    rig.act(|player| player.seek(500.0));
+    rig.act(|player| player.set_subtitle_track(Some(2)));
+    rig.refuse_replan();
+    rig.mpv.take_commands();
+    rig.act(|player| player.seek_relative(10.0));
+    assert_eq!(rig.mpv.named("seek"), [json!(["seek", 20.0, "absolute"])]);
+}
+
+#[test]
+fn a_seek_refused_while_mpv_opens_a_stream_is_not_where_the_viewer_stopped() {
+    let mut rig = watching_packaged(30_000, 100_000);
+    rig.at(10.0);
+    rig.act(|player| player.set_subtitle_track(Some(2)));
+    rig.answer_replan(packaged(30_000, 40_000));
+    rig.act(|player| player.seek(500.0));
+    rig.refuse_replan();
+    rig.server.take_reports();
+    rig.act(|player| player.stop());
+    let stops = rig.server.reports(bloom_models::provider::PlaybackReportEvent::Stop);
+    assert_eq!(stops.last().and_then(|report| report.position_ms), Some(40_000));
 }
 
 #[test]

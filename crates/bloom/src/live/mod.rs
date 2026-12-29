@@ -172,7 +172,8 @@ impl Live {
     fn is_busy(&self) -> bool { self.post.busy.load(Ordering::Acquire) > 0 }
 
     /// Another account: answers for the last one have no place any more. Its changes are still sent.
-    fn forget_questions(&mut self) { self.tickets.clear(); self.visit += 1; }
+    /// Signing in is what makes it another account, so how that went is still to be told.
+    fn forget_questions(&mut self) { self.tickets.retain(|slot, _| slot == "sign-in" || slot == "code"); self.visit += 1; }
 }
 
 /// Nothing is on its way any more. Screenshots wait for it.

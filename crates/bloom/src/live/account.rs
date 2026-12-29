@@ -32,6 +32,8 @@ pub fn restore(s: &mut Bloom) {
         Ok(Some(SignIn::Done)) => {}
         Ok(Some(step)) => { ask_again(s, tx); show(s, step, tx); }
         Ok(None) => ask_again(s, tx),
+        // The server refused the saved sign-in, and the way in is open already.
+        Err(_) if s.onboarding.is_some() => {}
         Err(error) => s.failed(Page::Home, &error, tx),
     });
 }
@@ -44,18 +46,15 @@ fn ask_again(s: &mut Bloom, tx: &mut Tx) {
 
 /// Follows the steps of a sign-in on screen.
 fn show(s: &mut Bloom, step: SignIn, tx: &mut Tx) {
-    let profiles = s.live.as_ref().map(|live| live.reader.auth.profiles()).unwrap_or_default();
+    let (profiles, entering) = s.live.as_ref().map(|live| (live.reader.auth.profiles(), live.reader.auth.profile_to_enter())).unwrap_or_default();
     let Some(setup) = &mut s.onboarding else { return };
     setup.busy = false;
+    // Its event led on already.
+    if step == SignIn::Done { return; }
     setup.step = Step::SignIn;
-    match step {
-        SignIn::Done => return,
-        SignIn::ChooseProfile => {
-            setup.profiles = profiles.into_iter().map(|p| Profile { id: p.id, name: p.name, has_pin: p.has_pin, is_child: p.is_child }).collect();
-            setup.gate = Gate::Profiles;
-        }
-        SignIn::EnterPin => { let id = setup.chosen.clone(); setup.gate = Gate::Pin(id); setup.pin = TextEdit::new(""); }
-    }
+    setup.profiles = profiles.into_iter().map(|p| Profile { id: p.id, name: p.name, has_pin: p.has_pin, is_child: p.is_child }).collect();
+    // The only profile is chosen without asking.
+    setup.gate = match entering { Some(id) if step == SignIn::EnterPin => { setup.pin = TextEdit::new(""); Gate::Pin(id) } _ => Gate::Profiles };
     s.enter_page(tx);
 }
 
@@ -106,7 +105,6 @@ pub fn sign_in(s: &mut Bloom, tx: &mut Tx) {
 }
 
 pub fn choose_profile(s: &mut Bloom, id: String) {
-    if let Some(setup) = &mut s.onboarding { setup.chosen.clone_from(&id); }
     work(s, move |reader, attempt| reader.auth.select_profile_as(attempt, &id));
 }
 

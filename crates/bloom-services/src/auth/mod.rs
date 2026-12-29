@@ -146,6 +146,9 @@ struct State {
     tracked: Vec<String>,
     /// The sign-in in progress. A newer one cancels it.
     attempt: Attempt,
+    /// By connection, what its sessions share until someone signs in to it again or out of it. A
+    /// session may be gone from `sessions` and still wait for new tokens.
+    sign_ins: HashMap<String, CancelToken>,
     /// Counts replaced and removed sign-ins, so that a slow read of storage cannot revive one.
     replaced: u64,
 }
@@ -232,6 +235,12 @@ impl Auth {
     /// The household profiles to choose from.
     pub fn profiles(&self) -> Vec<ProviderProfile> {
         lock(&self.0.state).profiles.clone()
+    }
+
+    /// The profile whose PIN is asked for.
+    pub fn profile_to_enter(&self) -> Option<String> {
+        let active = lock(&self.0.state).active.clone();
+        active.and_then(|session| lock(&session.state).pending_profile.clone())
     }
 
     /// What the server says about the active account.
@@ -335,12 +344,15 @@ impl Auth {
             .adapter(connection.provider_kind)
             .ok_or_else(|| ServiceError::refused("This server type is not available."))?;
         loop {
-            let replaced = lock(&self.0.state).replaced;
+            let (replaced, sign_in) = {
+                let mut state = lock(&self.0.state);
+                (state.replaced, state.sign_ins.entry(connection.connection_id.clone()).or_default().clone())
+            };
             let credentials = self.0.vault.read(connection).map_err(ServiceError::Refused)?;
             if !credentials.can_sign_in() {
                 return Err(ServiceError::NotSignedIn);
             }
-            let session = self.create_session(adapter.clone(), connection.clone(), credentials);
+            let session = self.create_session(adapter.clone(), connection.clone(), credentials, sign_in);
             let mut state = lock(&self.0.state);
             // Signed in again or removed while storage answered.
             if state.replaced != replaced {
@@ -355,6 +367,7 @@ impl Auth {
         adapter: Arc<dyn ProviderAdapter>,
         connection: ServerConnection,
         credentials: Credentials,
+        sign_in: CancelToken,
     ) -> Arc<Session> {
         let session = Arc::new(Session {
             id: connection.connection_id.clone(),
@@ -362,6 +375,7 @@ impl Auth {
             transport: (self.0.transports)(),
             device: self.0.device.clone(),
             identity: Default::default(),
+            sign_in,
             renewing: Mutex::default(),
             state: Mutex::new(SessionState { connection, credentials, ..SessionState::default() }),
         });
@@ -550,10 +564,13 @@ impl Auth {
             let mut state = lock(&self.0.state);
             state.replaced += 1;
             self.0.vault.remove_all(connection);
+            if let Some(sign_in) = state.sign_ins.remove(&connection.connection_id) {
+                sign_in.cancel();
+            }
             state.sessions.remove(&connection.connection_id)
         };
         if let Some(session) = session {
-            session.supersede();
+            session.end();
         }
     }
 
@@ -607,7 +624,7 @@ impl Auth {
             Leaving::SignOut => connection.or_else(|| self.0.config.active_connection()),
         };
         if let Some(session) = dropped {
-            if forgotten.is_some() { session.supersede() } else { session.end() }
+            session.end();
         }
         let config = &self.0.config;
         match forgotten {

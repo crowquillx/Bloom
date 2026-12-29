@@ -13,7 +13,7 @@ use crate::screens::after::{self, After, Ending};
 use crate::screens::onboarding::{Gate, Step};
 use crate::ui::dialog::Dialog;
 use crate::ui::menu::{At, Item, Menu};
-use rig::{Rig, opening, start};
+use rig::{Rig, Servers, opening, start};
 use rune::{Key, TextEdit, Tx};
 
 fn films() -> Page { Page::Library(Id::new("alice", "films")) }
@@ -474,6 +474,34 @@ fn back_during_a_sign_in_abandons_it() {
     // The same can be tried again.
     rig.rt.update(|s, tx| { s.onboarding.as_mut().expect("setup").step = Step::SignIn; live::account::sign_in(s, tx); });
     rig.until("the second sign-in", |_| auth.is_authenticated());
+}
+
+#[test]
+fn a_wrong_password_is_told_and_can_be_corrected() {
+    let mut rig = opening("", |servers| servers.fail("POST /Users/AuthenticateByName", 401));
+    rig.rt.update(|s, tx| {
+        let setup = s.onboarding.as_mut().expect("setup");
+        (setup.step, setup.gate, setup.address) = (Step::SignIn, Gate::Password, TextEdit::new("https://media.test"));
+        (setup.username, setup.password) = (TextEdit::new("alice"), TextEdit::new("wrong"));
+        live::account::sign_in(s, tx);
+    });
+    rig.quiet();
+    let setup = rig.rt.state.onboarding.as_ref().expect("setup");
+    assert_eq!((setup.step, setup.busy, setup.problem.as_str()), (Step::SignIn, false, "Invalid username or password"));
+    rig.servers.recover();
+    rig.rt.update(live::account::sign_in);
+    rig.quiet();
+    assert!(rig.rt.state.live.as_ref().expect("servers").reader.auth.is_authenticated());
+}
+
+#[test]
+fn the_only_profile_can_have_a_pin() {
+    let mut rig = opening("erin", Servers::ask_for_a_pin);
+    rig.quiet();
+    let setup = rig.rt.state.onboarding.as_ref().expect("the PIN is asked for");
+    assert_eq!(setup.gate, Gate::Pin("p-1".into()));
+    assert_eq!(setup.profiles.len(), 1, "Back leads to the profiles");
+    rig.one_focus();
 }
 
 #[test]

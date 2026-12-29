@@ -69,7 +69,7 @@ impl Auth {
             Err(RenewalFailure::Refused(refusal)) => {
                 let mut state = lock(&session.state);
                 // Refers to a sign-in that was replaced meanwhile.
-                if state.superseded {
+                if session.sign_in.is_canceled() {
                     return TokenRenewal::Unavailable;
                 }
                 state.rejected = Some(refusal);
@@ -81,7 +81,7 @@ impl Auth {
         // not be overtaken by these tokens.
         let shared = lock(&self.0.state);
         let mut state = lock(&session.state);
-        if state.superseded || self.0.config.connection(&session.id).is_none() {
+        if session.sign_in.is_canceled() || self.0.config.connection(&session.id).is_none() {
             return TokenRenewal::Unavailable;
         }
         state.adopt(&outcome);

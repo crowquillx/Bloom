@@ -69,8 +69,6 @@ pub struct Onboarding {
     pub gate: Gate,
     pub password_allowed: bool, pub code_allowed: bool, pub quick_connect: bool,
     pub profiles: Vec<Profile>,
-    /// The profile whose PIN is asked for.
-    pub chosen: String,
     pub code: Code,
     /// The server is being asked.
     pub busy: bool,
@@ -83,7 +81,7 @@ impl Default for Onboarding {
         let field = || TextEdit::new("");
         Self {
             adding: false, required: false, known: false, step: Step::default(), server: ServerKind::Detect, address: field(), username: field(), password: field(), pin: field(), found: Vec::new(), searching: false,
-            gate: Gate::Password, password_allowed: true, code_allowed: true, quick_connect: false, profiles: Vec::new(), chosen: String::new(), code: Code::default(), busy: false, problem: String::new(),
+            gate: Gate::Password, password_allowed: true, code_allowed: true, quick_connect: false, profiles: Vec::new(), code: Code::default(), busy: false, problem: String::new(),
         }
     }
 }

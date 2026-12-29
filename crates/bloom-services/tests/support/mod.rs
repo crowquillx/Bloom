@@ -51,6 +51,10 @@ impl Keyring {
         self.1.store(count, Ordering::SeqCst);
     }
 
+    pub fn is_empty(&self) -> bool {
+        lock(&self.0).is_empty()
+    }
+
     /// Runs `hook` while the next read waits.
     pub fn during_read(&self, hook: impl FnOnce() + Send + 'static) {
         *lock(&self.2) = Some(Box::new(hook));

@@ -177,6 +177,42 @@ fn a_sign_in_abandoned_while_the_keyring_is_read_leaves_nothing_active() {
 }
 
 #[test]
+fn a_new_jellyfin_sign_in_abandoned_while_it_is_saved_leaves_nothing() {
+    let queue = Queue::new();
+    let app = App::new(&queue.http);
+    app.auth.set_provider_choice(Some(ProviderKind::Jellyfin));
+    let attempt = Attempt::default();
+    let abandoned = attempt.clone();
+    let _watch = app.config.changes().subscribe(move |_| abandoned.cancel());
+    queue.reply(200, r#"{"AccessToken":"new","User":{"Id":"a","Name":"Alice"}}"#);
+    let result = app.auth.sign_in_as(&attempt, JELLYFIN, "Alice", &"password".into());
+    assert_eq!(result, Err(ServiceError::SessionChanged));
+    app.auth.abandon_sign_in(&attempt);
+    assert!(app.auth.flush_credentials(Duration::from_secs(5)));
+    assert_eq!(app.config.active_connection(), None);
+    assert!(app.keyring.is_empty());
+}
+
+#[test]
+fn a_late_renewal_does_not_replace_a_newer_sign_in() {
+    let (queue, app) = silo_app();
+    let id = app.auth.active().unwrap().id().to_owned();
+    let (auth, replies) = (app.auth.clone(), queue.clone());
+    let again = move || {
+        auth.suspend();
+        replies.reply(200, SILO_LOGIN.replace("-1", "-new")).reply(200, ONE_PROFILE);
+        assert_eq!(auth.sign_in(SILO, "Alice", &"password".into()), Ok(SignIn::Done));
+    };
+    let renewed = r#"{"access_token":"access-2","refresh_token":"refresh-2","expires_in":900}"#;
+    queue.reply(401, problem(401, "invalid_token")).during(again, answer(200, renewed));
+    assert!(app.auth.ping(None).is_err());
+    // The renewal goes on by itself.
+    eventually("the next sign-in", || app.auth.is_authenticated() && queue.left() == 0);
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!((app.stored(&id, AccessToken).as_str(), app.stored(&id, RefreshToken).as_str()), ("access-new", "refresh-new"));
+}
+
+#[test]
 fn a_sign_in_waits_for_the_one_that_is_being_left() {
     let queue = Queue::new();
     let app = App::new(&queue.http);

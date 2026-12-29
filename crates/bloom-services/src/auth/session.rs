@@ -67,6 +67,8 @@ pub(super) struct Session {
     pub device: DeviceInfo,
     /// Changes with the profile and when the session ends, never with a renewed token.
     pub identity: Generation,
+    /// Canceled once someone signed in again or out: a late renewal must not be stored then.
+    pub sign_in: CancelToken,
     /// Held during a renewal, so that a caller renewing ahead of time and a request that met a 401
     /// never spend the same refresh token.
     pub renewing: Mutex<()>,
@@ -88,8 +90,6 @@ pub(super) struct SessionState {
     pub unfinished: bool,
     pub expiry: Expiry,
     pub ended: bool,
-    /// Signed in again or signed out: a late renewal of this session must not be stored.
-    pub superseded: bool,
     /// Counts renewals.
     pub renewals: u64,
 }
@@ -152,12 +152,6 @@ impl Session {
     pub fn end(&self) {
         lock(&self.state).ended = true;
         self.change_identity();
-    }
-
-    /// Ends it for good: its tokens were replaced or deleted.
-    pub fn supersede(&self) {
-        lock(&self.state).superseded = true;
-        self.end();
     }
 
     pub fn is_live(&self) -> bool {
