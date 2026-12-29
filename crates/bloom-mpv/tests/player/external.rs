@@ -105,13 +105,15 @@ fn external_backend_runtime_is_unknown_until_probed() {
 fn devices(event: &BackendEvent) -> Option<Vec<AudioDevice>> { if let BackendEvent::AudioDevices(devices) = event { Some(devices.clone()) } else { None } }
 
 fn external_backend_enumerates_audio_devices_while_idle() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = TempDir::new();
     let script = dir.file("mpv");
-    // Stand-in for `mpv --no-config --audio-device=help`.
-    std::fs::write(&script, "#!/bin/sh\n[ \"$1\" = --no-config ] && [ \"$2\" = --audio-device=help ] || exit 0\n\
-        echo 'List of detected audio devices:'\necho \"  'auto' (Autoselect device)\"\necho \"  'pipewire/dac' (USB DAC)\"\n").unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    // Stand-in for `mpv --no-config --audio-device=help`. Another process writes it: a program that
+    // a test beside this one starts would hold a file that is open here, and Linux runs no file
+    // that is open for writing.
+    let text = "#!/bin/sh\n[ \"$1\" = --no-config ] && [ \"$2\" = --audio-device=help ] || exit 0\n\
+        echo 'List of detected audio devices:'\necho \"  'auto' (Autoselect device)\"\necho \"  'pipewire/dac' (USB DAC)\"\n";
+    let written = std::process::Command::new("/bin/sh").args(["-c", "printf %s \"$1\" > \"$0\" && chmod 700 \"$0\""]).arg(&script).arg(text).status().unwrap();
+    assert!(written.success());
 
     let backend = ExternalMpvBackend::new(BackendOptions::default());
     let log = Log::of(backend.events());
