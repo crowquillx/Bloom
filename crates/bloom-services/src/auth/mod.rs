@@ -521,6 +521,8 @@ impl Auth {
         if self.leave_if(Leaving::Suspend, &next, is_latest) {
             self.emit(AuthEvent::SignedOut);
         }
+        // Until a code is approved there is no account to leave, only the code.
+        self.end_abandoned_device_sign_in();
     }
 
     /// Deletes the active sign-in, or the one the next start would restore, without telling the

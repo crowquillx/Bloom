@@ -158,27 +158,28 @@ impl Auth {
                 }
             }
         };
-        self.enter_profile(session, attempt, &profile.id, token)?;
-        self.finish_sign_in(session, attempt)
+        self.enter_profile(session, attempt, &profile.id, token)
     }
 
-    fn enter_profile(&self, session: &Arc<Session>, attempt: &Attempt, profile_id: &str, token: Secret) -> Result<()> {
+    /// Saves the profile and completes the sign-in as one step: a PIN that was backed out of must
+    /// not be in effect after the next start.
+    fn enter_profile(&self, session: &Arc<Session>, attempt: &Attempt, profile_id: &str, token: Secret) -> Result<SignIn> {
         let turn = lock(&self.0.turn);
-        let connection = {
-            let shared = lock(&self.0.state);
+        let (connection, changed) = {
+            let mut shared = lock(&self.0.state);
             attempt.check()?;
+            // Before anyone can ask as the new profile.
+            session.change_identity();
             let mut state = lock(&session.state);
             state.credentials.profile = token;
             state.pending_profile = None;
             state.connection.profile_id = profile_id.to_owned();
             self.0.vault.save(&state.connection, &state.credentials);
-            drop(shared);
-            state.connection.clone()
+            (state.connection.clone(), Self::complete(&mut shared, &mut state))
         };
-        session.change_identity();
         self.0.config.upsert_connection(connection, true);
         drop(turn);
-        Ok(())
+        Ok(self.announce_sign_in(session, attempt, changed))
     }
 
     /// Leaves the active profile and offers the household's profiles again.

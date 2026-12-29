@@ -550,17 +550,23 @@ fn back_after_a_sign_in_is_done_comes_too_late() {
     assert!(rig.rt.state.onboarding.as_ref().is_none_or(|setup| setup.step != Step::SignIn && !setup.busy));
 }
 
+/// Nothing that is asked for gets a worker until what this returns is dropped.
+fn keep_workers_busy(rig: &mut Rig) -> std::sync::mpsc::Sender<()> {
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let held = std::sync::Arc::new(std::sync::Mutex::new(held));
+    // More than there are workers.
+    rig.rt.update(|s, _| for n in 0..16 {
+        let held = held.clone();
+        s.ask(format!("held-{n}"), move |_| { let _ = held.lock().unwrap().recv(); Ok(()) }, |_, _, _: live::Result<()>| {});
+    });
+    release
+}
+
 #[test]
 fn a_sign_in_left_before_a_worker_took_it_on_never_begins() {
     let mut rig = opening("", |_| {});
-    let (release, held) = std::sync::mpsc::channel::<()>();
-    let held = std::sync::Arc::new(std::sync::Mutex::new(held));
+    let release = keep_workers_busy(&mut rig);
     rig.rt.update(|s, tx| {
-        // More than there are workers.
-        for n in 0..16 {
-            let held = held.clone();
-            s.ask(format!("held-{n}"), move |_| { let _ = held.lock().unwrap().recv(); Ok(()) }, |_, _, _: live::Result<()>| {});
-        }
         let setup = s.onboarding.as_mut().expect("setup");
         (setup.step, setup.gate, setup.address) = (Step::SignIn, Gate::Password, TextEdit::new("https://media.test"));
         (setup.username, setup.password) = (TextEdit::new("alice"), TextEdit::new("secret"));
@@ -575,4 +581,72 @@ fn a_sign_in_left_before_a_worker_took_it_on_never_begins() {
     assert!(!auth.is_authenticated());
     rig.rt.update(live::account::sign_in);
     rig.until("the next sign-in", |_| auth.is_authenticated());
+}
+
+#[test]
+fn back_from_a_code_says_nothing_of_it_later() {
+    let mut rig = opening("", |_| {});
+    let release = keep_workers_busy(&mut rig);
+    rig.rt.update(|s, tx| {
+        let setup = s.onboarding.as_mut().expect("setup");
+        (setup.step, setup.address) = (Step::SignIn, TextEdit::new("https://media.test"));
+        live::account::start_code(s);
+        s.enter_page(tx);
+    });
+    rig.press(&[Key::Escape]);
+    drop(release);
+    rig.quiet();
+    let setup = rig.rt.state.onboarding.as_ref().expect("setup");
+    assert_eq!((setup.step, &setup.gate, setup.problem.as_str()), (Step::SignIn, &Gate::Password, ""));
+    rig.one_focus();
+}
+
+#[test]
+fn back_from_the_profiles_asks_for_no_password_where_there_are_none() {
+    let mut rig = opening("erin", Servers::ask_for_a_pin);
+    rig.quiet();
+    rig.rt.update(|s, _| s.onboarding.as_mut().expect("setup").password_allowed = false);
+    rig.press(&[Key::Escape]);
+    assert_eq!(rig.rt.state.onboarding.as_ref().map(|setup| setup.gate.clone()), Some(Gate::Profiles));
+    rig.press(&[Key::Escape]);
+    assert_eq!(rig.rt.state.onboarding.as_ref().map(|setup| setup.step), Some(Step::Address));
+    rig.quiet();
+    rig.one_focus();
+}
+
+// Search and menus
+
+#[test]
+fn a_search_that_failed_leaves_the_keyboard_and_can_be_tried_again() {
+    let mut rig = start("alice");
+    rig.go(Page::Search);
+    rig.servers.fail("GET /Items?", 500);
+    rig.rt.update(|s, _| crate::screens::search::type_text(s, "film"));
+    rig.quiet();
+    assert!(matches!(rig.rt.state.reading.get(&Page::Search), Some(crate::ui::page::Reading::Failed(_))));
+    assert_eq!(rig.one_focus(), "key-a");
+    rig.press(&[Key::Down]);
+    assert_eq!(rig.one_focus(), "key-g");
+    for _ in 0..6 { rig.press(&[Key::Right]); }
+    assert_eq!(rig.one_focus(), "page-retry");
+    rig.press(&[Key::Left]);
+    assert!(rig.one_focus().starts_with("key-"));
+    rig.press(&[Key::Right]);
+    if rig.one_focus() != "page-retry" { rig.put_focus("page-retry"); }
+    rig.servers.recover();
+    rig.press(&[Key::Enter]);
+    rig.one_focus();
+    rig.quiet();
+    assert!(!rig.rt.state.reading.contains_key(&Page::Search));
+    rig.one_focus();
+}
+
+#[test]
+fn a_menu_without_a_choice_does_not_open() {
+    let mut rig = start("alice");
+    let before = rig.one_focus();
+    rig.rt.update(|s, tx| s.open_menu(Menu { title: "Audio".into(), at: At::Below("hero-play".into()), items: Vec::new(), opener: "hero-play".into() }, tx));
+    rig.frame();
+    assert!(rig.rt.state.menu.is_none());
+    assert_eq!(rig.one_focus(), before);
 }

@@ -12,7 +12,9 @@ use rune::Tx;
 fn versions(app: &Bloom, what: Target) -> usize { app.library.media(what).map_or(0, |media| media.versions.len()) }
 
 /// There is something to pick for this title or episode.
-pub fn any(app: &Bloom, what: Target) -> bool { versions(app, what) > 0 }
+pub fn any(app: &Bloom, what: Target) -> bool {
+    versions(app, what) > 1 || app.library.media(what).is_some_and(|media| media.versions.iter().any(|version| !version.audio.is_empty() || !version.subtitles.is_empty()))
+}
 
 /// The settings ask for it, there is a choice, and nobody made it on the page.
 pub fn must_ask(app: &Bloom, what: Target) -> bool {

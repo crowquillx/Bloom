@@ -234,6 +234,19 @@ fn a_failed_exchange_ends_the_code() {
 }
 
 #[test]
+fn abandoning_a_sign_in_also_ends_its_code() {
+    let (queue, app) = fixture();
+    begin(&queue, &app);
+    app.auth.cancel_device_sign_in();
+    let attempt = Attempt::default();
+    queue.reply(200, result(false));
+    app.auth.start_device_sign_in_as(&attempt, JELLYFIN).unwrap();
+    assert_eq!(app.auth.device_sign_in().state, DeviceSignInState::Waiting);
+    app.auth.abandon_sign_in(&attempt);
+    assert_ne!(app.auth.device_sign_in().state, DeviceSignInState::Waiting);
+}
+
+#[test]
 fn a_code_abandoned_before_it_was_asked_for_is_not_asked_for() {
     let (queue, app) = fixture();
     begin(&queue, &app);

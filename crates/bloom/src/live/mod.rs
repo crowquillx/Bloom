@@ -236,6 +236,7 @@ impl Bloom {
         self.reading.insert(page, Reading::Failed(reason.to_owned()));
         // A library that waited for the list of them.
         if page == Page::Home && self.library.views.is_empty() && crate::app::is_library(self.page) { return self.failed_with(self.page, reason, tx); }
-        if self.page == page && self.on_page() && !self.is_desktop() { self.enter_page(tx); }
+        // Someone may still be typing beside the message.
+        if self.page == page && self.on_page() && !self.is_desktop() && !self.memory.knows(&self.rows(), &self.focused) { self.enter_page(tx); }
     }
 }

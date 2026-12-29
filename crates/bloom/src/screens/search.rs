@@ -5,7 +5,7 @@
 
 use super::title::person_card;
 use super::title_card;
-use crate::app::Bloom;
+use crate::app::{Bloom, Page};
 use crate::icons;
 use crate::id::Id;
 use crate::keys;
@@ -88,6 +88,7 @@ pub fn key(shelf: &str, title: Id<Title>) -> String { keys::card(&format!("searc
 fn person_key(person: Id<Person>) -> String { format!("search-people-{person}") }
 
 fn result_rows(app: &Bloom) -> Vec<Row> {
+    if matches!(app.reading.get(&Page::Search), Some(page::Reading::Failed(_))) { return vec![Row::new("page-retry-row", ["page-retry".to_owned()])]; }
     shelves(app).iter().map(|(id, _, shelf)| {
         let keys: Vec<String> = match shelf { Shelf::Titles(list) => list.iter().map(|&title| key(id, title)).collect(), Shelf::People(list) => list.iter().copied().map(person_key).collect() };
         Row::new(format!("search-{id}"), keys)

@@ -413,6 +413,7 @@ pub fn tracks(s: &mut Bloom, subtitles: bool, tx: &mut Tx) {
         let on = if subtitles { p.subtitle_at == Some(at) } else { p.audio_at == at };
         items.push(Item::new(label(track), move |s: &mut Bloom, tx: &mut Tx| send(s, if subtitles { Command::Subtitle(Some(at)) } else { Command::Audio(at) }, tx)).checked(on));
     }
+    if items.is_empty() { return s.toast("There are no audio tracks to choose from", tx); }
     s.open_menu(Menu { title: title.into(), at: At::Below(opener.into()), items, opener: opener.into() }, tx);
 }
 

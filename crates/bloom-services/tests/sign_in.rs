@@ -2,12 +2,12 @@
 
 mod support;
 
-use std::sync::{Arc, Barrier};
+use std::sync::{Arc, Barrier, Mutex};
 
 use bloom_config::security::CredentialKind;
 use bloom_http::{Method, RequestOptions, UnauthorizedPolicy};
 use bloom_models::provider::ProviderKind;
-use bloom_services::auth::{ApiRequest, DeviceSignInState, SignIn, SignInOptionsState, SignInStep};
+use bloom_services::auth::{ApiRequest, Attempt, DeviceSignInState, SignIn, SignInOptionsState, SignInStep};
 use bloom_services::{AuthEvent, ServiceError};
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -622,4 +622,22 @@ fn three_lost_polls_in_a_row_end_the_code() {
     assert_eq!(shown.state, DeviceSignInState::Failed);
     assert_eq!(shown.error, "Lost contact with the server. Get a new code to try again.");
     assert_eq!(queue.count(CANCEL), 1);
+}
+
+#[test]
+fn a_pin_is_not_saved_before_it_is_too_late_to_back_out() {
+    let queue = Queue::new();
+    let app = App::new(&queue.http);
+    app.auth.set_provider_choice(Some(ProviderKind::Silo));
+    let locked = ONE_PROFILE.replace(r#""has_pin":false"#, r#""has_pin":true"#);
+    queue.reply(200, SILO_LOGIN).reply(200, locked);
+    assert_eq!(app.auth.sign_in(SILO, "Alice", &"password".into()), Ok(SignIn::EnterPin));
+    let attempt = Attempt::default();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (auth, asked, saw) = (app.auth.clone(), attempt.clone(), seen.clone());
+    let _watch = app.config.changes().subscribe(move |_| saw.lock().unwrap().push(auth.has_signed_in(&asked)));
+    queue.reply(200, r#"{"valid":true,"profile_token":"profile-token-1"}"#);
+    assert_eq!(app.auth.verify_pin_as(&attempt, "profile-1", &"1234".into()), Ok(SignIn::Done));
+    let seen = seen.lock().unwrap();
+    assert!(!seen.is_empty() && seen.iter().all(|signed_in| *signed_in), "{seen:?}");
 }

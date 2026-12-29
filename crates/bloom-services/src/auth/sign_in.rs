@@ -294,20 +294,28 @@ impl Auth {
         }
     }
 
-    /// Publishes the account before the step: views navigate on the step and may start reading at
-    /// once.
     pub(super) fn finish_sign_in(&self, session: &Arc<Session>, attempt: &Attempt) -> Result<SignIn> {
         let changed = {
             let mut shared = lock(&self.0.state);
             attempt.check()?;
-            let mut state = lock(&session.state);
-            (state.expiry, state.unfinished) = (Expiry::None, false);
-            std::mem::replace(&mut shared.step, SignInStep::Authenticated) != SignInStep::Authenticated
+            Self::complete(&mut shared, &mut lock(&session.state))
         };
+        Ok(self.announce_sign_in(session, attempt, changed))
+    }
+
+    /// Signed in from here on. True when it was not before.
+    pub(super) fn complete(shared: &mut State, session: &mut SessionState) -> bool {
+        (session.expiry, session.unfinished) = (Expiry::None, false);
+        std::mem::replace(&mut shared.step, SignInStep::Authenticated) != SignInStep::Authenticated
+    }
+
+    /// Publishes the account before the step: views navigate on the step and may start reading at
+    /// once.
+    pub(super) fn announce_sign_in(&self, session: &Arc<Session>, attempt: &Attempt, changed: bool) -> SignIn {
         self.emit(AuthEvent::AccountChanged);
         self.step_changed(attempt, changed.then_some(SignInStep::Authenticated));
         self.emit(AuthEvent::SignedIn { connection_id: session.id.clone() });
-        Ok(SignIn::Done)
+        SignIn::Done
     }
 
     /// Signs in to the connection that was active last. `None` when there is none, or it has no

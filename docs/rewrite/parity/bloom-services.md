@@ -17,7 +17,7 @@ the caller's job (`Generation`, `CancelToken`). Nothing here has run against a r
 | Sign-in with a password; "Invalid username or password" | done | `Auth::sign_in` |
 | Sign-in options of a typed address: password, Silo code, Quick Connect | done | `src/auth/discovery.rs` |
 | Silo device code and Jellyfin Quick Connect: code, page, countdown, slower polling on 429, end after three lost polls, denial, expiry, withdrawal | done | `src/auth/device_sign_in.rs` |
-| Silo profiles: list, choice, PIN, switch; the profile token goes with the choice | done | `src/auth/profiles.rs` |
+| Silo profiles: list, choice, PIN, switch; the profile token goes with the choice, and is saved in the same step that completes the sign-in | done | `src/auth/profiles.rs` |
 | Steps `credentials`, `profile`, `pin`, `authenticated`; the account is announced before the last | done | `SignInStep`, `AuthEvent` |
 | `isRestoringSession` | not here: `restore` and `activate` block, `bloom` shows that they run | |
 | Restore at startup: only a 401 that cannot be renewed deletes the sign-in. An unreachable server, a 403, an unreadable answer and another account's answer keep it, each with its own message | done; C++ deleted it on all but the first | `Auth::restore`, `src/auth/renewal.rs` |

@@ -385,6 +385,8 @@ impl Bloom {
     }
 
     pub fn open_menu(&mut self, menu: Menu, tx: &mut Tx) {
+        // It would have nothing to focus.
+        if menu.items.is_empty() { return; }
         let first = menu.first();
         self.menu = Some(menu);
         self.menu_trail.clear();
@@ -423,7 +425,8 @@ impl Bloom {
         if self.request.is_some() { return request::rows(self); }
         if self.grid.panel.is_some() { return grid::panel_rows(self); }
         if let Some(setup) = &self.onboarding { return setup.rows(self); }
-        if matches!(self.reading.get(&self.page), Some(Reading::Failed(_))) { return vec![Row::new("page-retry-row", ["page-retry".to_owned()])]; }
+        // Search has its keyboard beside the message.
+        if self.page != Page::Search && matches!(self.reading.get(&self.page), Some(Reading::Failed(_))) { return vec![Row::new("page-retry-row", ["page-retry".to_owned()])]; }
         let u = self.ui(self.window.get());
         match self.page {
             Page::Home => home::page(self, &u).map(|page| page.rows()).unwrap_or_default(),

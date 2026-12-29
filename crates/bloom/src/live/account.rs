@@ -139,6 +139,7 @@ pub fn step_back(s: &mut Bloom) -> bool {
     setup.problem.clear();
     let step = setup.step;
     s.forget("sign-in");
+    s.forget("code");
     let abandon = |attempt: Attempt| { let auth = auth.clone(); std::thread::spawn(move || auth.abandon_sign_in(&attempt)); };
     let Some(setup) = s.onboarding.as_mut().filter(|_| step == Step::SignIn) else { return false };
     match setup.gate {
@@ -153,8 +154,8 @@ pub fn step_back(s: &mut Bloom) -> bool {
             password
         }
         Gate::Pin(_) => { setup.gate = Gate::Profiles; true }
-        // Half signed in: that session is of no use.
-        Gate::Profiles => { setup.gate = Gate::Password; setup.password = TextEdit::new(""); abandon(auth.latest_attempt()); true }
+        // Half signed in: that session is of no use. Without passwords the way in is the address.
+        Gate::Profiles => { setup.gate = Gate::Password; setup.password = TextEdit::new(""); abandon(auth.latest_attempt()); setup.password_allowed }
     }
 }
 
