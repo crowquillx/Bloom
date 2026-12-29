@@ -53,7 +53,7 @@ The crate does no I/O and has no threads, clock or global state. It depends on `
 
 | Behaviour | Status | Rust |
 |---|---|---|
-| `localDecodeCodecs`, `transportCodec`, `plan`, `mpvArguments` | done | `audio.rs` |
+| `localDecodeCodecs`, `transportCodec`, `plan`, `mpvArguments` | done | `audio.rs`; the codecs are `bloom_models::codecs` |
 | `selectedSource` | done | `audio.rs` |
 | `verify` | done, unverified: no real device or receiver was used | `audio.rs` |
 | `deviceDriver`, `activeDriver`, `driverSupportsExclusive`, `resolveDevice`, `outputDeviceOptions` | done | `audio.rs` |

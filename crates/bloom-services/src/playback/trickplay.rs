@@ -34,13 +34,14 @@ impl Playback {
         if !self.may_play(&context, &CancelToken::new())? {
             return Ok(TrickplayInfo::new());
         }
-        // The item's files, as they are now. The provider also notes in them which have previews, and
-        // describes no request below for one without.
+        // The files as they are now, with whether each has previews.
         let info = self.read_info(&context, &media)?;
-        if !info.media_sources.iter().any(|file| file.id == file_id) {
-            return Ok(TrickplayInfo::new());
-        }
-        let Some(request) = provider.create_trickplay_info_request(&context, &media, file_id) else {
+        let request = info
+            .media_sources
+            .iter()
+            .find(|file| file.id == file_id)
+            .and_then(|file| provider.create_trickplay_info_request(&context, &media, file));
+        let Some(request) = request else {
             return Ok(TrickplayInfo::new());
         };
         let answer = json(&self.read(request)?);

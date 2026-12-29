@@ -775,14 +775,18 @@ fn maps_trickplay_with_version_and_expiry_guards() {
     let mut caps = capability();
     caps["features"] = json!(["playback_plan_v3", "trickplay_v1"]);
     assert!(provider.accept_capabilities(&context(), &caps));
-    watch(
+    let files = watch(
         &provider,
         json!({ "versions": [
             { "file_id": "opaque/file-1", "trickplay_available": true },
             { "file_id": "file-2", "trickplay_available": false },
         ] }),
-    );
-    let request = |file| provider.create_trickplay_info_request(&context(), &media(), file);
+    )
+    .media_sources;
+    let request = |id: &str| {
+        let file = files.iter().find(|file| file.id == id).unwrap();
+        provider.create_trickplay_info_request(&context(), &media(), file)
+    };
     assert_eq!(
         request("opaque/file-1").unwrap().endpoint,
         "/api/v2/watch/item-42/trickplay?file_id=opaque/file-1"

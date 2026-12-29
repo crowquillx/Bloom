@@ -7,10 +7,24 @@ use bloom_models::media::MediaType;
 use bloom_models::provider::{CatalogMetadata, ProviderCatalogRetrySafety as RetrySafety};
 use bloom_models::requests::{
     BrowseKind, BrowseSort, DiscoverRow, DiscoveryItem, LayoutRow, RequestBackend, RequestDetail,
-    RequestFeatures, RequestMediaType, RequestStatus,
+    RequestFeatures, RequestMediaType, RequestStatus, RequestTitle,
 };
-use common::{Op, Query, body, metadata, parse, parsed, refused, request};
+use common::{Op, body, metadata, parse, parsed, refused, request};
 use serde_json::{Value, json};
+
+fn show(tmdb_id: i64) -> RequestTitle {
+    RequestTitle {
+        media_type: RequestMediaType::Tv,
+        tmdb_id,
+    }
+}
+
+fn search(term: &str, page: i32) -> Op {
+    Op::MediaRequestSearch {
+        term: term.into(),
+        page,
+    }
+}
 
 fn wire_result(media_type: &str, tmdb_id: i64, availability: &str) -> Value {
     let available = availability == "available";
@@ -49,20 +63,20 @@ fn wire_section(
 }
 
 fn detail(wire: &Value) -> RequestDetail {
-    match metadata(Op::MediaRequestDetail, &wire.to_string()) {
+    match metadata(&Op::MediaRequestDetail(show(1399)), &wire.to_string()) {
         CatalogMetadata::RequestDetail(detail) => *detail,
         other => panic!("{other:?}"),
     }
 }
 
 fn features(wire: &Value) -> RequestFeatures {
-    match metadata(Op::MediaRequestStatus, &wire.to_string()) {
+    match metadata(&Op::MediaRequestStatus, &wire.to_string()) {
         CatalogMetadata::RequestFeatures(features) => features,
         other => panic!("{other:?}"),
     }
 }
 
-fn discover_row(operation: Op, wire: &Value) -> DiscoverRow {
+fn discover_row(operation: &Op, wire: &Value) -> DiscoverRow {
     match metadata(operation, &wire.to_string()) {
         CatalogMetadata::DiscoverRow(row) => row,
         other => panic!("{other:?}"),
@@ -70,97 +84,81 @@ fn discover_row(operation: Op, wire: &Value) -> DiscoverRow {
 }
 
 fn discover(wire: &Value) -> (Vec<DiscoverRow>, Option<Vec<LayoutRow>>) {
-    match metadata(Op::MediaRequestDiscover, &wire.to_string()) {
+    match metadata(&Op::MediaRequestDiscover, &wire.to_string()) {
         CatalogMetadata::Discover { rows, layout_rows } => (rows, layout_rows),
         other => panic!("{other:?}"),
     }
 }
 
-fn section(key: &str, page: i32) -> Query {
-    Query {
-        section_key: key.into(),
+fn section(key: &str, page: i32) -> Op {
+    Op::MediaRequestDiscoverSection {
+        key: key.into(),
         page,
-        ..Query::default()
     }
 }
 
 // siloRequestRoutesAreProfileScopedAndSafelyRetried
 #[test]
 fn request_routes_are_safely_retried() {
-    let status = request(Op::MediaRequestStatus, &Query::default());
+    let status = request(&Op::MediaRequestStatus);
     assert_eq!(status.relative_endpoint, "/api/v2/requests/status");
     assert_eq!(status.retry_safety, RetrySafety::Idempotent);
 
-    let mut query = Query {
-        request_media_type: Some(RequestMediaType::Tv),
-        tmdb_id: 1399,
-        ..Query::default()
-    };
     // Request routes never carry the catalog's artwork widths.
     assert_eq!(
-        request(Op::MediaRequestDetail, &query).relative_endpoint,
+        request(&Op::MediaRequestDetail(show(1399))).relative_endpoint,
         "/api/v2/requests/detail/series/1399"
     );
-    query.request_media = Some(DiscoveryItem {
-        name: "Show".into(),
-        ..DiscoveryItem::new(RequestBackend::Silo, RequestMediaType::Tv, 1399)
+    let create = request(&Op::CreateMediaRequest {
+        title: Box::new(DiscoveryItem {
+            name: "Show".into(),
+            ..DiscoveryItem::new(RequestBackend::Silo, RequestMediaType::Tv, 1399)
+        }),
+        seasons: Vec::new(),
     });
-    let create = request(Op::CreateMediaRequest, &query);
     assert_eq!(create.method, HttpMethod::Post);
     assert_eq!(create.relative_endpoint, "/api/v2/requests");
     // A replay could file a second request.
     assert_eq!(create.retry_safety, RetrySafety::Never);
 
     assert_eq!(
-        request(Op::MediaRequestDiscover, &Query::default()).relative_endpoint,
+        request(&Op::MediaRequestDiscover).relative_endpoint,
         "/api/v2/requests/discover"
     );
     assert_eq!(
-        request(
-            Op::MediaRequestDiscoverSection,
-            &section("trending_series", 3)
-        )
-        .relative_endpoint,
+        request(&section("trending_series", 3)).relative_endpoint,
         "/api/v2/requests/discover/trending_series?page=3"
     );
-    refused(Op::MediaRequestDiscoverSection, &section("../admin", 3));
+    refused(&section("../admin", 3));
 }
 
 // siloSearchEncodesTheTermAndPage
 #[test]
 fn search_encodes_the_term_and_page() {
-    let mut query = Query {
-        search_term: "  C++ & co  ".into(),
-        page: 2,
-        ..Query::default()
-    };
     assert_eq!(
-        request(Op::MediaRequestSearch, &query).relative_endpoint,
+        request(&search("  C++ & co  ", 2)).relative_endpoint,
         "/api/v2/requests/search?q=C%2B%2B%20%26%20co&page=2"
     );
-    query.search_term = "   ".into();
-    refused(Op::MediaRequestSearch, &query);
+    refused(&search("   ", 2));
 }
 
 // siloCreateBodyCarriesTitleAndSeasons
 #[test]
 fn create_body_carries_title_and_seasons() {
-    let query = |media_type, tmdb_id, seasons: &[i32]| Query {
-        request_media_type: Some(media_type),
-        tmdb_id,
-        request_seasons: seasons.to_vec(),
-        request_media: Some(DiscoveryItem {
-            name: "Severance".into(),
-            production_year: 2022,
-            overview: "Work.".into(),
-            poster_path: "/p.jpg".into(),
-            ..DiscoveryItem::new(RequestBackend::Silo, media_type, tmdb_id)
-        }),
-        ..Query::default()
+    let create = |media_type, tmdb_id, seasons: &[i32]| {
+        body(&request(&Op::CreateMediaRequest {
+            title: Box::new(DiscoveryItem {
+                name: "Severance".into(),
+                production_year: 2022,
+                overview: "Work.".into(),
+                poster_path: "/p.jpg".into(),
+                ..DiscoveryItem::new(RequestBackend::Silo, media_type, tmdb_id)
+            }),
+            seasons: seasons.to_vec(),
+        }))
     };
-    let create = |query: &Query| body(&request(Op::CreateMediaRequest, query));
 
-    let series = create(&query(RequestMediaType::Tv, 95396, &[2, 0, 2, 3]));
+    let series = create(RequestMediaType::Tv, 95396, &[2, 0, 2, 3]);
     assert_eq!(series["media_type"], "series");
     assert_eq!(series["tmdb_id"], 95396);
     assert_eq!(series["title"], "Severance");
@@ -171,20 +169,12 @@ fn create_body_carries_title_and_seasons() {
     assert_eq!(series["seasons"], json!([2, 3]));
 
     // No seasons: Silo requests every aired season the library lacks. Movies never send any.
-    for query in [
-        query(RequestMediaType::Tv, 95396, &[]),
-        query(RequestMediaType::Movie, 5, &[1]),
+    for wire in [
+        create(RequestMediaType::Tv, 95396, &[]),
+        create(RequestMediaType::Movie, 5, &[1]),
     ] {
-        assert!(create(&query).get("seasons").is_none());
+        assert!(wire.get("seasons").is_none());
     }
-    // The title is required.
-    refused(
-        Op::CreateMediaRequest,
-        &Query {
-            request_media: None,
-            ..query(RequestMediaType::Movie, 5, &[])
-        },
-    );
 }
 
 // siloResultsMapToDiscoveryItems
@@ -197,7 +187,7 @@ fn results_map_to_discovery_items() {
             wire_result("series", 7, "missing"), wire_result("episode", 9, "missing")],
     });
     let CatalogMetadata::RequestSearch { items, .. } =
-        metadata(Op::MediaRequestSearch, &page.to_string())
+        metadata(&search("wire", 1), &page.to_string())
     else {
         panic!("a search page")
     };
@@ -227,7 +217,7 @@ fn results_map_to_discovery_items() {
     assert_eq!(movie.library_item_id, "content-9");
     assert_ne!(movie.requestable, Some(true));
 
-    assert!(parse(Op::MediaRequestSearch, "[]").is_none());
+    assert!(parse(&search("wire", 1), "[]").is_none());
 }
 
 // siloDetailMapsSeasonsAndReason
@@ -274,7 +264,7 @@ fn status_requires_enabled_allowed_and_available() {
         assert_eq!(features.available, available);
         assert!(features.season_requests_supported);
     }
-    assert!(parse(Op::MediaRequestStatus, r#"{"state":"available"}"#).is_none());
+    assert!(parse(&Op::MediaRequestStatus, r#"{"state":"available"}"#).is_none());
 
     let status = |extra: Value| {
         let mut wire = json!({"requests_enabled": true, "allowed": true, "state": "available"});
@@ -312,7 +302,7 @@ fn discover_rows_page_and_drop_empty_rows() {
     assert!(rows[0].has_more);
 
     let last = discover_row(
-        Op::MediaRequestDiscoverSection,
+        &section("popular_movies", 4),
         &json!({"key": "popular_movies", "title": "Popular", "page": 4, "total_pages": 4,
                 "total_results": 80, "results": [wire_result("movie", 2, "missing")]}),
     );
@@ -383,7 +373,7 @@ fn discover_layout_follows_row_order() {
     // The short first page of an older server's row keeps page + 1.
     let short = wire_section("popular_movies", "Popular", 8, 1, 5, 100);
     assert_eq!(
-        discover_row(Op::MediaRequestDiscoverSection, &short).next_page,
+        discover_row(&section("popular_movies", 1), &short).next_page,
         2
     );
 }
@@ -392,7 +382,7 @@ fn discover_layout_follows_row_order() {
 #[test]
 fn admin_rows_page_through_the_row_route() {
     let endpoint = |key, page| {
-        let row = request(Op::MediaRequestDiscoverSection, &section(key, page));
+        let row = request(&section(key, page));
         assert_eq!(row.method, HttpMethod::Get);
         assert_eq!(row.retry_safety, RetrySafety::Idempotent);
         row.relative_endpoint
@@ -418,7 +408,7 @@ fn admin_rows_page_through_the_row_route() {
         &long,
         "",
     ] {
-        refused(Op::MediaRequestDiscoverSection, &section(key, 2));
+        refused(&section(key, 2));
     }
 }
 
@@ -467,49 +457,41 @@ fn trimmed_rows_continue_where_their_titles_end() {
     let later = wire_section("r_list", "List", 12, 2, 50, 1000);
     assert_eq!(layout_row(later).next_page, 3);
     let outside = wire_section("r_list", "List", 45, 1, 50, 1000);
-    assert_eq!(
-        discover_row(Op::MediaRequestDiscoverSection, &outside).next_page,
-        2
-    );
+    assert_eq!(discover_row(&section("r_list", 1), &outside).next_page, 2);
 }
 
 // siloRequestManagementRoutes
 #[test]
 fn request_management_routes() {
-    let list = request(
-        Op::MediaRequestList,
-        &Query {
-            cursor: "next 1".into(),
-            ..Query::default()
-        },
-    );
+    let list = request(&Op::MediaRequestList {
+        cursor: "next 1".into(),
+        limit: 0,
+    });
     assert_eq!(
         list.relative_endpoint,
         "/api/v2/requests/mine?limit=50&cursor=next%201"
     );
     assert_eq!(list.retry_safety, RetrySafety::Idempotent);
 
-    let cancel = request(
-        Op::CancelMediaRequest,
-        &Query {
-            item_id: "req/7".into(),
-            ..Query::default()
-        },
-    );
+    let withdraw = |request_id: &str| Op::CancelMediaRequest {
+        request_id: request_id.into(),
+    };
+    let cancel = request(&withdraw("req/7"));
     assert_eq!(cancel.method, HttpMethod::Post);
     assert_eq!(cancel.relative_endpoint, "/api/v2/requests/req%2F7/cancel");
     assert_eq!(cancel.body, b"{}");
     assert_eq!(cancel.retry_safety, RetrySafety::Never);
-    refused(Op::CancelMediaRequest, &Query::default());
+    refused(&withdraw(""));
 
-    for (state_value, method) in [(true, HttpMethod::Put), (false, HttpMethod::Delete)] {
-        let title = Query {
-            request_media_type: Some(RequestMediaType::Tv),
-            tmdb_id: 1399,
-            state_value,
-            ..Query::default()
+    for (on, method) in [(true, HttpMethod::Put), (false, HttpMethod::Delete)] {
+        let title = show(1399);
+        let operation = Op::SetMediaRequestFollow {
+            title,
+            following: on,
         };
-        let follow = request(Op::SetMediaRequestFollow, &title);
+        // Removing answers 204.
+        parsed(&operation, "");
+        let follow = request(&operation);
         assert_eq!(follow.method, method);
         assert_eq!(
             follow.relative_endpoint,
@@ -517,7 +499,10 @@ fn request_management_routes() {
         );
         assert_eq!(follow.retry_safety, RetrySafety::Idempotent);
         // Watchlist title writes can request the title: never replayed.
-        let watchlist = request(Op::SetWatchlistTitle, &title);
+        let operation = Op::SetWatchlistTitle { title, listed: on };
+        // Adding answers a document Bloom does not need.
+        parsed(&operation, "{}");
+        let watchlist = request(&operation);
         assert_eq!(watchlist.method, method);
         assert_eq!(
             watchlist.relative_endpoint,
@@ -525,61 +510,45 @@ fn request_management_routes() {
         );
         assert_eq!(watchlist.retry_safety, RetrySafety::Never);
     }
-    refused(
-        Op::SetWatchlistTitle,
-        &Query {
-            tmdb_id: 1399,
-            ..Query::default()
-        },
-    );
-
-    // Removing answers 204; adding answers a document Bloom does not need.
-    parsed(Op::SetMediaRequestFollow, "");
-    parsed(Op::SetWatchlistTitle, "{}");
+    refused(&Op::SetWatchlistTitle {
+        title: show(0),
+        listed: true,
+    });
 }
 
 // siloBrowseRoutes
 #[test]
 fn browse_routes() {
-    let categories = Query {
-        browse_kind: Some(BrowseKind::Network),
-        ..Query::default()
-    };
     assert_eq!(
-        request(Op::MediaRequestBrowseCategories, &categories).relative_endpoint,
+        request(&Op::MediaRequestBrowseCategories(BrowseKind::Network)).relative_endpoint,
         "/api/v2/requests/discover/networks"
     );
-    refused(Op::MediaRequestBrowseCategories, &Query::default());
 
-    let mut genre = Query {
-        browse_kind: Some(BrowseKind::Genre),
-        browse_id: "sci-fi".into(),
-        request_media_type: Some(RequestMediaType::Tv),
-        browse_sort: BrowseSort::VoteAverage,
-        page: 2,
-        ..Query::default()
-    };
     assert_eq!(
-        request(Op::MediaRequestBrowse, &genre).relative_endpoint,
+        request(&Op::MediaRequestBrowse {
+            kind: BrowseKind::Genre,
+            id: "sci-fi".into(),
+            media_type: RequestMediaType::Tv,
+            sort: BrowseSort::VoteAverage,
+            page: 2,
+        })
+        .relative_endpoint,
         "/api/v2/requests/discover/browse/genre/sci-fi?media_type=series&sort=vote_average&page=2"
     );
-    // A genre needs a media type.
-    genre.request_media_type = None;
-    refused(Op::MediaRequestBrowse, &genre);
 
     // Studios and networks take no media type.
-    let mut studio = Query {
-        browse_kind: Some(BrowseKind::Studio),
-        browse_id: "a24".into(),
-        request_media_type: Some(RequestMediaType::Movie),
-        ..Query::default()
+    let studio = |id: &str| Op::MediaRequestBrowse {
+        kind: BrowseKind::Studio,
+        id: id.into(),
+        media_type: RequestMediaType::Movie,
+        sort: BrowseSort::default(),
+        page: 1,
     };
     assert_eq!(
-        request(Op::MediaRequestBrowse, &studio).relative_endpoint,
+        request(&studio("a24")).relative_endpoint,
         "/api/v2/requests/discover/browse/studio/a24?sort=popularity"
     );
-    studio.browse_id.clear();
-    refused(Op::MediaRequestBrowse, &studio);
+    refused(&studio(""));
 }
 
 // siloRequestsMapWithCancelRules
@@ -605,7 +574,13 @@ fn requests_map_with_cancel_rules() {
         items,
         has_more,
         next_cursor,
-    } = metadata(Op::MediaRequestList, &list.to_string())
+    } = metadata(
+        &Op::MediaRequestList {
+            cursor: String::new(),
+            limit: 0,
+        },
+        &list.to_string(),
+    )
     else {
         panic!("a request list")
     };
@@ -626,9 +601,12 @@ fn requests_map_with_cancel_rules() {
     assert!(!cancelled.can_cancel);
     assert_eq!(cancelled.item.status.as_str(), "cancelled");
 
+    let withdrawn = Op::CancelMediaRequest {
+        request_id: "a".into(),
+    };
     let answer = wire_request("a", "cancelled", "cancelled").to_string();
     assert!(matches!(
-        metadata(Op::CancelMediaRequest, &answer),
+        metadata(&withdrawn, &answer),
         CatalogMetadata::RequestCancelled(request) if request.request_id == "a"
     ));
 
@@ -654,9 +632,10 @@ fn browse_responses_map() {
          "series_supported": true},
         {"slug": "", "display_name": "Nameless"},
     ]});
-    let CatalogMetadata::BrowseCategories(categories) =
-        metadata(Op::MediaRequestBrowseCategories, &brands.to_string())
-    else {
+    let CatalogMetadata::BrowseCategories(categories) = metadata(
+        &Op::MediaRequestBrowseCategories(BrowseKind::Network),
+        &brands.to_string(),
+    ) else {
         panic!("categories")
     };
     assert_eq!(categories.len(), 1);
@@ -666,7 +645,13 @@ fn browse_responses_map() {
     assert!(categories[0].series_supported);
 
     let row = discover_row(
-        Op::MediaRequestBrowse,
+        &Op::MediaRequestBrowse {
+            kind: BrowseKind::Network,
+            id: "netflix".into(),
+            media_type: RequestMediaType::Tv,
+            sort: BrowseSort::default(),
+            page: 2,
+        },
         &json!({"kind": "network", "slug": "netflix", "display_name": "Netflix",
                 "media_type": "series", "sort": "popularity", "page": 2, "total_pages": 3,
                 "results": [wire_result("series", 5, "missing")]}),

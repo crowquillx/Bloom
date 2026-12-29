@@ -1,6 +1,6 @@
 //! Searching titles and people, and the letters of a list.
 
-use bloom_models::provider::{CatalogMetadata, ProviderCatalogOperation as Operation, ProviderCatalogQuery};
+use bloom_models::provider::{CatalogMetadata, LibraryQuery, ProviderCatalogOperation as Operation};
 use bloom_models::{LetterIndex, MediaItem, Person, library};
 use bloom_policy::search_scope::{merge_library_results, searchable_library_ids};
 use bloom_rt::parallel;
@@ -8,10 +8,10 @@ use std::time::Duration;
 
 use super::AT_ONCE;
 use super::Library;
-use super::capabilities::Capability;
-use super::items::{first_error_if_all_failed, titles};
+use super::capabilities::{Capability, Document};
+use super::items::{first_error_if_all_failed, library_query};
 use super::query::ItemQuery;
-use super::request::Patience;
+use super::request::Reading;
 use crate::error::{Result, ServiceError};
 use crate::sync::lock;
 
@@ -43,17 +43,13 @@ impl Library {
         if term.is_empty() {
             return Ok(Vec::new());
         }
-        let query =
-            ProviderCatalogQuery { search_term: term.to_owned(), limit, include_item_types: titles(), ..self.query() };
+        let find = |library_id: &str| {
+            self.read_items(Operation::Search { term: term.to_owned(), library_id: library_id.to_owned(), limit })
+        };
         match self.search_scope(excluded)? {
-            None => self.read_items(Operation::Search, &query),
+            None => find(""),
             Some(libraries) => {
-                let answers = parallel::each(&libraries, AT_ONCE, |library| {
-                    self.read_items(
-                        Operation::Search,
-                        &ProviderCatalogQuery { parent_id: library.clone(), ..query.clone() },
-                    )
-                });
+                let answers = parallel::each(&libraries, AT_ONCE, |library| find(library));
                 if let Some(error) = first_error_if_all_failed(&answers) {
                     return Err(error);
                 }
@@ -84,26 +80,23 @@ impl Library {
         if term.is_empty() {
             return Ok(Vec::new());
         }
-        if self.serves(Operation::CatalogSearchCapabilities, &self.query()) {
-            match self.capability(Operation::CatalogSearchCapabilities)? {
+        if self.serves(&Operation::CatalogSearchCapabilities) {
+            match self.capability(Document::CatalogSearch)? {
                 Capability::Known(Some(CatalogMetadata::SearchCapabilities { people_media_scope: true, .. })) => {}
                 _ => return Ok(Vec::new()),
             }
         }
-        let query = ProviderCatalogQuery { search_term: term.to_owned(), limit, ..self.query() };
-        let response = self.read(Operation::PersonSearch, &query)?;
+        let response = self.read(Operation::PersonSearch { term: term.to_owned(), limit })?;
         Ok(self.session.adapter().map_people(&response.raw_items, self.connection_id()))
     }
 
     /// Where each letter starts in this list, which must be sorted by title.
     pub fn letters(&self, query: &ItemQuery) -> Result<LetterIndex> {
-        let query =
-            ProviderCatalogQuery { start_index: 0, limit: 0, use_cache_validation: false, ..self.items_query(query) };
-        if let Err(unsupported) = self.catalog().create_request(Operation::LibraryLetters, &query) {
-            return Err(ServiceError::Unsupported(unsupported.0));
-        }
-        if self.serves(Operation::CatalogSearchCapabilities, &self.query()) {
-            match self.capability(Operation::CatalogSearchCapabilities)? {
+        let titles = Box::new(LibraryQuery { start_index: 0, limit: 0, ..library_query(query) });
+        let letters = Operation::LibraryLetters(titles.clone());
+        self.describe(letters.clone())?;
+        if self.serves(&Operation::CatalogSearchCapabilities) {
+            match self.capability(Document::CatalogSearch)? {
                 Capability::Known(Some(CatalogMetadata::SearchCapabilities { letter_index: true, .. })) => {}
                 Capability::Known(_) => {
                     return Err(ServiceError::Unsupported("The server has no letter index.".into()));
@@ -115,14 +108,15 @@ impl Library {
         }
         // Counted first where the index is built from the whole list (Jellyfin), which is then
         // downloaded once: a retry would start over.
-        let mut patience = Patience::default();
-        if self.serves(Operation::LibraryLetterCount, &query) {
-            if self.read(Operation::LibraryLetterCount, &query)?.total > MAX_INDEXED_TITLES {
+        let mut reading = Reading::default();
+        let letter_count = Operation::LibraryLetterCount(titles);
+        if self.serves(&letter_count) {
+            if self.read(letter_count)?.total > MAX_INDEXED_TITLES {
                 return Err(ServiceError::refused("The library is too large for a letter index."));
             }
-            patience = Patience { once: true, attempt: Some(LETTERS_ATTEMPT) };
+            reading = Reading { once: true, attempt: Some(LETTERS_ATTEMPT), ..Reading::default() };
         }
-        match self.read_with(Operation::LibraryLetters, &query, patience)?.metadata {
+        match self.read_with(letters, reading)?.metadata {
             CatalogMetadata::Letters(index) => Ok(index),
             _ => Err(ServiceError::InvalidResponse(String::new())),
         }

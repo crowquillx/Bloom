@@ -19,6 +19,13 @@ impl RequestMediaType {
     }
 }
 
+/// The movie or series a request is about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct RequestTitle {
+    pub media_type: RequestMediaType,
+    pub tmdb_id: i64,
+}
+
 named_enum! {
     pub enum RequestBackend { Seerr => "seerr", Silo => "silo" }
 }

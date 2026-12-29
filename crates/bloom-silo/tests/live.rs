@@ -10,6 +10,7 @@
 //! ```
 
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::sync::Arc;
 use std::time::Duration;
 
 use bloom_http::{HttpTransport, Method, Request, RequestOptions, Response};
@@ -18,9 +19,9 @@ use bloom_models::artwork::ArtworkRef;
 use bloom_models::http::ProviderHttpRequest;
 use bloom_models::media::{MediaItem, MediaType};
 use bloom_models::provider::{
-    ArtworkProvider, ProviderAdapter, ProviderCatalogOperation as Op, ProviderCatalogQuery,
-    ProviderCatalogResponse, ProviderCatalogRetrySafety, ProviderRequestContext, ProviderRoute,
-    ProviderRouteContext,
+    ArtworkProvider, CatalogMetadata, LibraryQuery, ProviderAdapter, ProviderCatalogContext,
+    ProviderCatalogOperation as Op, ProviderCatalogResponse, ProviderCatalogRetrySafety,
+    ProviderRequestContext, ProviderRoute, ProviderRouteContext,
 };
 use bloom_silo::{SiloArtworkProvider, SiloArtworkSessions, SiloProviderAdapter};
 
@@ -100,10 +101,12 @@ impl Server {
         self.endpoint(step, method, &endpoint, Vec::new())
     }
 
-    fn catalog(&self, operation: Op, query: &ProviderCatalogQuery) -> ProviderCatalogResponse {
-        let step = format!("{operation:?}");
+    fn catalog(&self, operation: Op) -> ProviderCatalogResponse {
+        let step = operation.name();
         let catalog = self.adapter.catalog_provider();
-        let request = catalog.create_request(operation, query).unwrap();
+        let request = catalog
+            .create_request(operation.clone(), &ProviderCatalogContext::default())
+            .unwrap();
         // A filtered page is a query in a body: a POST that only reads.
         let path = request.relative_endpoint.split('?').next();
         assert!(
@@ -129,8 +132,8 @@ impl Server {
     }
 
     /// One page of cards of a single type.
-    fn items(&self, query: &ProviderCatalogQuery, expected: &MediaType) -> Vec<MediaItem> {
-        let answer = self.catalog(Op::Items, query);
+    fn items(&self, page: Op, expected: &MediaType) -> Vec<MediaItem> {
+        let answer = self.catalog(page);
         let items = self.adapter.map_media_items(&answer.raw_items, CONNECTION);
         assert_eq!(
             items.len(),
@@ -146,11 +149,10 @@ impl Server {
     }
 
     fn detail(&self, card: &MediaItem) -> MediaItem {
-        let query = ProviderCatalogQuery {
+        let answer = self.catalog(Op::Item {
             item_id: card.media.item_id.clone(),
-            ..Default::default()
-        };
-        let answer = self.catalog(Op::Item, &query);
+            fields: Vec::new(),
+        });
         let detail = self
             .adapter
             .map_media_item(&answer.raw_item.into(), CONNECTION)
@@ -230,7 +232,7 @@ fn choose_profile(server: &mut Server) {
 }
 
 fn read_library(server: &Server) {
-    let views = server.catalog(Op::Views, &ProviderCatalogQuery::default());
+    let views = server.catalog(Op::Views);
     let libraries = server.adapter.map_libraries(&views.raw_items, CONNECTION);
     assert!(!libraries.is_empty(), "no libraries");
     assert_eq!(
@@ -240,28 +242,30 @@ fn read_library(server: &Server) {
     );
     eprintln!("libraries: {}", libraries.len());
 
-    let home = server.catalog(Op::HomeSections, &ProviderCatalogQuery::default());
+    let home = server.catalog(Op::HomeSections { card_limit: None });
+    let CatalogMetadata::HomeSections { rows, .. } = home.metadata else {
+        panic!("home: no rows")
+    };
     let mut cards = 0;
-    for row in &home.raw_items {
-        let wire = row["items"].as_array().expect("a home row without items");
-        let mapped = server.adapter.map_media_items(wire, CONNECTION);
-        assert_eq!(mapped.len(), wire.len(), "home: a card was dropped");
+    for row in &rows {
+        let mapped = server.adapter.map_media_items(&row.items, CONNECTION);
+        assert_eq!(mapped.len(), row.items.len(), "home: a card was dropped");
         cards += mapped.len();
     }
-    eprintln!("home: {} rows, {cards} cards", home.raw_items.len());
+    eprintln!("home: {} rows, {cards} cards", rows.len());
 
     // The first library that has titles of the type.
     let first_page = |kind: &str, expected: &MediaType| {
         libraries
             .iter()
             .map(|library| {
-                let page = ProviderCatalogQuery {
-                    parent_id: library.media.item_id.clone(),
+                let page = LibraryQuery {
+                    library_id: library.media.item_id.clone(),
                     include_item_types: vec![kind.into()],
                     limit: 20,
                     ..Default::default()
                 };
-                server.items(&page, expected)
+                server.items(Op::Items(Box::new(page)), expected)
             })
             .find(|items| !items.is_empty())
             .unwrap_or_else(|| panic!("no library has a {kind}"))
@@ -272,22 +276,17 @@ fn read_library(server: &Server) {
     let shows = first_page("Series", &MediaType::Series);
     let series = server.detail(&shows[0]);
     let seasons = server.items(
-        &ProviderCatalogQuery {
-            parent_id: series.media.item_id.clone(),
-            include_item_types: vec!["Season".into()],
-            ..Default::default()
+        Op::Seasons {
+            series_id: series.media.item_id.clone(),
         },
         &MediaType::Season,
     );
     // A season can be announced before its episodes exist.
     let episodes = seasons.iter().map(|season| {
-        let page = ProviderCatalogQuery {
-            series_id: series.media.item_id.clone(),
-            parent_id: season.media.item_id.clone(),
-            include_item_types: vec!["Episode".into()],
-            ..Default::default()
+        let page = Op::Episodes {
+            season_id: season.media.item_id.clone(),
         };
-        server.items(&page, &MediaType::Episode)
+        server.items(page, &MediaType::Episode)
     });
     assert!(
         episodes.into_iter().any(|episodes| !episodes.is_empty()),
@@ -304,7 +303,7 @@ fn read_library(server: &Server) {
 }
 
 fn read_image(server: &Server, artwork: &ArtworkRef) {
-    let request = SiloArtworkProvider::new(Session(server.context.clone()))
+    let request = SiloArtworkProvider::new(Session(server.context.clone()), Arc::default())
         .resolve_artwork(artwork)
         .expect("image: no request");
     let image = server.send("image", HttpMethod::Get, request, Vec::new());

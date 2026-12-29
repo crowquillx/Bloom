@@ -1,10 +1,14 @@
 //! Silo's side of [`ProviderAdapter`]: routes, capabilities and the mapping entry points.
 
+use std::sync::Arc;
+
 use bloom_models::airing::Airing;
+use bloom_models::artwork::ArtworkSources;
 use bloom_models::collection::MediaCollection;
+use bloom_models::error::NetworkError;
 use bloom_models::extras::Extra;
 use bloom_models::library::{FilterOptions, LibraryView};
-use bloom_models::media::{MediaItem, NativeState};
+use bloom_models::media::MediaItem;
 use bloom_models::person::Person;
 use bloom_models::playback::Chapter;
 use bloom_models::poster_badges::PosterBadgeLayout;
@@ -14,25 +18,30 @@ use bloom_models::provider::{
     ProviderDetailMapping, ProviderDetectionResult, ProviderKind, ProviderProfile,
     ProviderRequestFactory, ProviderRoute, ProviderRouteContext, ProviderServerIdentity,
 };
+use bloom_models::secret::Secret;
 use bloom_models::segments::MediaSegment;
 use bloom_models::sessions::RemoteSession;
+use bloom_models::shuffle::Shuffle;
 use bloom_models::streams::{PlaybackInfo, TrickplayInfo};
 use serde_json::Value;
+use url::Url;
 
 use crate::catalog::{self, SiloCatalogProvider};
 use crate::encoding::with_id;
-use crate::json::Wire;
-use crate::mapper::{
-    airing, badges, collections, item, people, segments, sessions, state, versions,
-};
+use crate::json::{Wire, parse_object};
+use crate::mapper::artwork::Pictured;
+use crate::mapper::{airing, badges, collections, item, people, segments, sessions, versions};
+use crate::playback::url::absolute;
 use crate::{SiloAuthenticator, SiloPlaybackProvider, SiloRequestFactory};
 
+/// Remembers the signed addresses of the artwork it maps ([`ArtworkSources`]).
 #[derive(Debug, Default)]
 pub struct SiloProviderAdapter {
     authenticator: SiloAuthenticator,
     request_factory: SiloRequestFactory,
     playback: SiloPlaybackProvider,
     catalog: SiloCatalogProvider,
+    artwork: Arc<ArtworkSources>,
 }
 
 impl SiloProviderAdapter {
@@ -53,6 +62,38 @@ impl SiloProviderAdapter {
     /// ([`SiloPlaybackProvider::started_session_id`]).
     pub fn silo_playback(&self) -> &SiloPlaybackProvider {
         &self.playback
+    }
+
+    /// Remembers the artwork of what was mapped.
+    fn mapped<T: Pictured>(&self, mapped: T) -> T {
+        let mut pictures = Vec::new();
+        mapped.pictures(&mut pictures);
+        self.artwork.remember(pictures);
+        mapped
+    }
+
+    pub fn map_playback_info(&self, wire: &Value) -> PlaybackInfo {
+        versions::playback_info(wire)
+    }
+
+    pub fn map_filter_options(&self, wire: &Value) -> FilterOptions {
+        catalog::filter_options(wire)
+    }
+
+    pub fn map_named_items(&self, wire: &Value) -> Vec<String> {
+        catalog::named_items(wire)
+    }
+
+    pub fn map_server_identity(&self, wire: &Value) -> Option<ProviderServerIdentity> {
+        let server_id = wire.trimmed("server_id");
+        (!server_id.is_empty()).then(|| ProviderServerIdentity {
+            server_id,
+            ..ProviderServerIdentity::default()
+        })
+    }
+
+    pub fn map_server_branding_name(&self, wire: &Value) -> Option<String> {
+        Some(wire.trimmed("server_name")).filter(|name| !name.is_empty())
     }
 }
 
@@ -108,9 +149,8 @@ impl ProviderAdapter for SiloProviderAdapter {
     fn catalog_provider(&self) -> &dyn CatalogProvider {
         &self.catalog
     }
-
-    fn map_playback_info(&self, wire: &Value) -> PlaybackInfo {
-        versions::playback_info(wire)
+    fn artwork_sources(&self) -> Option<&Arc<ArtworkSources>> {
+        Some(&self.artwork)
     }
 
     fn parse_items_response(&self, body: &[u8]) -> Option<ParsedItems> {
@@ -130,10 +170,6 @@ impl ProviderAdapter for SiloProviderAdapter {
         versions::trickplay(wire_item)
     }
 
-    fn map_intro_skipper_segments(&self, item_id: &str, wire: &Value) -> Vec<MediaSegment> {
-        segments::segments(item_id, wire)
-    }
-
     /// Login sessions are [`ProviderAdapter::map_auth_sessions`]; Silo's playback sessions are not
     /// supported.
     fn map_remote_sessions(&self, _wire: &[Value], _connection_id: &str) -> Vec<RemoteSession> {
@@ -144,23 +180,16 @@ impl ProviderAdapter for SiloProviderAdapter {
         None
     }
 
-    fn map_filter_options(&self, wire: &Value) -> FilterOptions {
-        catalog::filter_options(wire)
-    }
-
-    fn map_named_items(&self, wire: &Value) -> Vec<String> {
-        catalog::named_items(wire)
-    }
-
     fn map_libraries(&self, wire: &[Value], connection_id: &str) -> Vec<LibraryView> {
-        wire.iter()
-            .filter_map(|library| collections::library(library, connection_id))
-            .collect()
+        let libraries = wire
+            .iter()
+            .filter_map(|library| collections::library(library, connection_id));
+        self.mapped(libraries.collect())
     }
 
     /// A single item is always a catalog item detail.
     fn map_media_item(&self, wire: &Value, connection_id: &str) -> Option<MediaItem> {
-        item::detail(wire, connection_id, false)
+        self.mapped(item::detail(wire, connection_id, false))
     }
 
     fn map_media_detail(
@@ -169,13 +198,14 @@ impl ProviderAdapter for SiloProviderAdapter {
         connection_id: &str,
         mapping: ProviderDetailMapping,
     ) -> Option<MediaItem> {
-        item::detail(wire, connection_id, mapping.extended_artwork)
+        self.mapped(item::detail(wire, connection_id, mapping.extended_artwork))
     }
 
     fn map_media_items(&self, wire: &[Value], connection_id: &str) -> Vec<MediaItem> {
-        wire.iter()
-            .filter_map(|card| item::item(card, connection_id))
-            .collect()
+        let items = wire
+            .iter()
+            .filter_map(|card| item::item(card, connection_id));
+        self.mapped(items.collect())
     }
 
     fn map_chapters_from_item(
@@ -184,23 +214,52 @@ impl ProviderAdapter for SiloProviderAdapter {
         connection_id: &str,
         item_id: &str,
     ) -> Vec<Chapter> {
-        versions::item_chapters(wire_item, connection_id, item_id)
+        self.mapped(versions::item_chapters(wire_item, connection_id, item_id))
     }
 
     fn map_extras(&self, wire: &[Value], connection_id: &str, parent_id: &str) -> Vec<Extra> {
-        item::extras(wire, connection_id, parent_id)
+        self.mapped(item::extras(wire, connection_id, parent_id))
     }
 
     fn map_person(&self, wire: &Value, connection_id: &str) -> Option<Person> {
-        people::person(wire, connection_id)
+        self.mapped(people::person(wire, connection_id))
     }
 
     fn map_collections(&self, wire: &[Value], connection_id: &str) -> Vec<MediaCollection> {
-        collections::collections(wire, connection_id)
+        self.mapped(collections::collections(wire, connection_id))
     }
 
     fn map_airings(&self, wire: &[Value], connection_id: &str) -> Vec<Airing> {
-        airing::calendar(wire, connection_id)
+        self.mapped(airing::calendar(wire, connection_id))
+    }
+
+    fn rejects_time_zone(&self, error: &NetworkError) -> bool {
+        matches!(error.http_status, Some(400 | 422))
+            && parse_object(&error.response_body).is_some_and(|problem| {
+                problem
+                    .list("errors")
+                    .iter()
+                    .any(|error| error.text("location") == "query.timezone")
+            })
+    }
+
+    fn map_shuffle(&self, wire: &Value, connection_id: &str) -> Option<Shuffle> {
+        let card = |key| {
+            self.map_media_item(wire.at(key), connection_id)
+                .unwrap_or_default()
+        };
+        Some(Shuffle {
+            shuffle_id: wire.owned("id"),
+            scope_title: wire.object("scope").owned("title"),
+            current: card("current"),
+            next: card("next"),
+        })
+    }
+
+    /// Relative ones start at the server's origin.
+    fn theme_song_url(&self, server_url: &str, grant_url: &str) -> Option<Secret> {
+        let url = absolute(&Url::parse(server_url).ok()?, grant_url)?;
+        Some(Secret::from(String::from(url)))
     }
 
     fn supports_capability(&self, capability: ProviderCapability) -> bool {
@@ -230,10 +289,7 @@ impl ProviderAdapter for SiloProviderAdapter {
             }
             ProviderRoute::CatalogItems => fixed("/api/v2/catalog"),
             // The detail is also the authoritative read of the profile's state.
-            ProviderRoute::CatalogItem | ProviderRoute::NativeState => {
-                with_id("/api/v2/catalog/items/{}", context.item_id)
-            }
-            ProviderRoute::UpdateNativeState => with_id("/api/v2/watched/{}", context.item_id),
+            ProviderRoute::CatalogItem => with_id("/api/v2/catalog/items/{}", context.item_id),
             ProviderRoute::MediaSegments if context.file_id.is_empty() => {
                 with_id("/api/v2/markers/items/{}", context.item_id)
             }
@@ -254,28 +310,12 @@ impl ProviderAdapter for SiloProviderAdapter {
         })
     }
 
-    fn map_server_identity(&self, wire: &Value) -> Option<ProviderServerIdentity> {
-        let server_id = wire.trimmed("server_id");
-        (!server_id.is_empty()).then(|| ProviderServerIdentity {
-            server_id,
-            ..ProviderServerIdentity::default()
-        })
-    }
-
-    fn map_server_branding_name(&self, wire: &Value) -> Option<String> {
-        Some(wire.trimmed("server_name")).filter(|name| !name.is_empty())
-    }
-
     fn map_profiles(&self, wire: &[Value]) -> Option<Vec<ProviderProfile>> {
         Some(sessions::profiles(wire))
     }
 
     fn map_auth_sessions(&self, wire: &[Value]) -> Option<Vec<ProviderAuthSession>> {
         Some(sessions::auth_sessions(wire))
-    }
-
-    fn map_native_state(&self, wire: &Value, connection_id: &str) -> Option<NativeState> {
-        state::native(wire, connection_id)
     }
 
     fn map_media_segments(&self, item_id: &str, wire: &Value) -> Option<Vec<MediaSegment>> {

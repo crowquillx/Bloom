@@ -5,7 +5,7 @@ use std::time::Duration;
 use bloom_config::logging::category::LIBRARY;
 use bloom_http::{RequestOptions, UnauthorizedPolicy, Validators};
 use bloom_models::provider::{
-    ProviderCatalogOperation as Operation, ProviderCatalogQuery, ProviderCatalogRequest, ProviderCatalogResponse,
+    ProviderCatalogContext, ProviderCatalogOperation as Operation, ProviderCatalogRequest, ProviderCatalogResponse,
     ProviderCatalogRetrySafety,
 };
 use bloom_models::{HttpMethod, RetryPolicy, RetrySafety};
@@ -39,26 +39,23 @@ impl<T> Fetched<T> {
     }
 }
 
-/// How often and how long to try, where the defaults do not fit.
+/// How to read, where the defaults do not fit.
 #[derive(Clone, Copy, Default)]
-pub(super) struct Patience {
+pub(super) struct Reading {
+    /// Send the validators of the last answer from the same endpoint.
+    pub validated: bool,
     /// Try once: a repeat would cost more than the answer is worth.
     pub once: bool,
     pub attempt: Option<Duration>,
 }
 
 impl Library {
-    pub(super) fn read(&self, operation: Operation, query: &ProviderCatalogQuery) -> Result<ProviderCatalogResponse> {
-        self.read_with(operation, query, Patience::default())
+    pub(super) fn read(&self, operation: Operation) -> Result<ProviderCatalogResponse> {
+        self.read_with(operation, Reading::default())
     }
 
-    pub(super) fn read_with(
-        &self,
-        operation: Operation,
-        query: &ProviderCatalogQuery,
-        patience: Patience,
-    ) -> Result<ProviderCatalogResponse> {
-        match self.fetch(operation, query, patience)? {
+    pub(super) fn read_with(&self, operation: Operation, reading: Reading) -> Result<ProviderCatalogResponse> {
+        match self.fetch(operation, reading)? {
             Fetched::Changed(response) => Ok(response),
             Fetched::NotModified => {
                 Err(ServiceError::InvalidResponse("The server returned a validator without a cached response.".into()))
@@ -66,44 +63,31 @@ impl Library {
         }
     }
 
-    /// Runs an operation. With `use_cache_validation` it sends the validators of the last answer
-    /// from the same endpoint.
-    pub(super) fn fetch(
-        &self,
-        operation: Operation,
-        query: &ProviderCatalogQuery,
-        patience: Patience,
-    ) -> Result<Fetched<ProviderCatalogResponse>> {
-        let result = self.try_fetch(operation, query, patience);
+    /// Runs an operation.
+    pub(super) fn fetch(&self, operation: Operation, reading: Reading) -> Result<Fetched<ProviderCatalogResponse>> {
+        let name = operation.name();
+        let result = self.try_fetch(operation, reading);
         if let Err(error) = &result
             && !matches!(error, ServiceError::SessionChanged | ServiceError::Unsupported(_))
         {
-            log::warn!(target: LIBRARY, "{operation:?} failed: {error}");
+            log::warn!(target: LIBRARY, "{name} failed: {error}");
         }
         result
     }
 
-    fn try_fetch(
-        &self,
-        operation: Operation,
-        query: &ProviderCatalogQuery,
-        patience: Patience,
-    ) -> Result<Fetched<ProviderCatalogResponse>> {
-        let described = self
-            .catalog()
-            .create_request(operation, query)
-            .map_err(|unsupported| ServiceError::Unsupported(unsupported.0))?;
+    fn try_fetch(&self, operation: Operation, reading: Reading) -> Result<Fetched<ProviderCatalogResponse>> {
+        let described = self.describe(operation.clone())?;
         let endpoint = described.relative_endpoint.clone();
         let mut options = RequestOptions { safety: retry_safety(&described), ..RequestOptions::default() }
             .unauthorized(UnauthorizedPolicy::ExpireSession);
-        if patience.once {
+        if reading.once {
             options = options.retry(RetryPolicy { max_attempts: 1, ..options.retry });
         }
-        if let Some(limit) = patience.attempt {
+        if let Some(limit) = reading.attempt {
             options = options.attempt_timeout(limit);
         }
         let mut request = api_request(described);
-        if query.use_cache_validation
+        if reading.validated
             && let Some(known) = lock(&self.cache.validators).get(&endpoint)
         {
             for (name, value) in [("If-None-Match", &known.etag), ("If-Modified-Since", &known.last_modified)] {
@@ -125,6 +109,20 @@ impl Library {
         Ok(Fetched::Changed(response))
     }
 
+    /// The request of an operation, or [`ServiceError::Unsupported`] with the provider's reason.
+    /// This module adds the validators itself.
+    pub(super) fn describe(&self, operation: Operation) -> Result<ProviderCatalogRequest> {
+        let context = ProviderCatalogContext { user_id: self.account_id.clone(), ..ProviderCatalogContext::default() };
+        self.catalog()
+            .create_request(operation, &context)
+            .map_err(|unsupported| ServiceError::Unsupported(unsupported.0))
+    }
+
+    /// Whether the provider has this operation.
+    pub(super) fn serves(&self, operation: &Operation) -> bool {
+        self.describe(operation.clone()).is_ok()
+    }
+
     fn remember_validators(&self, endpoint: String, response: &ProviderCatalogResponse) {
         let text = |value: &String| Some(value.clone()).filter(|value| !value.is_empty());
         let validators =
@@ -135,8 +133,8 @@ impl Library {
     }
 
     /// Makes the next read of this endpoint answer in full.
-    pub(super) fn forget_validators(&self, operation: Operation, query: &ProviderCatalogQuery) {
-        if let Ok(request) = self.catalog().create_request(operation, query) {
+    pub(super) fn forget_validators(&self, operation: Operation) {
+        if let Ok(request) = self.describe(operation) {
             lock(&self.cache.validators).remove(&request.relative_endpoint);
         }
     }

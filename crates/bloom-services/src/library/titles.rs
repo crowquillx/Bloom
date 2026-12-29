@@ -5,7 +5,7 @@
 
 use bloom_models::MediaItem;
 use bloom_models::provider::{
-    CatalogMetadata, HomeSurface, ProviderCapability, ProviderCatalogOperation as Operation, ProviderCatalogQuery,
+    CatalogMetadata, CatalogPage, HomeCard, HomeSurface, ProviderCapability, ProviderCatalogOperation as Operation,
 };
 
 use super::{ItemPage, Library, LibraryEvent};
@@ -25,37 +25,32 @@ pub struct HomeCardCapabilities {
 impl Library {
     /// A series takes its episodes along.
     pub fn set_watched(&self, item_id: &str, watched: bool) -> Result<()> {
-        self.set(Operation::SetWatched, item_id, watched)?;
+        self.read(Operation::SetWatched { item_id: item_id.to_owned(), watched })?;
         self.emit(LibraryEvent::WatchedChanged { media: self.media(item_id), watched });
         Ok(())
     }
 
     pub fn set_favorite(&self, item_id: &str, favorite: bool) -> Result<()> {
-        self.set(Operation::SetFavorite, item_id, favorite)?;
+        self.read(Operation::SetFavorite { item_id: item_id.to_owned(), favorite })?;
         self.emit(LibraryEvent::FavoriteChanged { media: self.media(item_id), favorite });
         Ok(())
     }
 
     pub fn set_in_watchlist(&self, item_id: &str, in_watchlist: bool) -> Result<()> {
-        self.set(Operation::SetWatchlist, item_id, in_watchlist)?;
+        self.read(Operation::SetWatchlist { item_id: item_id.to_owned(), in_watchlist })?;
         self.emit(LibraryEvent::WatchlistChanged { media: self.media(item_id), in_watchlist });
         Ok(())
     }
 
     pub fn set_not_interested(&self, item_id: &str, not_interested: bool) -> Result<()> {
-        self.set(Operation::SetNotInterested, item_id, not_interested)?;
+        self.read(Operation::SetNotInterested { item_id: item_id.to_owned(), not_interested })?;
         self.emit(LibraryEvent::NotInterestedChanged { media: self.media(item_id), not_interested });
         Ok(())
     }
 
-    fn set(&self, operation: Operation, item_id: &str, value: bool) -> Result<()> {
-        self.read(operation, &ProviderCatalogQuery { state_value: value, ..self.item(item_id) }).map(drop)
-    }
-
     /// Rates a title on this connection's [`Self::rating_scale`]; 0 removes the rating.
     pub fn set_rating(&self, item_id: &str, rating: i32) -> Result<()> {
-        let query = ProviderCatalogQuery { rating_value: rating, ..self.item(item_id) };
-        if let Err(error) = self.read(Operation::SetUserRating, &query) {
+        if let Err(error) = self.read(Operation::SetUserRating { item_id: item_id.to_owned(), rating }) {
             // Silo answers 503 without a ratings service, and older servers have no such route.
             if error.means_missing() || error.http_status() == Some(503) {
                 self.hide_ratings();
@@ -78,19 +73,18 @@ impl Library {
     /// Hides a card from a Home row, or shows it again. Continue Watching needs the card's
     /// `progress_updated_at` and Next Up its series.
     pub fn set_home_dismissed(&self, surface: HomeSurface, item: &MediaItem, dismissed: bool) -> Result<()> {
-        let query = ProviderCatalogQuery {
-            home_surface: Some(surface),
-            series_id: item.series_id.clone(),
-            progress_updated_at: item.progress_updated_at.clone(),
-            state_value: dismissed,
-            ..self.item(item.item_id())
+        let card = match surface {
+            HomeSurface::ContinueWatching => {
+                HomeCard::ContinueWatching { progress_updated_at: item.progress_updated_at.clone() }
+            }
+            HomeSurface::NextUp => HomeCard::NextUp { series_id: item.series_id.clone() },
         };
-        self.read(Operation::SetHomeDismissal, &query).map(drop)
+        self.read(Operation::SetHomeDismissal { item_id: item.item_id().to_owned(), card, dismissed }).map(drop)
     }
 
     /// Forgets how far the viewer got, without changing whether they watched it.
     pub fn clear_resume_position(&self, item_id: &str) -> Result<()> {
-        let answer = self.read(Operation::ClearResumePosition, &self.item(item_id));
+        let answer = self.read(Operation::ClearResumePosition { item_id: item_id.to_owned() });
         if answer.as_ref().is_err_and(|error| error.means_missing()) {
             // Silo's compatibility listener has no such route.
             self.account.home.set_lacks_resume_reset();
@@ -106,27 +100,28 @@ impl Library {
 
     /// What the viewer watched, last first.
     pub fn watch_history(&self, library_id: &str, start_index: i32, cursor: &str, limit: i32) -> Result<ItemPage> {
-        let mut query = ProviderCatalogQuery { limit: limit.max(1), ..self.query() };
-        if self.history_is_by_library() {
-            query.parent_id = library_id.to_owned();
-            query.start_index = start_index.max(0);
+        let limit = limit.max(1);
+        let operation = if self.history_is_by_library() {
+            let page = CatalogPage { start_index: start_index.max(0), limit, ..CatalogPage::default() };
+            Operation::WatchHistory { library_id: library_id.to_owned(), page }
         } else {
-            query.cursor = cursor.to_owned();
-        }
-        self.read_page(Operation::WatchHistory, &query)
+            let page = CatalogPage { cursor: cursor.to_owned(), limit, ..CatalogPage::default() };
+            Operation::WatchHistory { library_id: String::new(), page }
+        };
+        self.read_page(operation)
     }
 
     /// Removes a title, and a series' episodes with it, from the history. The server also clears
     /// its watched state and resume points.
     pub fn remove_from_history(&self, item_id: &str) -> Result<()> {
-        self.read(Operation::RemoveFromWatchHistory, &self.item(item_id))?;
+        self.read(Operation::RemoveFromWatchHistory { item_id: item_id.to_owned() })?;
         self.emit(LibraryEvent::WatchedChanged { media: self.media(item_id), watched: false });
         self.emit(LibraryEvent::RemovedFromHistory { media: self.media(item_id) });
         Ok(())
     }
 
     pub fn supports_taste_seed(&self) -> bool {
-        self.serves(Operation::TasteSeedItems, &self.query())
+        self.serves(&Operation::TasteSeedItems { cursor: String::new(), limit: 0 })
     }
 
     /// Names whose favorites these are in the settings: this connection and profile.
@@ -136,19 +131,18 @@ impl Library {
 
     /// Whether the profile has no favorites yet, so recommendations have nothing to go by.
     pub fn needs_taste_seed(&self) -> Result<bool> {
-        let response = self.read(Operation::TasteSeedFavorites, &self.query())?;
+        let response = self.read(Operation::TasteSeedFavorites)?;
         Ok(response.metadata == CatalogMetadata::TasteSeedFavorites { has_favorites: false })
     }
 
     /// Well-known titles to pick favorites from.
     pub fn taste_seed_items(&self, cursor: &str, limit: i32) -> Result<ItemPage> {
-        let query = ProviderCatalogQuery { cursor: cursor.to_owned(), limit: limit.max(1), ..self.query() };
-        self.read_page(Operation::TasteSeedItems, &query)
+        self.read_page(Operation::TasteSeedItems { cursor: cursor.to_owned(), limit: limit.max(1) })
     }
 
     /// Makes the picks favorites and has the server learn from them.
     pub fn submit_taste_seed(&self, item_ids: &[String]) -> Result<()> {
-        self.read(Operation::SubmitTasteSeed, &ProviderCatalogQuery { item_ids: item_ids.to_vec(), ..self.query() })?;
+        self.read(Operation::SubmitTasteSeed { item_ids: item_ids.to_vec() })?;
         for item_id in item_ids {
             self.emit(LibraryEvent::FavoriteChanged { media: self.media(item_id), favorite: true });
         }

@@ -1,5 +1,5 @@
 //! Ports of the collection, people, library row, letter index, theme song and shuffle cases of
-//! `tests/ProviderCatalogTest.cpp`, and tests of the helpers in `src/rows.rs`.
+//! `tests/ProviderCatalogTest.cpp`.
 
 mod common;
 
@@ -13,16 +13,14 @@ use bloom_models::http::Headers;
 use bloom_models::library::{LibrarySort, SortOrder};
 use bloom_models::media::MediaType;
 use bloom_models::provider::{
-    CatalogMetadata, CatalogProvider, ProviderAdapter, ProviderCapability,
+    CatalogMetadata, CatalogPage, CatalogProvider, ProviderAdapter, ProviderCapability,
     ProviderCatalogRetrySafety as RetrySafety, ProviderCatalogTriState, ProviderCollectionScope,
 };
 use bloom_models::shuffle::ShuffleScopeKind;
-use bloom_silo::{
-    SiloCatalogProvider, SiloProviderAdapter, library_row_has_more, map_shuffle,
-    offset_time_zone_id, rejects_time_zone, theme_song_url,
-};
+use bloom_silo::{SiloCatalogProvider, SiloProviderAdapter};
 use common::{
-    Op, Query, body, content_ids, metadata, parameter, parse, parsed, refused, request, with_widths,
+    Op, Query, body, content_ids, items, metadata, parameter, parse, parsed, refused, request,
+    with_widths,
 };
 use jiff::Timestamp;
 use serde_json::{Value, json};
@@ -31,80 +29,100 @@ fn collections(raw_items: &[Value]) -> Vec<bloom_models::collection::MediaCollec
     SiloProviderAdapter::new().map_collections(raw_items, "connection-1")
 }
 
+fn collections_of(scope: ProviderCollectionScope) -> Op {
+    Op::LibraryCollections {
+        scope,
+        start_index: 0,
+        limit: 0,
+    }
+}
+
+fn holders_of(item_id: &str) -> Op {
+    Op::ItemCollections {
+        item_id: item_id.into(),
+        limit: 0,
+    }
+}
+
+fn page(cursor: &str, limit: i32) -> CatalogPage {
+    CatalogPage {
+        cursor: cursor.into(),
+        limit,
+        ..CatalogPage::default()
+    }
+}
+
 // siloCollectionRequestsAndMapping: the requests
 #[test]
 fn collection_requests() {
+    use ProviderCollectionScope as Scope;
     assert!(SiloProviderAdapter::new().supports_capability(ProviderCapability::Collections));
 
     // The library tab declares no artwork widths.
-    let mut tab = Query {
-        parent_id: "lib/1".into(),
-        ..Query::default()
-    };
-    let read = request(Op::LibraryCollections, &tab);
+    let read = request(&collections_of(Scope::Library("lib/1".into())));
     assert_eq!(read.retry_safety, RetrySafety::Idempotent);
     assert_eq!(
         read.relative_endpoint,
         "/api/v2/library/lib%2F1/collections"
     );
-    refused(Op::LibraryCollections, &Query::default());
     // The server scopes the tab to the library; it has no other scope.
-    tab.collection_scope = ProviderCollectionScope::Server;
-    refused(Op::LibraryCollections, &tab);
+    for scope in [Scope::Library(String::new()), Scope::Server] {
+        refused(&collections_of(scope));
+    }
 
     // A collection's titles page through the catalog, by its kind's source.
-    let mut query = Query {
-        item_id: "c1".into(),
-        collection_kind: Some(CollectionKind::Library),
-        limit: 100,
-        ..Query::default()
+    let titles = |kind, sort_by, cursor: &str| Op::CollectionItems {
+        collection_id: "c1".into(),
+        kind,
+        sort_by,
+        page: page(cursor, 100),
     };
     assert_eq!(
-        request(Op::CollectionItems, &query).relative_endpoint,
+        request(&titles(
+            CollectionKind::Library,
+            LibrarySort::LibraryOrder,
+            ""
+        ))
+        .relative_endpoint,
         with_widths(
             "/api/v2/catalog?source=library_collection&collection_id=c1&type=video&limit=100"
         )
     );
-    query.collection_kind = Some(CollectionKind::User);
-    query.sort_by = LibrarySort::ReleaseDate;
-    query.cursor = "next 2".into();
-    let user = request(Op::CollectionItems, &query);
+    let user = |sort_by| titles(CollectionKind::User, sort_by, "next 2");
+    let by_date = request(&user(LibrarySort::ReleaseDate));
     assert_eq!(
-        parameter(&user, "source").as_deref(),
+        parameter(&by_date, "source").as_deref(),
         Some("user_collection")
     );
-    assert_eq!(parameter(&user, "sort").as_deref(), Some("release_date"));
-    assert_eq!(parameter(&user, "cursor").as_deref(), Some("next 2"));
-    query.sort_by = LibrarySort::Title;
+    assert_eq!(parameter(&by_date, "sort").as_deref(), Some("release_date"));
+    assert_eq!(parameter(&by_date, "cursor").as_deref(), Some("next 2"));
     assert_eq!(
-        parameter(&request(Op::CollectionItems, &query), "sort").as_deref(),
+        parameter(&request(&user(LibrarySort::Title)), "sort").as_deref(),
         Some("title")
     );
-    query.sort_by = LibrarySort::Random;
-    refused(Op::CollectionItems, &query);
-    query.sort_by = LibrarySort::LibraryOrder;
-    query.collection_kind = Some(CollectionKind::BoxSet);
-    refused(Op::CollectionItems, &query);
+    refused(&user(LibrarySort::Random));
+    refused(&titles(
+        CollectionKind::BoxSet,
+        LibrarySort::LibraryOrder,
+        "",
+    ));
 
     // "Part of": the profile's own collections, marked by `contains_item`.
-    let part_of = Query {
-        item_id: "m 1".into(),
-        ..Query::default()
-    };
     assert_eq!(
-        request(Op::ItemCollections, &part_of).relative_endpoint,
+        request(&holders_of("m 1")).relative_endpoint,
         "/api/v2/collections?contains_item=m%201"
     );
-    refused(Op::ItemCollections, &Query::default());
+    refused(&holders_of(""));
 }
 
 // siloCollectionRequestsAndMapping: the answers
 #[test]
 fn collections_map_in_display_order() {
+    let library = collections_of(ProviderCollectionScope::Library("1".into()));
     // Groups by `sort_order` with the ungrouped block among them, then curated collections no
     // group listed. Group cards take the curated description; personal ones are the user's.
     let tab = parsed(
-        Op::LibraryCollections,
+        &library,
         &json!({
             "library_id": "1",
             "collections": [
@@ -151,20 +169,17 @@ fn collections_map_in_display_order() {
     // The poster is the tab's; the backdrop comes from the curated record. The collection owns
     // both.
     let poster = franchise.artwork.primary.as_ref().unwrap();
-    assert_eq!(
-        poster.source_url().as_deref(),
-        Some("https://s/p1-card.webp?sig=2")
-    );
+    assert_eq!(poster.source_url(), Some("https://s/p1-card.webp?sig=2"));
     let backdrop = franchise.artwork.backdrop.as_ref().unwrap();
     assert_eq!(backdrop.kind, ArtworkKind::Backdrop);
     assert_eq!(backdrop.owner_kind, ArtworkOwnerKind::Collection);
     assert_eq!(backdrop.item_id, "c1");
     assert_eq!(mapped[1].artwork.primary, None);
-    assert!(parse(Op::LibraryCollections, r#"{"groups":[]}"#).is_none());
+    assert!(parse(&library, r#"{"groups":[]}"#).is_none());
 
     // Without groups the curated list keeps its order. A record without a count keeps it unknown.
     let flat = parsed(
-        Op::LibraryCollections,
+        &library,
         r#"{"library_id":"1","groups":[],"collections":[{"id":"c2","title":"B","item_count":1},{"id":"c1","title":"A"}]}"#,
     );
     let flat: Vec<_> = collections(&flat.raw_items)
@@ -175,7 +190,7 @@ fn collections_map_in_display_order() {
 
     // Only collections that hold the title.
     let holders = parsed(
-        Op::ItemCollections,
+        &holders_of("m1"),
         r#"{"groups":[],"items":[{"id":"u1","name":"Rainy days","description":"Cosy.","poster_url":"","item_count":3,"contains":true},{"id":"u2","name":"Not this one","poster_url":"","item_count":1,"contains":false},{"id":"u3","name":"Shared list","poster_url":"","item_count":1}]}"#,
     );
     let holders = collections(&holders.raw_items);
@@ -184,142 +199,113 @@ fn collections_map_in_display_order() {
     assert_eq!(holders[0].overview, "Cosy.");
 
     // Collection pages keep only movie and series cards and their cursor.
-    let page = parsed(
-        Op::CollectionItems,
+    let answer = parsed(
+        &Op::CollectionItems {
+            collection_id: "c1".into(),
+            kind: CollectionKind::Library,
+            sort_by: LibrarySort::LibraryOrder,
+            page: page("", 0),
+        },
         r#"{"items":[{"content_id":"m1","type":"movie","title":"Alien"},{"content_id":"e1","type":"episode","title":"Pilot"},{"content_id":"s1","type":"series","title":"Show"}],"total":3,"page":{"has_more":true,"next_cursor":"n2"}}"#,
     );
-    assert_eq!(content_ids(&page.raw_items), ["m1", "s1"]);
-    assert!(page.has_more);
-    assert_eq!(page.next_cursor, "n2");
+    assert_eq!(content_ids(&answer.raw_items), ["m1", "s1"]);
+    assert!(answer.has_more);
+    assert_eq!(answer.next_cursor, "n2");
 }
 
 // siloPersonRequestsAndMapping, and the mapping of personReadsMapCanonicalPeopleAndTitles
 #[test]
 fn person_requests_and_mapping() {
-    let person = Query {
-        item_id: "7/a".into(),
-        ..Query::default()
+    let person = |person_id: &str| Op::Person {
+        person_id: person_id.into(),
     };
     assert_eq!(
-        request(Op::Person, &person).relative_endpoint,
+        request(&person("7/a")).relative_endpoint,
         "/api/v2/catalog/people/7%2Fa"
     );
-    refused(Op::Person, &Query::default());
+    refused(&person(""));
 
-    let mut titles = Query {
-        item_id: "7".into(),
-        limit: 60,
-        ..Query::default()
+    let titles = |cursor: &str| Op::PersonItems {
+        person_id: "7".into(),
+        page: page(cursor, 60),
     };
     assert_eq!(
-        request(Op::PersonItems, &titles).relative_endpoint,
+        request(&titles("")).relative_endpoint,
         with_widths("/api/v2/catalog?source=person&person_id=7&type=video&sort=-year&limit=60")
     );
-    titles.cursor = "c2".into();
     assert_eq!(
-        parameter(&request(Op::PersonItems, &titles), "cursor").as_deref(),
+        parameter(&request(&titles("c2")), "cursor").as_deref(),
         Some("c2")
     );
 
     // People search declares no artwork widths.
-    let search = |term: &str| Query {
-        search_term: term.into(),
+    let search = |term: &str| Op::PersonSearch {
+        term: term.into(),
         limit: 20,
-        ..Query::default()
     };
     for (term, encoded) in [(" al pacino ", "al%20pacino"), ("A+B", "A%2BB")] {
         assert_eq!(
-            request(Op::PersonSearch, &search(term)).relative_endpoint,
+            request(&search(term)).relative_endpoint,
             format!("/api/v2/catalog/people?q={encoded}&limit=20&media_scope=video")
         );
     }
-    refused(Op::PersonSearch, &search(""));
+    refused(&search(""));
 
     let detail = parsed(
-        Op::Person,
+        &person("7"),
         r#"{"id":"7","name":"Al Pacino","bio":"Actor.","birth_date":"1940-04-25","death_date":"2099-01-02","birthplace":"New York City","photo_url":"https://cdn.example.test/people/7/500.jpg?X-Amz-Signature=secret","photo_thumbhash":"hash","imdb_id":"nm0000199","tmdb_id":"1158"}"#,
     );
     // A numeric ID is not the contract's string ID, and a person without a name cannot be shown.
-    assert!(parse(Op::Person, r#"{"id":7,"name":"Al Pacino"}"#).is_none());
-    assert!(parse(Op::Person, r#"{"id":"7"}"#).is_none());
+    assert!(parse(&person("7"), r#"{"id":7,"name":"Al Pacino"}"#).is_none());
+    assert!(parse(&person("7"), r#"{"id":"7"}"#).is_none());
 
     let adapter = SiloProviderAdapter::new();
-    let person = adapter
+    let mapped = adapter
         .map_person(&Value::Object(detail.raw_item), "connection-1")
         .unwrap();
-    assert_eq!(person.media.item_id, "7");
-    assert_eq!(person.media.connection_id, "connection-1");
-    assert_eq!(person.name, "Al Pacino");
-    assert_eq!(person.overview, "Actor.");
-    assert_eq!(person.birth_date, "1940-04-25");
-    assert_eq!(person.death_date, "2099-01-02");
-    assert_eq!(person.birthplace, "New York City");
-    assert_eq!(person.provider_ids["Tmdb"], "1158");
-    let photo = person.artwork.as_ref().unwrap();
+    assert_eq!(mapped.media.item_id, "7");
+    assert_eq!(mapped.media.connection_id, "connection-1");
+    assert_eq!(mapped.name, "Al Pacino");
+    assert_eq!(mapped.overview, "Actor.");
+    assert_eq!(mapped.birth_date, "1940-04-25");
+    assert_eq!(mapped.death_date, "2099-01-02");
+    assert_eq!(mapped.birthplace, "New York City");
+    assert_eq!(mapped.provider_ids["Tmdb"], "1158");
+    let photo = mapped.artwork.as_ref().unwrap();
     assert_eq!(photo.kind, ArtworkKind::Person);
     assert_eq!(photo.owner_kind, ArtworkOwnerKind::Person);
     assert_eq!(photo.tag.len(), 16);
     // The signed URL is a transient source, never part of the projection.
-    let json = serde_json::to_string(&person).unwrap();
+    let json = serde_json::to_string(&mapped).unwrap();
     assert!(!json.contains("X-Amz-Signature"));
     assert!(!json.contains("\"bio\""));
 
     let found = parsed(
-        Op::PersonSearch,
+        &search("al"),
         r#"{"items":[{"id":"7","name":"Al Pacino"},{"id":"8","name":""}]}"#,
     );
     let people = adapter.map_people(&found.raw_items, "connection-1");
     assert_eq!(people.len(), 1);
     assert_eq!(people[0].name, "Al Pacino");
 
-    let page = parsed(
-        Op::PersonItems,
+    let answer = parsed(
+        &titles(""),
         r#"{"items":[{"content_id":"m1","type":"movie","title":"Heat"}],"total":2,"page":{"has_more":true,"next_cursor":"c2"}}"#,
     );
-    assert_eq!(content_ids(&page.raw_items), ["m1"]);
-    assert!(page.has_more);
-    assert_eq!(page.next_cursor, "c2");
-}
-
-// siloNumericSeasonRoutesAndEnvelopeOperation
-#[test]
-fn numeric_season_routes_and_envelope() {
-    let mut query = Query {
-        series_id: "series/one".into(),
-        parent_id: "0".into(),
-        ..Query::default()
-    };
-    let season = "/api/v2/catalog/series/series%2Fone/seasons/0";
-    assert_eq!(
-        request(Op::Items, &query).relative_endpoint,
-        with_widths(season)
-    );
-    let answer = parsed(
-        Op::Items,
-        r#"{"season":{"content_id":"series/one-S00","season_number":0,"title":"Specials"}}"#,
-    );
-    assert_eq!(answer.raw_item["content_id"], "series/one-S00");
-    assert_eq!(answer.envelope, "season");
-
-    query.include_item_types = vec!["Episode".into()];
-    assert_eq!(
-        request(Op::Items, &query).relative_endpoint,
-        with_widths(&format!("{season}/episodes"))
-    );
-    query.include_item_types = vec!["Movie".into()];
-    refused(Op::Items, &query);
+    assert_eq!(content_ids(&answer.raw_items), ["m1"]);
+    assert!(answer.has_more);
+    assert_eq!(answer.next_cursor, "c2");
 }
 
 // siloLibrarySectionsKeepTitleRowsInOrder
 #[test]
 fn library_sections_keep_title_rows_in_order() {
     assert!(SiloProviderAdapter::new().supports_capability(ProviderCapability::LibrarySections));
-    let sections = |limit| Query {
-        parent_id: "lib 1".into(),
-        limit,
-        ..Query::default()
+    let sections = |library_id: &str, card_limit| Op::LibrarySections {
+        library_id: library_id.into(),
+        card_limit,
     };
-    let read = request(Op::LibrarySections, &sections(0));
+    let read = request(&sections("lib 1", None));
     assert_eq!(read.method, HttpMethod::Get);
     assert_eq!(read.retry_safety, RetrySafety::Idempotent);
     assert_eq!(
@@ -328,20 +314,18 @@ fn library_sections_keep_title_rows_in_order() {
     );
     for (limit, sent) in [(20, 20), (500, 100)] {
         assert_eq!(
-            request(Op::LibrarySections, &sections(limit)).relative_endpoint,
+            request(&sections("lib 1", Some(limit))).relative_endpoint,
             with_widths(&format!(
                 "/api/v2/library/lib%201/sections?item_limit={sent}"
             ))
         );
     }
-    refused(Op::LibrarySections, &Query::default());
+    refused(&sections("", None));
 
     // Rows keep the server's order and only movie and series cards, once each; rows left empty
-    // and repeated sections go. Each carries how many wire items it sent.
+    // and repeated sections go.
     let card = |id: &str, kind: &str| json!({"content_id": id, "type": kind, "title": id});
-    let rows = parsed(
-        Op::LibrarySections,
-        &json!({"sections": [
+    let wire = json!({"sections": [
             {"id": "genre-scifi", "section_type": "genre", "title": "Sci-Fi", "featured": true,
              "item_limit": 20, "total_count": 2,
              "items": [card("m1", "movie"), card("m1", "movie"), card("s1", "series")]},
@@ -353,50 +337,51 @@ fn library_sections_keep_title_rows_in_order() {
              "item_limit": 20, "total_count": 1, "items": [card("m3", "movie")]},
             {"id": "capped", "section_type": "collection", "title": "Capped", "item_limit": 1,
              "total_count": 1, "has_more": true, "items": [card("m4", "movie")]},
-        ]})
-        .to_string(),
-    )
-    .raw_items;
-    let [scifi, recent, capped] = &rows[..] else {
+    ]})
+    .to_string();
+    let rows = |card_limit| match metadata(&sections("lib 1", card_limit), &wire) {
+        CatalogMetadata::LibrarySections(rows) => rows,
+        other => panic!("{other:?}"),
+    };
+    let uncapped = rows(None);
+    let [scifi, recent, capped] = &uncapped[..] else {
         panic!("three rows")
     };
-    assert_eq!(scifi["id"], "genre-scifi");
-    assert_eq!(scifi["title"], "Sci-Fi");
-    assert_eq!(scifi["featured"], true);
-    assert_eq!(
-        content_ids(scifi["items"].as_array().unwrap()),
-        ["m1", "s1"]
-    );
-    assert_eq!(scifi["item_count"], 3);
-    assert_ne!(scifi["has_more"], true);
-    assert_eq!(content_ids(recent["items"].as_array().unwrap()), ["m2"]);
-    // `total_count` past the cards sent is no claim of more by itself.
-    assert_eq!(recent["total_count"], 120);
-    assert_eq!(recent["item_count"], 2);
-    assert_ne!(recent["has_more"], true);
-    assert_eq!(capped["has_more"], true);
-    assert!(parse(Op::LibrarySections, r#"{"rows":[]}"#).is_none());
+    assert_eq!(scifi.id, "genre-scifi");
+    assert_eq!(scifi.title, "Sci-Fi");
+    assert_eq!(scifi.section_type, "genre");
+    assert!(scifi.featured);
+    assert_eq!(content_ids(&scifi.items), ["m1", "s1"]);
+    assert_eq!(content_ids(&recent.items), ["m2"]);
+    assert_eq!(recent.total_count, 120);
+    assert_eq!(capped.id, "capped");
+    assert!(parse(&sections("lib 1", None), r#"{"rows":[]}"#).is_none());
 
-    // librarySectionsShareTheHomeRowCap: only the sent limit cuts a row.
-    assert!(library_row_has_more(recent, 2));
-    assert!(!library_row_has_more(recent, 20));
-    assert!(!library_row_has_more(recent, 0));
-    assert!(library_row_has_more(capped, 1));
-    assert!(!library_row_has_more(capped, 0));
+    // librarySectionsShareTheHomeRowCap: only the limit asked for cuts a row, counted in wire
+    // cards. `total_count` past the cards sent is no claim of more by itself.
+    let cut = |card_limit| {
+        rows(card_limit)
+            .iter()
+            .map(|row| row.has_more)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(cut(None), [false, false, false]);
+    assert_eq!(cut(Some(20)), [false, false, false]);
+    assert_eq!(cut(Some(2)), [false, true, false]);
+    assert_eq!(cut(Some(1)), [false, true, true]);
 
     // A row's every card.
-    let mut row = Query {
-        item_id: "genre/scifi".into(),
-        ..sections(0)
+    let row = |section_id: &str| Op::LibrarySectionItems {
+        library_id: "lib 1".into(),
+        section_id: section_id.into(),
     };
     assert_eq!(
-        request(Op::LibrarySectionItems, &row).relative_endpoint,
+        request(&row("genre/scifi")).relative_endpoint,
         with_widths("/api/v2/library/lib%201/sections/genre%2Fscifi/items")
     );
-    row.item_id.clear();
-    refused(Op::LibrarySectionItems, &row);
+    refused(&row(""));
     let section = parsed(
-        Op::LibrarySectionItems,
+        &row("recent"),
         r#"{"id":"recent","section_type":"recently_added","title":"Recently Added","item_limit":100,"total_count":3,"items":[{"content_id":"m2","type":"movie"},{"content_id":"e1","type":"episode"},{"content_id":"s2","type":"series"}]}"#,
     );
     assert_eq!(content_ids(&section.raw_items), ["m2", "s2"]);
@@ -407,7 +392,7 @@ fn library_sections_keep_title_rows_in_order() {
 #[test]
 fn letter_index_uses_the_library_query() {
     assert_eq!(
-        request(Op::CatalogSearchCapabilities, &Query::default()).relative_endpoint,
+        request(&Op::CatalogSearchCapabilities).relative_endpoint,
         "/api/v2/catalog/search/capabilities"
     );
     // One document answers both features it gates.
@@ -436,7 +421,7 @@ fn letter_index_uses_the_library_query() {
     ] {
         assert_eq!(
             metadata(
-                Op::CatalogSearchCapabilities,
+                &Op::CatalogSearchCapabilities,
                 &format!(r#"{{"revision":"r",{rest}}}"#)
             ),
             CatalogMetadata::SearchCapabilities {
@@ -447,14 +432,15 @@ fn letter_index_uses_the_library_query() {
         );
     }
     for wire in ["{}", r#"{"revision":"r"}"#] {
-        assert!(parse(Op::CatalogSearchCapabilities, wire).is_none());
+        assert!(parse(&Op::CatalogSearchCapabilities, wire).is_none());
     }
     // Silo answers the index itself: no count read.
-    refused(Op::LibraryLetterCount, &Query::default());
+    refused(&Op::LibraryLetterCount(Box::default()));
+    let letters_of = |query: &Query| Op::LibraryLetters(Box::new(query.clone()));
 
     // The same scope and rule groups as the grid's query, in title order.
     let mut query = Query {
-        parent_id: "7".into(),
+        library_id: "7".into(),
         include_item_types: vec!["Movie".into()],
         recursive: true,
         genres: vec!["Drama".into()],
@@ -465,7 +451,7 @@ fn letter_index_uses_the_library_query() {
         limit: 100,
         ..Query::default()
     };
-    let letters = request(Op::LibraryLetters, &query);
+    let letters = request(&letters_of(&query));
     assert_eq!(letters.method, HttpMethod::Post);
     assert_eq!(letters.retry_safety, RetrySafety::Idempotent);
     assert_eq!(letters.relative_endpoint, "/api/v2/catalog/letters");
@@ -477,35 +463,25 @@ fn letter_index_uses_the_library_query() {
         body(&letters),
         json!({
             "library_id": "7", "match": "all", "order": "desc",
-            "groups": body(&request(Op::Items, &query))["groups"],
+            "groups": body(&request(&items(&query)))["groups"],
         })
     );
     query.sort_order = SortOrder::Ascending;
-    assert!(
-        body(&request(Op::LibraryLetters, &query))
-            .get("order")
-            .is_none()
-    );
+    assert!(body(&request(&letters_of(&query))).get("order").is_none());
 
     // Other sorts and searches have no index.
-    refused(
-        Op::LibraryLetters,
-        &Query {
-            sort_by: LibrarySort::DateAdded,
-            ..query.clone()
-        },
-    );
-    refused(
-        Op::LibraryLetters,
-        &Query {
-            search_term: "star".into(),
-            ..query
-        },
-    );
+    refused(&letters_of(&Query {
+        sort_by: LibrarySort::DateAdded,
+        ..query.clone()
+    }));
+    refused(&letters_of(&Query {
+        search_term: "star".into(),
+        ..query.clone()
+    }));
 
     // Malformed letters and out-of-order runs are dropped.
     let answer = parsed(
-        Op::LibraryLetters,
+        &letters_of(&query),
         r##"{"total":40,"letters":[{"letter":"#","count":4,"position":0},{"letter":"A","count":0,"position":4},{"letter":"","count":3,"position":4},{"letter":"B","count":36,"position":4}],"runs":[{"letter":"#","position":0},{"letter":"B","position":4},{"letter":"X","position":2}]}"##,
     );
     assert_eq!(answer.total, 40);
@@ -516,23 +492,21 @@ fn letter_index_uses_the_library_query() {
     assert_eq!(index.position_of("B"), Some(4));
     assert_eq!(index.runs.len(), 2);
     assert_eq!(index.letter_at(20), Some("B"));
-    assert!(parse(Op::LibraryLetters, r#"{"total":1}"#).is_none());
+    assert!(parse(&letters_of(&query), r#"{"total":1}"#).is_none());
 }
 
 // siloThemeMetadataCapabilitiesAndGrants
 #[test]
 fn theme_metadata_capabilities_and_grants() {
-    let query = Query {
+    let songs = Op::ThemeSongs {
         item_id: "series/one".into(),
-        theme_id: "theme/one".into(),
-        ..Query::default()
     };
     assert_eq!(
-        request(Op::ThemeSongs, &query).relative_endpoint,
+        request(&songs).relative_endpoint,
         "/api/v2/catalog/items/series%2Fone"
     );
     let themes = parsed(
-        Op::ThemeSongs,
+        &songs,
         r#"{"themes":{"owner_id":"series/one","items":[{"id":"theme-1","title":"Theme","container":"mp3","duration_seconds":29}]},"future_field":true}"#,
     );
     assert_eq!(
@@ -543,7 +517,11 @@ fn theme_metadata_capabilities_and_grants() {
     );
     assert_eq!(themes.raw_items.len(), 1);
 
-    let grant = request(Op::ThemeSongPlayback, &query);
+    let playback = Op::ThemeSongPlayback {
+        owner_id: "series/one".into(),
+        theme_id: "theme/one".into(),
+    };
+    let grant = request(&playback);
     assert_eq!(grant.method, HttpMethod::Post);
     assert_eq!(grant.retry_safety, RetrySafety::Never);
     assert_eq!(
@@ -569,7 +547,7 @@ fn theme_metadata_capabilities_and_grants() {
     assert_eq!(capability.snapshot.etag, "opaque-validator");
     assert_eq!(
         metadata(
-            Op::ThemeSongsCapability,
+            &Op::ThemeSongsCapability,
             r#"{"state":"future_state","allowed":true,"delivery":"routed"}"#
         ),
         CatalogMetadata::Allowed(false)
@@ -584,7 +562,7 @@ fn theme_metadata_capabilities_and_grants() {
         });
         provider
             .parse_response(
-                Op::ThemeSongPlayback,
+                playback.clone(),
                 wire.to_string().as_bytes(),
                 &Headers::default(),
             )
@@ -601,8 +579,10 @@ fn theme_metadata_capabilities_and_grants() {
     assert!(grant("original", "2026-11-01T11:59:59.000Z").is_none());
 
     // Relative grants start at the server's origin; no other scheme plays.
-    let server = "https://silo.test/base/".parse().unwrap();
-    let playable = |grant| theme_song_url(&server, grant).map(String::from);
+    let playable = |grant| {
+        let url = SiloProviderAdapter::new().theme_song_url("https://silo.test/base/", grant)?;
+        Some(url.expose().to_owned())
+    };
     assert_eq!(
         playable("/audio?token=secret%2Bvalue").as_deref(),
         Some("https://silo.test/audio?token=secret%2Bvalue")
@@ -621,7 +601,7 @@ fn shuffle_requests_follow_the_contract() {
     assert!(adapter.supports_capability(ProviderCapability::ServerShuffle));
     assert!(!adapter.supports_capability(ProviderCapability::LocalShuffle));
 
-    let capability = request(Op::ShuffleCapability, &Query::default());
+    let capability = request(&Op::ShuffleCapability);
     assert_eq!(capability.method, HttpMethod::Get);
     assert_eq!(capability.retry_safety, RetrySafety::Idempotent);
     assert_eq!(
@@ -631,7 +611,7 @@ fn shuffle_requests_follow_the_contract() {
     // Only available and allowed documents allow it; unknown kinds are dropped.
     assert_eq!(
         metadata(
-            Op::ShuffleCapability,
+            &Op::ShuffleCapability,
             r#"{"state":"available","allowed":true,"revision":"r1","scope_kinds":["library","series","season","library_collection","user_collection","playlist"]}"#
         ),
         CatalogMetadata::ShuffleCapability {
@@ -647,7 +627,7 @@ fn shuffle_requests_follow_the_contract() {
     );
     assert_eq!(
         metadata(
-            Op::ShuffleCapability,
+            &Op::ShuffleCapability,
             r#"{"state":"not_configured","allowed":true,"revision":"r1","scope_kinds":[]}"#
         ),
         CatalogMetadata::ShuffleCapability {
@@ -655,13 +635,12 @@ fn shuffle_requests_follow_the_contract() {
             scope_kinds: Vec::new()
         }
     );
-    assert!(parse(Op::ShuffleCapability, r#"{"state":"available"}"#).is_none());
+    assert!(parse(&Op::ShuffleCapability, r#"{"state":"available"}"#).is_none());
 
     // Starting one is never replayed.
-    let start = |scope, id: &str| Query {
-        shuffle_scope: Some(scope),
-        parent_id: id.into(),
-        ..Query::default()
+    let start = |scope, id: &str| Op::CreateShuffle {
+        scope,
+        scope_id: id.into(),
     };
     for (scope, wire_kind) in [
         (ShuffleScopeKind::Series, "series"),
@@ -676,7 +655,7 @@ fn shuffle_requests_follow_the_contract() {
             "user_collection",
         ),
     ] {
-        let create = request(Op::CreateShuffle, &start(scope, "scope-1"));
+        let create = request(&start(scope, "scope-1"));
         assert_eq!(create.method, HttpMethod::Post);
         assert_eq!(create.retry_safety, RetrySafety::Never);
         assert_eq!(create.relative_endpoint, with_widths("/api/v2/shuffles"));
@@ -686,30 +665,43 @@ fn shuffle_requests_follow_the_contract() {
         );
     }
     // Jellyfin box sets and an empty scope have no Silo shuffle.
-    refused(
-        Op::CreateShuffle,
-        &start(ShuffleScopeKind::Collection(CollectionKind::BoxSet), "c1"),
-    );
-    refused(Op::CreateShuffle, &start(ShuffleScopeKind::Series, ""));
-    refused(Op::ShuffleItems, &start(ShuffleScopeKind::Series, ""));
+    refused(&start(
+        ShuffleScopeKind::Collection(CollectionKind::BoxSet),
+        "c1",
+    ));
+    refused(&start(ShuffleScopeKind::Series, ""));
+    refused(&Op::ShuffleItems {
+        scope: ShuffleScopeKind::Series,
+        scope_id: "s1".into(),
+        limit: 20,
+    });
 
     // Reading, advancing, skipping and stopping one shuffle.
-    let query = Query {
-        shuffle_id: "2c4f/9".into(),
-        shuffle_content_id: "episode:s1e2".into(),
-        ..Query::default()
+    let get = |shuffle_id: &str| Op::GetShuffle {
+        shuffle_id: shuffle_id.into(),
     };
-    let read = request(Op::GetShuffle, &query);
+    let advance = |finished_id: &str| Op::AdvanceShuffle {
+        shuffle_id: "2c4f/9".into(),
+        finished_id: finished_id.into(),
+    };
+    let skip = |next_id: &str| Op::SkipShuffleItem {
+        shuffle_id: "2c4f/9".into(),
+        next_id: next_id.into(),
+    };
+    let delete = |shuffle_id: &str| Op::DeleteShuffle {
+        shuffle_id: shuffle_id.into(),
+    };
+    let read = request(&get("2c4f/9"));
     assert_eq!(read.method, HttpMethod::Get);
     assert_eq!(
         read.relative_endpoint,
         with_widths("/api/v2/shuffles/2c4f%2F9")
     );
     for (operation, route, key) in [
-        (Op::AdvanceShuffle, "advance", "from_content_id"),
-        (Op::SkipShuffleItem, "skip", "next_content_id"),
+        (advance("episode:s1e2"), "advance", "from_content_id"),
+        (skip("episode:s1e2"), "skip", "next_content_id"),
     ] {
-        let step = request(operation, &query);
+        let step = request(&operation);
         assert_eq!(step.method, HttpMethod::Post);
         assert_eq!(step.retry_safety, RetrySafety::Idempotent);
         assert_eq!(
@@ -717,25 +709,16 @@ fn shuffle_requests_follow_the_contract() {
             with_widths(&format!("/api/v2/shuffles/2c4f%2F9/{route}"))
         );
         assert_eq!(body(&step), json!({key: "episode:s1e2"}));
-        refused(
-            operation,
-            &Query {
-                shuffle_content_id: String::new(),
-                ..query.clone()
-            },
-        );
     }
-    let stop = request(Op::DeleteShuffle, &query);
+    refused(&advance(""));
+    refused(&skip(""));
+    let stop = request(&delete("2c4f/9"));
     assert_eq!(stop.method, HttpMethod::Delete);
     assert_eq!(stop.retry_safety, RetrySafety::Idempotent);
     assert_eq!(stop.relative_endpoint, "/api/v2/shuffles/2c4f%2F9");
-    parsed(Op::DeleteShuffle, "");
-    let unnamed = Query {
-        shuffle_id: String::new(),
-        ..query
-    };
-    refused(Op::GetShuffle, &unnamed);
-    refused(Op::DeleteShuffle, &unnamed);
+    parsed(&delete("2c4f/9"), "");
+    refused(&get(""));
+    refused(&delete(""));
 
     // A shuffle names what plays now and next, both movie or episode cards.
     let wire = json!({
@@ -747,15 +730,12 @@ fn shuffle_requests_follow_the_contract() {
                  "series_id": "s1", "season_number": 2, "episode_number": 5},
     })
     .to_string();
-    for operation in [
-        Op::CreateShuffle,
-        Op::GetShuffle,
-        Op::AdvanceShuffle,
-        Op::SkipShuffleItem,
-    ] {
+    let started = start(ShuffleScopeKind::Series, "s1");
+    for operation in [&started, &get("7d1f"), &advance("e1"), &skip("e1")] {
         assert_eq!(parsed(operation, &wire).raw_item["id"], "7d1f");
     }
-    let shuffle = map_shuffle(&parsed(Op::CreateShuffle, &wire).raw_item, "connection-1");
+    let answer = parsed(&started, &wire).raw_item;
+    let shuffle = adapter.map_shuffle(&answer.into(), "connection-1").unwrap();
     assert_eq!(shuffle.shuffle_id, "7d1f");
     assert_eq!(shuffle.scope_title, "Dark");
     assert_eq!(shuffle.current.item_id(), "episode:s1e2");
@@ -770,7 +750,7 @@ fn shuffle_requests_follow_the_contract() {
         r#"{"id":"7d1f","current":{"content_id":"s1","type":"series"},"next":{"content_id":"m1","type":"movie"}}"#,
         r#"{"current":{},"next":{}}"#,
     ] {
-        assert!(parse(Op::GetShuffle, wire).is_none());
+        assert!(parse(&get("7d1f"), wire).is_none());
     }
 }
 
@@ -786,34 +766,28 @@ fn jellyfin_only_reads_are_refused() {
     ] {
         assert!(!adapter.supports_capability(capability), "{capability:?}");
     }
-    let query = Query {
-        parent_id: "library-1".into(),
-        item_ids: vec!["movie-1".into()],
-        limit: 10,
-        ..Query::default()
-    };
+    let library_id = "library-1".to_owned();
     for operation in [
-        Op::ResumeItems,
-        Op::MovieRecommendations,
-        Op::LibraryMembership,
+        Op::ResumeItems { limit: 10 },
+        Op::MovieRecommendations {
+            library_id: library_id.clone(),
+            rows: 4,
+            cards_per_row: 10,
+        },
+        Op::LibraryMembership {
+            library_id,
+            item_ids: vec!["movie-1".into()],
+        },
         Op::ServerInfo,
     ] {
-        refused(operation, &query);
+        refused(&operation);
     }
 }
 
 // The time zone retry of `LibraryService::readAiringCalendar`
 #[test]
-fn an_unknown_time_zone_falls_back_to_its_offset() {
-    let at =
-        |zone: &str| offset_time_zone_id(&format!("2026-11-05T12:00[{zone}]").parse().unwrap());
-    // Etc names invert the sign.
-    assert_eq!(at("America/New_York").as_deref(), Some("Etc/GMT+5"));
-    assert_eq!(at("Europe/Berlin").as_deref(), Some("Etc/GMT-1"));
-    assert_eq!(at("UTC").as_deref(), Some("Etc/UTC"));
-    assert_eq!(at("Pacific/Kiritimati").as_deref(), Some("Etc/GMT-14"));
-    assert_eq!(at("Asia/Kolkata"), None);
-
+fn an_unknown_time_zone_is_told_from_other_failures() {
+    let adapter = SiloProviderAdapter::new();
     let error = |status, location: &str| NetworkError {
         http_status: Some(status),
         response_body: json!({"title": "Unprocessable", "errors": [{"location": location}]})
@@ -821,8 +795,8 @@ fn an_unknown_time_zone_falls_back_to_its_offset() {
             .into_bytes(),
         ..NetworkError::default()
     };
-    assert!(rejects_time_zone(&error(422, "query.timezone")));
-    assert!(rejects_time_zone(&error(400, "query.timezone")));
-    assert!(!rejects_time_zone(&error(422, "query.start")));
-    assert!(!rejects_time_zone(&error(500, "query.timezone")));
+    assert!(adapter.rejects_time_zone(&error(422, "query.timezone")));
+    assert!(adapter.rejects_time_zone(&error(400, "query.timezone")));
+    assert!(!adapter.rejects_time_zone(&error(422, "query.start")));
+    assert!(!adapter.rejects_time_zone(&error(500, "query.timezone")));
 }

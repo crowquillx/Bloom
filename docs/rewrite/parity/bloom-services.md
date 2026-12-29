@@ -104,7 +104,7 @@ change of account or profile it answers `SessionChanged`, where C++ dropped the 
 | "A session operation is already in progress.", loading flag | not here: `bloom` | |
 | `setDeviceName` | dropped: nothing called it | |
 | Subtitle appearance sync: adopts the server's, writes changes after 1.5 s, retries after a restart, reset removes the override | done; the app must call `flush_pending_write()` on quit, which does not wait for the answer | `src/subtitle_appearance_sync.rs` |
-| Images fetched with their own connection's credentials; expired Silo addresses renewed | done | `src/artwork.rs` |
+| Images fetched with their own connection's credentials; expired Silo addresses renewed; signed addresses forgotten when a session ends | done | `src/artwork.rs`, `Auth::leave` |
 
 ## Settings used
 

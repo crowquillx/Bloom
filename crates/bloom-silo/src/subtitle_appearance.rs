@@ -1,8 +1,6 @@
 //! Silo's subtitle appearance document against Bloom's.
 
-use bloom_models::provider::{
-    CatalogMetadata, CatalogParseError, ProviderCatalogOperation, ProviderCatalogResponse,
-};
+use bloom_models::provider::{CatalogMetadata, CatalogParseError, ProviderCatalogResponse};
 use bloom_models::subtitle_appearance::{
     SubtitleAppearance, SubtitleAppearancePatch, SubtitleBackground, SubtitleColor, SubtitleFont,
     SubtitleOutline, SubtitleShadow,
@@ -165,15 +163,8 @@ fn parse_document(value: &str) -> Object {
 }
 
 pub(crate) fn parse_response(
-    operation: ProviderCatalogOperation,
-    body: &[u8],
+    object: &Object,
 ) -> Result<ProviderCatalogResponse, CatalogParseError> {
-    // Removing the override answers 204.
-    if operation == ProviderCatalogOperation::SetSubtitleAppearance && body.trim_ascii().is_empty()
-    {
-        return Ok(ProviderCatalogResponse::default());
-    }
-    let object = parse_object(body).unwrap_or_default();
     let (Some(effective), Some(has_device_override)) = (
         object.at("effective_value").as_str(),
         object.at("has_device_override").as_bool(),

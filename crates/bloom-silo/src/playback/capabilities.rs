@@ -1,59 +1,10 @@
 //! What Bloom tells Silo it can play: mpv decodes everything itself, so the original file comes
 //! first and server streams are the fallback.
 
+use bloom_models::codecs::LOCAL_DECODE_CODECS;
 use bloom_models::provider::PlaybackProviderContext;
 use serde_json::{Value, json};
 
-/// Every audio codec mpv's FFmpeg decodes. What the output can take undecoded is no concern of the
-/// server.
-const AUDIO_CODECS: &[&str] = &[
-    "aac",
-    "aac_latm",
-    "ac3",
-    "eac3",
-    "dts",
-    "dts-hd",
-    "truehd",
-    "mlp",
-    "flac",
-    "alac",
-    "ape",
-    "wavpack",
-    "tta",
-    "tak",
-    "shorten",
-    "opus",
-    "vorbis",
-    "speex",
-    "mp1",
-    "mp2",
-    "mp3",
-    "wmav1",
-    "wmav2",
-    "wmapro",
-    "wmalossless",
-    "wmavoice",
-    "atrac3",
-    "atrac3plus",
-    "pcm_alaw",
-    "pcm_mulaw",
-    "pcm_bluray",
-    "pcm_dvd",
-    "pcm_s8",
-    "pcm_u8",
-    "pcm_s16le",
-    "pcm_s16be",
-    "pcm_s24le",
-    "pcm_s24be",
-    "pcm_s32le",
-    "pcm_s32be",
-    "pcm_s64le",
-    "pcm_s64be",
-    "pcm_f32le",
-    "pcm_f32be",
-    "pcm_f64le",
-    "pcm_f64be",
-];
 const VIDEO_CODECS: &[&str] = &[
     "h264",
     "hevc",
@@ -89,7 +40,7 @@ pub(super) fn client() -> Value {
         "audio_evidence": "declared",
         "codecs_video": VIDEO_CODECS,
         "codecs_video_hardware": [],
-        "codecs_audio": AUDIO_CODECS,
+        "codecs_audio": LOCAL_DECODE_CODECS,
         "containers": CONTAINERS,
         "max_resolution": "8k",
         "hdr": true,
@@ -114,7 +65,7 @@ pub(super) fn playback_context(context: &PlaybackProviderContext) -> Value {
         "supported_on_device": true,
         "containers": CONTAINERS,
         "video_codecs": VIDEO_CODECS,
-        "audio_decode_codecs": AUDIO_CODECS,
+        "audio_decode_codecs": LOCAL_DECODE_CODECS,
         "audio_passthrough_codecs": [],
         "subtitles": {
             "embedded_text": true,
@@ -138,7 +89,7 @@ pub(super) fn playback_context(context: &PlaybackProviderContext) -> Value {
         "supported_on_device": true,
         "containers": [],
         "video_codecs": VIDEO_CODECS,
-        "audio_decode_codecs": AUDIO_CODECS,
+        "audio_decode_codecs": LOCAL_DECODE_CODECS,
         "audio_passthrough_codecs": [],
         "hdr_details": {
             "hdr10": true,

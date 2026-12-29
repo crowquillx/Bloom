@@ -161,6 +161,9 @@ pub struct MediaSource {
     pub playback_variant_id: String,
     pub presentation_part_index: i32,
     pub presentation_part_total: i32,
+    /// The server has seek previews of this file (Silo). Jellyfin lists them with the item instead.
+    #[serde(skip_serializing_if = "is_default")]
+    pub trickplay_available: bool,
     pub media_streams: Vec<MediaStream>,
     #[serde(skip_serializing_if = "ServerTrackPreferences::is_empty")]
     pub server_track_preferences: ServerTrackPreferences,

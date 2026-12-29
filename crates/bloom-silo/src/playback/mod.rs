@@ -42,7 +42,6 @@ const SEEK_REANCHOR: &str = "seek_reanchor_v1";
 const TRICKPLAY: &str = "trickplay_v1";
 
 const MAX_SCOPES: usize = 32;
-const MAX_PREVIEW_ITEMS: usize = 64;
 const MAX_SESSIONS: usize = 64;
 
 /// The server, profile and account an answer belongs to.
@@ -88,8 +87,6 @@ struct Session {
 #[derive(Default)]
 struct State {
     servers: HashMap<Scope, Server>,
-    /// The files of an item that have previews.
-    preview_files: HashMap<(Scope, String), HashSet<String>>,
     previews: HashMap<(Scope, String), Previews>,
     sessions: HashMap<String, Session>,
     sessions_started: u64,
@@ -238,25 +235,19 @@ impl PlaybackProvider for SiloPlaybackProvider {
         &self,
         context: &PlaybackProviderContext,
         media: &MediaRef,
-        file_id: &str,
+        source: &MediaSource,
     ) -> Option<PlaybackRequest> {
         let scope = Scope::of(context);
         let mut state = self.state();
         let offered = state.offers(&scope, TRICKPLAY);
-        let key = (scope, media.item_id.clone());
-        state.previews.remove(&key);
-        let has_previews = !file_id.is_empty()
-            && state
-                .preview_files
-                .get(&key)
-                .is_some_and(|files| files.contains(file_id));
-        if !offered || !has_previews {
+        state.previews.remove(&(scope, media.item_id.clone()));
+        if !offered || !source.trickplay_available {
             return None;
         }
         let route = with_id("/api/v2/watch/{}/trickplay", &media.item_id)?;
         Some(PlaybackRequest::get(format!(
             "{route}?file_id={}",
-            query_value(file_id)
+            query_value(&source.id)
         )))
     }
 
@@ -337,23 +328,11 @@ impl PlaybackProvider for SiloPlaybackProvider {
 
     fn parse_playback_info_response(
         &self,
-        context: &PlaybackProviderContext,
-        media: &MediaRef,
+        _context: &PlaybackProviderContext,
+        _media: &MediaRef,
         response: &Value,
         _source: Option<&MediaSource>,
     ) -> Result<PlaybackInfo, PlaybackParseError> {
-        let files = response
-            .list("versions")
-            .iter()
-            .filter(|version| version.flag("trickplay_available"))
-            .map(|version| version.owned("file_id"))
-            .collect();
-        remember(
-            &mut self.state().preview_files,
-            MAX_PREVIEW_ITEMS,
-            (Scope::of(context), media.item_id.clone()),
-            files,
-        );
         let info = versions::playback_info(response);
         if info.media_sources.is_empty() {
             return Err(PlaybackParseError(

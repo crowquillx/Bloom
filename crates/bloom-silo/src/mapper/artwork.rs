@@ -2,7 +2,14 @@
 
 use std::fmt::Write;
 
+use bloom_models::airing::Airing;
 use bloom_models::artwork::{ArtworkKind, ArtworkOwnerKind, ArtworkRef, ArtworkSet};
+use bloom_models::collection::MediaCollection;
+use bloom_models::extras::Extra;
+use bloom_models::library::LibraryView;
+use bloom_models::media::MediaItem;
+use bloom_models::person::Person;
+use bloom_models::playback::Chapter;
 
 use crate::encoding::sha256_hex;
 use crate::json::Wire;
@@ -91,8 +98,7 @@ pub(crate) fn image(
     })
 }
 
-/// A reference whose identity may still change; the URL is attached last, because it is remembered
-/// under the identity.
+/// A reference whose identity may still change, and its URL.
 pub(crate) struct Image {
     artwork: ArtworkRef,
     url: String,
@@ -254,4 +260,81 @@ pub(crate) fn add_extended(
     );
     set.thumbhashes.thumb = wire.owned("thumb_thumbhash");
     set.thumbhashes.banner = wire.owned("banner_thumbhash");
+}
+
+/// What carries signed images. [`crate::SiloProviderAdapter`] remembers them.
+pub(crate) trait Pictured {
+    fn pictures<'a>(&'a self, out: &mut Vec<&'a ArtworkRef>);
+}
+
+impl<T: Pictured> Pictured for Option<T> {
+    fn pictures<'a>(&'a self, out: &mut Vec<&'a ArtworkRef>) {
+        self.iter().for_each(|entry| entry.pictures(out));
+    }
+}
+
+impl<T: Pictured> Pictured for Vec<T> {
+    fn pictures<'a>(&'a self, out: &mut Vec<&'a ArtworkRef>) {
+        self.iter().for_each(|entry| entry.pictures(out));
+    }
+}
+
+/// Every named reference is also in `all`.
+impl Pictured for ArtworkSet {
+    fn pictures<'a>(&'a self, out: &mut Vec<&'a ArtworkRef>) {
+        out.extend(&self.all);
+    }
+}
+
+impl Pictured for Person {
+    fn pictures<'a>(&'a self, out: &mut Vec<&'a ArtworkRef>) {
+        out.extend(&self.artwork);
+    }
+}
+
+impl Pictured for Chapter {
+    fn pictures<'a>(&'a self, out: &mut Vec<&'a ArtworkRef>) {
+        out.extend(&self.artwork);
+    }
+}
+
+impl Pictured for LibraryView {
+    fn pictures<'a>(&'a self, out: &mut Vec<&'a ArtworkRef>) {
+        self.artwork.pictures(out);
+    }
+}
+
+impl Pictured for MediaCollection {
+    fn pictures<'a>(&'a self, out: &mut Vec<&'a ArtworkRef>) {
+        self.artwork.pictures(out);
+    }
+}
+
+impl Pictured for Extra {
+    fn pictures<'a>(&'a self, out: &mut Vec<&'a ArtworkRef>) {
+        self.artwork.pictures(out);
+    }
+}
+
+impl Pictured for Airing {
+    fn pictures<'a>(&'a self, out: &mut Vec<&'a ArtworkRef>) {
+        self.artwork.pictures(out);
+    }
+}
+
+impl Pictured for MediaItem {
+    fn pictures<'a>(&'a self, out: &mut Vec<&'a ArtworkRef>) {
+        self.artwork.pictures(out);
+        self.people.pictures(out);
+        self.next_airing.pictures(out);
+        let parts = self
+            .playback_variants
+            .iter()
+            .flat_map(|variant| &variant.parts);
+        let files = self
+            .versions
+            .iter()
+            .chain(parts.flat_map(|part| &part.versions));
+        files.for_each(|file| file.chapters.pictures(out));
+    }
 }

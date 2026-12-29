@@ -3,9 +3,10 @@ use bloom_models::http::HttpMethod;
 use bloom_models::jiff::civil::Date;
 use bloom_models::library::{LibrarySort, SortOrder};
 use bloom_models::provider::{
-    ProviderCatalogOperation as Operation, ProviderCatalogQuery, ProviderCatalogRequest,
-    ProviderCatalogRetrySafety, ProviderCatalogTriState as TriState, ProviderCollectionScope,
-    ResolutionFilter, SeriesStatusFilter, UnsupportedOperation,
+    BackdropPage, CatalogPage, FilterFacet, LibraryQuery, ProviderCatalogContext,
+    ProviderCatalogOperation as Operation, ProviderCatalogRequest, ProviderCatalogRetrySafety,
+    ProviderCatalogTriState as TriState, ProviderCollectionScope, ResolutionFilter,
+    SeriesStatusFilter, UnsupportedOperation,
 };
 use bloom_models::shuffle::ShuffleScopeKind;
 
@@ -24,202 +25,221 @@ const LIST_FIELDS: &str = "DateCreated,ChildCount,ParentId,Overview,PrimaryImage
 
 type Built = Result<ProviderCatalogRequest, UnsupportedOperation>;
 
-pub(super) fn create(operation: Operation, query: &ProviderCatalogQuery) -> Built {
+pub(super) fn create(operation: &Operation, context: &ProviderCatalogContext) -> Built {
     use Operation as O;
-    let q = Checked(query);
+    let q = Asker(context);
     match operation {
         O::Views => Ok(get(q.for_user("views")?.on("/UserViews"))),
-        O::Items => items(q),
-        O::FilterOptions => filter_options(q),
-        O::NextUp => next_up(q),
-        O::ResumeItems => resume_items(q),
-        O::LatestMedia => latest_media(q),
-        O::HomeBackdrops => home_backdrops(q),
-        O::ScreensaverItems => screensaver_items(q),
-        O::Item => {
-            let fields = if q.fields.is_empty() {
+        O::Items(query) => items(q, query),
+        O::Seasons { series_id } => items(q, &children(series_id, "Season")),
+        O::Episodes { season_id } => items(q, &children(season_id, "Episode")),
+        O::FilterOptions {
+            library_id,
+            item_types,
+            recursive,
+            facet,
+        } => filter_options(q, library_id, item_types, *recursive, *facet),
+        O::NextUp { rewatching, cutoff } => next_up(q, *rewatching, *cutoff),
+        O::ResumeItems { limit } => resume_items(q, *limit),
+        O::LatestMedia { library_id } => latest_media(q, library_id),
+        O::HomeBackdrops(page) => home_backdrops(q, *page),
+        O::ScreensaverItems { limit } => screensaver_items(q, *limit),
+        O::Item { item_id, fields } => {
+            let fields = if fields.is_empty() {
                 DETAIL_FIELDS.to_owned()
             } else {
-                q.fields.join(",")
+                fields.join(",")
             };
             Ok(with_validators(
-                get(single_item(q, "item", &fields)?.on("/Items")),
-                &q,
+                get(single_item(q, "item", item_id, &fields)?.on("/Items")),
+                q,
             ))
         }
-        O::Chapters => {
-            let query = single_item(q, "chapters", "Chapters")?;
+        O::Chapters { item_id } => {
+            let query = single_item(q, "chapters", item_id, "Chapters")?;
             Ok(get(query
                 .with("EnableImages", "true")
                 .with("EnableImageTypes", "Chapter")
                 .with("ImageTypeLimit", "100")
                 .on("/Items")))
         }
-        O::Versions => Ok(get(single_item(q, "versions", "MediaSources")?.on("/Items"))),
-        O::HeroOverviews => hero_overview(q),
-        O::ResolveLibrary => Ok(get(q
-            .for_title("library resolution")?
-            .on(&q.item_path("/Ancestors")))),
-        O::SimilarItems => {
+        O::Versions { item_id } => Ok(get(
+            single_item(q, "versions", item_id, "MediaSources")?.on("/Items")
+        )),
+        O::HeroOverviews { series_id } => hero_overview(q, series_id),
+        O::ResolveLibrary { item_id } => Ok(get(q
+            .for_title("library resolution", item_id)?
+            .on(&item_path(item_id, "/Ancestors")))),
+        O::SimilarItems { item_id, limit } => {
             let query = q
-                .for_title("similar items")?
-                .number("Limit", q.limit.max(1));
+                .for_title("similar items", item_id)?
+                .number("Limit", (*limit).max(1));
             Ok(get(query
                 .with("Fields", "PrimaryImageAspectRatio,Overview,ChildCount")
-                .on(&q.item_path("/Similar"))))
+                .on(&item_path(item_id, "/Similar"))))
         }
-        O::NextUnplayedEpisode => next_unplayed_episode(q),
-        O::SetWatched => set_state(q, "UserPlayedItems"),
-        O::SetFavorite => set_state(q, "UserFavoriteItems"),
-        O::SetUserRating => set_rating(q),
-        O::ClearResumePosition => clear_resume_position(q),
-        O::Search => search(q),
-        O::RandomItems => {
+        O::NextUnplayedEpisode { series_id } => next_unplayed_episode(q, series_id),
+        O::SetWatched { item_id, watched } => set_state(q, "UserPlayedItems", item_id, *watched),
+        O::SetFavorite { item_id, favorite } => {
+            set_state(q, "UserFavoriteItems", item_id, *favorite)
+        }
+        O::SetUserRating { item_id, rating } => set_rating(q, item_id, *rating),
+        O::ClearResumePosition { item_id } => clear_resume_position(q, item_id),
+        O::Search {
+            term,
+            library_id,
+            limit,
+        } => search(q, term, library_id, *limit),
+        O::RandomItems { limit } => {
             let query = q
                 .for_user("random items")?
                 .with("IncludeItemTypes", "Movie,Series")
                 .with("Recursive", "true");
             Ok(get(query
                 .with("SortBy", "Random")
-                .number("Limit", or(q.limit, 50))
+                .number("Limit", or(*limit, 50))
                 .with("Fields", "Overview")
                 .on("/Items")))
         }
-        O::HeroItems => hero_items(q),
-        O::ThemeSongs => {
-            q.require_item("theme songs")?;
-            Ok(get(q.item_path("/ThemeSongs")))
+        O::HeroItems {
+            library_id,
+            limit,
+            unwatched_only,
+        } => hero_items(q, library_id, *limit, *unwatched_only),
+        O::ThemeSongs { item_id } => {
+            require_item("theme songs", item_id)?;
+            Ok(get(item_path(item_id, "/ThemeSongs")))
         }
-        O::SpecialFeatures => item_read(q, "extras", "/SpecialFeatures"),
-        O::LocalTrailers => item_read(q, "extras", "/LocalTrailers"),
-        O::UpcomingAirings => upcoming_airings(q),
+        O::SpecialFeatures { item_id } => item_read(q, "extras", item_id, "/SpecialFeatures"),
+        O::LocalTrailers { item_id } => item_read(q, "extras", item_id, "/LocalTrailers"),
+        O::UpcomingAirings {
+            start_index, limit, ..
+        } => upcoming_airings(q, *start_index, *limit),
         // By ID: names are not unique, so the name-keyed `/Persons/{name}` could answer someone else.
-        O::Person => item_read(q, "person", ""),
-        O::PersonItems => person_items(q),
-        O::PersonSearch => person_search(q),
-        O::LibraryLetters => letters(q, false),
-        O::LibraryLetterCount => letters(q, true),
-        O::MovieRecommendations => movie_recommendations(q),
-        O::LibraryMembership => library_membership(q),
+        O::Person { person_id } => item_read(q, "person", person_id, ""),
+        O::PersonItems { person_id, page } => person_items(q, person_id, page),
+        O::PersonSearch { term, limit } => person_search(q, term, *limit),
+        O::LibraryLetters(query) => letters(q, query, false),
+        O::LibraryLetterCount(query) => letters(q, query, true),
+        O::MovieRecommendations {
+            library_id,
+            rows,
+            cards_per_row,
+        } => movie_recommendations(q, library_id, *rows, *cards_per_row),
+        O::LibraryMembership {
+            library_id,
+            item_ids,
+        } => library_membership(q, library_id, item_ids),
         O::ServerInfo => Ok(get("/System/Info/Public".into())),
-        O::WatchHistory => watch_history(q),
-        O::ShuffleItems => shuffle_items(q),
-        O::LibraryCollections => library_collections(q),
-        O::CollectionItems => collection_items(q),
-        O::ItemCollections => {
+        O::WatchHistory { library_id, page } => watch_history(q, library_id, page),
+        O::ShuffleItems {
+            scope,
+            scope_id,
+            limit,
+        } => shuffle_items(q, *scope, scope_id, *limit),
+        O::LibraryCollections {
+            scope,
+            start_index,
+            limit,
+        } => library_collections(q, scope, *start_index, *limit),
+        O::CollectionItems {
+            collection_id,
+            sort_by,
+            page,
+            ..
+        } => collection_items(q, collection_id, *sort_by, page),
+        O::ItemCollections { item_id, limit } => {
             q.require_user("item collections")?;
-            q.require_item("item collections")?;
+            require_item("item collections", item_id)?;
             let query = Query::default()
-                .with("userId", pct(&q.user_id))
+                .with("userId", pct(&q.0.user_id))
                 .with("fields", COLLECTION_FIELDS);
             Ok(get(query
-                .number("limit", or(q.limit, 20))
-                .on(&q.item_path("/Collections"))))
+                .number("limit", or(*limit, 20))
+                .on(&item_path(item_id, "/Collections"))))
         }
 
-        O::ThemeSongsCapability | O::ThemeSongPlayback => {
+        O::ThemeSongsCapability | O::ThemeSongPlayback { .. } => {
             unsupported("Jellyfin theme songs do not use grants")
         }
         O::PosterBadgeSettings | O::PosterBadgeDefaults => {
             unsupported("Jellyfin has no server-side poster badge preferences")
         }
-        O::HomeSections | O::HomeCapabilities => {
+        O::HomeSections { .. } | O::HomeCapabilities => {
             unsupported("Jellyfin has no profile-curated Home rows")
         }
-        O::Watchlist | O::SetWatchlist => {
+        O::Watchlist { .. } | O::SetWatchlist { .. } => {
             unsupported("Jellyfin has no watchlist distinct from favorites")
         }
-        O::NotInterestedCapability | O::SetNotInterested => {
+        O::NotInterestedCapability | O::SetNotInterested { .. } => {
             unsupported("Jellyfin has no Not interested state")
         }
         O::MediaRequestStatus
-        | O::MediaRequestSearch
-        | O::MediaRequestDetail
-        | O::CreateMediaRequest
+        | O::MediaRequestSearch { .. }
+        | O::MediaRequestDetail(_)
+        | O::CreateMediaRequest { .. }
         | O::MediaRequestDiscover
-        | O::MediaRequestDiscoverSection
-        | O::MediaRequestList
-        | O::CancelMediaRequest
-        | O::SetMediaRequestFollow
-        | O::SetWatchlistTitle
-        | O::MediaRequestBrowseCategories
-        | O::MediaRequestBrowse => unsupported("Jellyfin has no server-side media requests"),
-        O::LibrarySections | O::LibrarySectionItems => {
+        | O::MediaRequestDiscoverSection { .. }
+        | O::MediaRequestList { .. }
+        | O::CancelMediaRequest { .. }
+        | O::SetMediaRequestFollow { .. }
+        | O::SetWatchlistTitle { .. }
+        | O::MediaRequestBrowseCategories(_)
+        | O::MediaRequestBrowse { .. } => unsupported("Jellyfin has no server-side media requests"),
+        O::LibrarySections { .. } | O::LibrarySectionItems { .. } => {
             unsupported("Jellyfin has no profile-curated library rows")
         }
         O::CatalogSearchCapabilities => {
             unsupported("Jellyfin people search and letter index need no capability read")
         }
-        O::SetHomeDismissal => unsupported("Jellyfin has no Home dismissals"),
-        O::SubtitleAppearance | O::SetSubtitleAppearance => {
+        O::SetHomeDismissal { .. } => unsupported("Jellyfin has no Home dismissals"),
+        O::SubtitleAppearance | O::SetSubtitleAppearance { .. } | O::ResetSubtitleAppearance => {
             unsupported("Jellyfin keeps no subtitle appearance Bloom can apply")
         }
-        O::BecauseWatched => {
+        O::BecauseWatched { .. } => {
             unsupported("Jellyfin has no because-watched read; similar items stand in")
         }
-        O::RemoveFromWatchHistory => {
+        O::RemoveFromWatchHistory { .. } => {
             unsupported("Jellyfin keeps no watch history apart from played state")
         }
-        O::WatchTonight => unsupported("Jellyfin has no Watch Tonight picks"),
-        O::TasteSeedFavorites | O::TasteSeedItems | O::SubmitTasteSeed => {
+        O::WatchTonight { .. } => unsupported("Jellyfin has no Watch Tonight picks"),
+        O::TasteSeedFavorites | O::TasteSeedItems { .. } | O::SubmitTasteSeed { .. } => {
             unsupported("Jellyfin has no taste seeding")
         }
         O::ShuffleCapability
-        | O::CreateShuffle
-        | O::GetShuffle
-        | O::AdvanceShuffle
-        | O::SkipShuffleItem
-        | O::DeleteShuffle => unsupported("Jellyfin has no server shuffles"),
+        | O::CreateShuffle { .. }
+        | O::GetShuffle { .. }
+        | O::AdvanceShuffle { .. }
+        | O::SkipShuffleItem { .. }
+        | O::DeleteShuffle { .. } => unsupported("Jellyfin has no server shuffles"),
         O::ImageCapabilities => {
             unsupported("Jellyfin item details list every image without a capability read")
         }
     }
 }
 
-/// The caller's query, with the checks that requests share.
+/// Who asks, with the checks that requests share.
 #[derive(Clone, Copy)]
-struct Checked<'a>(&'a ProviderCatalogQuery);
+struct Asker<'a>(&'a ProviderCatalogContext);
 
-impl std::ops::Deref for Checked<'_> {
-    type Target = ProviderCatalogQuery;
-
-    fn deref(&self) -> &ProviderCatalogQuery {
-        self.0
-    }
-}
-
-impl Checked<'_> {
+impl Asker<'_> {
     fn require_user(&self, operation: &str) -> Result<(), UnsupportedOperation> {
-        require(!self.user_id.is_empty(), || {
+        require(!self.0.user_id.is_empty(), || {
             format!("Jellyfin {operation} requires a user ID")
-        })
-    }
-
-    fn require_item(&self, operation: &str) -> Result<(), UnsupportedOperation> {
-        require(!self.item_id.is_empty(), || {
-            format!("Jellyfin {operation} requires an item ID")
         })
     }
 
     /// A query that starts with the user.
     fn for_user(&self, operation: &str) -> Result<Query, UnsupportedOperation> {
         self.require_user(operation)?;
-        Ok(Query::default().with("UserId", pct(&self.user_id)))
+        Ok(Query::default().with("UserId", pct(&self.0.user_id)))
     }
 
-    /// [`Self::for_user`], for a request about `item_id`.
-    fn for_title(&self, operation: &str) -> Result<Query, UnsupportedOperation> {
+    /// [`Self::for_user`], for a request about one item.
+    fn for_title(&self, operation: &str, item_id: &str) -> Result<Query, UnsupportedOperation> {
         let query = self.for_user(operation)?;
-        self.require_item(operation)?;
+        require_item(operation, item_id)?;
         Ok(query)
-    }
-
-    fn item_path(&self, route: &str) -> String {
-        format!("/Items/{}{route}", pct(&self.item_id))
-    }
-
-    fn start(&self) -> i32 {
-        self.start_index.max(0)
     }
 }
 
@@ -229,6 +249,16 @@ fn require(met: bool, reason: impl FnOnce() -> String) -> Result<(), Unsupported
     } else {
         Err(UnsupportedOperation(reason()))
     }
+}
+
+fn require_item(operation: &str, item_id: &str) -> Result<(), UnsupportedOperation> {
+    require(!item_id.is_empty(), || {
+        format!("Jellyfin {operation} requires an item ID")
+    })
+}
+
+fn item_path(item_id: &str, route: &str) -> String {
+    format!("/Items/{}{route}", pct(item_id))
 }
 
 fn unsupported(reason: &str) -> Built {
@@ -258,13 +288,10 @@ fn write(method: HttpMethod, endpoint: String) -> ProviderCatalogRequest {
     }
 }
 
-fn with_validators(
-    mut request: ProviderCatalogRequest,
-    query: &ProviderCatalogQuery,
-) -> ProviderCatalogRequest {
+fn with_validators(mut request: ProviderCatalogRequest, q: Asker<'_>) -> ProviderCatalogRequest {
     for (name, value) in [
-        ("If-None-Match", &query.etag),
-        ("If-Modified-Since", &query.last_modified),
+        ("If-None-Match", &q.0.etag),
+        ("If-Modified-Since", &q.0.last_modified),
     ] {
         if !value.is_empty() {
             request.extra_headers.insert(name, value);
@@ -274,17 +301,18 @@ fn with_validators(
 }
 
 fn single_item(
-    q: Checked<'_>,
+    q: Asker<'_>,
     operation: &str,
+    item_id: &str,
     fields: &str,
 ) -> Result<Query, UnsupportedOperation> {
-    Ok(q.for_title(operation)?
-        .with("Ids", pct(&q.item_id))
+    Ok(q.for_title(operation, item_id)?
+        .with("Ids", pct(item_id))
         .with("Fields", fields)
         .with("EnableUserData", "true"))
 }
 
-fn native_sort(q: &ProviderCatalogQuery) -> &'static str {
+fn native_sort(q: &LibraryQuery) -> &'static str {
     match q.sort_by {
         LibrarySort::LibraryOrder => "ParentIndexNumber,IndexNumber,SortName",
         LibrarySort::Title => "SortName",
@@ -304,7 +332,7 @@ fn native_sort(q: &ProviderCatalogQuery) -> &'static str {
     }
 }
 
-fn native_sort_order(q: &ProviderCatalogQuery) -> Option<String> {
+fn native_sort_order(q: &LibraryQuery) -> Option<String> {
     let order = match q.sort_order {
         SortOrder::Unspecified => return None,
         SortOrder::Ascending => "Ascending",
@@ -344,19 +372,27 @@ fn start_of(day: Date) -> String {
     format!("{day}T00:00:00Z")
 }
 
-fn items(q: Checked<'_>) -> Built {
-    let request = get(items_query(q)?.on("/Items"));
-    Ok(if q.use_cache_validation {
-        with_validators(request, &q)
-    } else {
-        request
-    })
+fn items(q: Asker<'_>, titles: &LibraryQuery) -> Built {
+    Ok(with_validators(
+        get(items_query(q, titles)?.on("/Items")),
+        q,
+    ))
 }
 
-fn items_query(q: Checked<'_>) -> Result<Query, UnsupportedOperation> {
-    let mut query = q.for_user("items")?;
-    if !q.parent_id.is_empty() {
-        query.add("ParentId", pct(&q.parent_id));
+/// The seasons of a series, or the episodes of a season.
+fn children(parent_id: &str, kind: &str) -> LibraryQuery {
+    LibraryQuery {
+        library_id: parent_id.into(),
+        include_item_types: vec![kind.into()],
+        include_heavy_fields: false,
+        ..LibraryQuery::default()
+    }
+}
+
+fn items_query(asker: Asker<'_>, q: &LibraryQuery) -> Result<Query, UnsupportedOperation> {
+    let mut query = asker.for_user("items")?;
+    if !q.library_id.is_empty() {
+        query.add("ParentId", pct(&q.library_id));
     }
     let fields = match (q.fields.is_empty(), q.include_heavy_fields) {
         (false, _) => q.fields.join(","),
@@ -392,7 +428,6 @@ fn items_query(q: Checked<'_>) -> Result<Query, UnsupportedOperation> {
     match q.watched {
         TriState::Yes => query.add("IsPlayed", "true"),
         TriState::No => query.add("IsPlayed", "false"),
-        TriState::Any if q.unwatched_only => query.add("IsPlayed", "false"),
         TriState::Any => {}
     }
     match q.favorite {
@@ -429,8 +464,8 @@ fn items_query(q: Checked<'_>) -> Result<Query, UnsupportedOperation> {
     if q.recursive {
         query.add("Recursive", "true");
     }
-    query.add("SortBy", native_sort(&q));
-    if let Some(order) = native_sort_order(&q) {
+    query.add("SortBy", native_sort(q));
+    if let Some(order) = native_sort_order(q) {
         query.add("SortOrder", order);
     }
     Ok(query)
@@ -439,17 +474,17 @@ fn items_query(q: Checked<'_>) -> Result<Query, UnsupportedOperation> {
 /// The sort names of the whole filtered list, or with `count_only` its length. Jellyfin has no
 /// letter index, and `NameLessThan` compares only the first character of `SortName` or `Name`
 /// ("The Matrix" counts under T, not M), so it cannot locate a letter in `SortName` order.
-fn letters(q: Checked<'_>, count_only: bool) -> Built {
-    if q.sort_by != LibrarySort::Title {
+fn letters(q: Asker<'_>, titles: &LibraryQuery, count_only: bool) -> Built {
+    if titles.sort_by != LibrarySort::Title {
         return unsupported("The letter index counts title order only");
     }
-    let titles = ProviderCatalogQuery {
+    let titles = LibraryQuery {
         start_index: 0,
         limit: 0,
         fields: vec!["SortName".into()],
-        ..q.0.clone()
+        ..titles.clone()
     };
-    let mut query = items_query(Checked(&titles))?;
+    let mut query = items_query(q, &titles)?;
     query.remove("EnableImageTypes");
     query = query
         .with("EnableImages", "false")
@@ -461,28 +496,28 @@ fn letters(q: Checked<'_>, count_only: bool) -> Built {
     Ok(get(query.on("/Items")))
 }
 
-fn filter_options(q: Checked<'_>) -> Built {
+fn filter_options(
+    q: Asker<'_>,
+    library_id: &str,
+    item_types: &[String],
+    recursive: bool,
+    facet: FilterFacet,
+) -> Built {
     let mut query = q.for_user("filter options")?;
-    let (path, named) = match q.filter_facet.trim().to_lowercase().as_str() {
-        "genres" => ("/Genres", true),
-        "studios" => ("/Studios", true),
-        "" | "filters" => ("/Items/Filters2", false),
-        _ => {
-            return unsupported(&format!(
-                "Unsupported Jellyfin filter facet: {}",
-                q.filter_facet
-            ));
-        }
+    if !library_id.is_empty() {
+        query.add("ParentId", pct(library_id));
+    }
+    if !item_types.is_empty() {
+        query.add("IncludeItemTypes", item_types.join(","));
+    }
+    let path = match facet {
+        FilterFacet::All => "/Items/Filters2",
+        FilterFacet::Genres => "/Genres",
+        FilterFacet::Studios => "/Studios",
     };
-    if !q.parent_id.is_empty() {
-        query.add("ParentId", pct(&q.parent_id));
-    }
-    if !q.include_item_types.is_empty() {
-        query.add("IncludeItemTypes", q.include_item_types.join(","));
-    }
-    if named {
+    if facet != FilterFacet::All {
         query.add("Limit", "500");
-    } else if q.recursive {
+    } else if recursive {
         query.add("Recursive", "true");
     }
     Ok(get(query.on(path)))
@@ -498,22 +533,22 @@ fn home_cards(query: Query, limit: i32) -> Query {
         .with("EnableImageTypes", "Primary,Thumb,Backdrop,Logo")
 }
 
-fn next_up(q: Checked<'_>) -> Built {
+fn next_up(q: Asker<'_>, rewatching: bool, cutoff: Option<Date>) -> Built {
     // Part-watched next episodes stay in, so a failed resume read still shows them. The page leaves
     // room for them beside the episodes still to start.
     let mut query = home_cards(q.for_user("next up")?, 20).with("EnableResumable", "true");
-    if q.next_up_rewatching {
+    if rewatching {
         query.add("EnableRewatching", "true");
     }
-    if let Some(day) = q.next_up_cutoff {
+    if let Some(day) = cutoff {
         query.add("NextUpDateCutoff", start_of(day));
     }
     Ok(get(query.on("/Shows/NextUp")))
 }
 
-fn resume_items(q: Checked<'_>) -> Built {
+fn resume_items(q: Asker<'_>, limit: i32) -> Built {
     // The server orders the list by last played, newest first.
-    let query = home_cards(q.for_user("resume items")?, or(q.limit, 20).min(50));
+    let query = home_cards(q.for_user("resume items")?, or(limit, 20).min(50));
     Ok(get(query
         .with("IncludeItemTypes", "Movie,Episode")
         .with("MediaTypes", "Video")
@@ -522,22 +557,22 @@ fn resume_items(q: Checked<'_>) -> Built {
 
 /// Episodes premiering from yesterday (UTC) on, soonest first. Jellyfin knows them only when its
 /// libraries keep unaired episodes' metadata.
-fn upcoming_airings(q: Checked<'_>) -> Built {
+fn upcoming_airings(q: Asker<'_>, start_index: i32, limit: i32) -> Built {
     let mut query = q.for_user("upcoming airings")?;
-    if q.start_index > 0 {
-        query = query.number("StartIndex", q.start_index);
+    if start_index > 0 {
+        query = query.number("StartIndex", start_index);
     }
-    query = query.number("Limit", or(q.limit, UPCOMING_AIRINGS_LIMIT));
+    query = query.number("Limit", or(limit, UPCOMING_AIRINGS_LIMIT));
     Ok(get(query
         .with("EnableImageTypes", "Primary")
         .with("EnableUserData", "false")
         .on("/Shows/Upcoming")))
 }
 
-fn latest_media(q: Checked<'_>) -> Built {
+fn latest_media(q: Asker<'_>, library_id: &str) -> Built {
     let query = q
         .for_user("latest media")?
-        .with("ParentId", pct(&q.parent_id))
+        .with("ParentId", pct(library_id))
         .with("Limit", "10")
         .with("Fields", "Path,Overview,ParentId")
         .with("EnableUserData", "true")
@@ -545,27 +580,31 @@ fn latest_media(q: Checked<'_>) -> Built {
     Ok(get(query.on("/Items/Latest")))
 }
 
-fn home_backdrops(q: Checked<'_>) -> Built {
-    let random = q.limit > 0;
+fn home_backdrops(q: Asker<'_>, page: BackdropPage) -> Built {
+    let order = match page {
+        BackdropPage::Random { .. } => "Random",
+        BackdropPage::From { .. } => "SortName",
+    };
     let query = q
         .for_user("home backdrops")?
         .with("Recursive", "true")
         .with("IncludeItemTypes", "Movie,Series,Season,Episode")
-        .with("SortBy", if random { "Random" } else { "SortName" })
+        .with("SortBy", order)
         .with("Fields", "ParentId")
         .with("EnableImages", "true")
         .with("EnableImageTypes", "Backdrop")
         .with("ImageTypeLimit", "1")
         .with("EnableTotalRecordCount", "false");
-    let query = if random {
-        query.number("Limit", q.limit.clamp(50, 20_000))
-    } else {
-        query.number("StartIndex", q.start()).number("Limit", 250)
+    let query = match page {
+        BackdropPage::Random { limit } => query.number("Limit", limit.clamp(50, 20_000)),
+        BackdropPage::From { start_index } => query
+            .number("StartIndex", start_index.max(0))
+            .number("Limit", 250),
     };
     Ok(get(query.on("/Items")))
 }
 
-fn screensaver_items(q: Checked<'_>) -> Built {
+fn screensaver_items(q: Asker<'_>, limit: i32) -> Built {
     let query = q
         .for_user("screensaver items")?
         .with("Recursive", "true")
@@ -576,71 +615,46 @@ fn screensaver_items(q: Checked<'_>) -> Built {
         .with("EnableImageTypes", "Backdrop,Logo")
         .with("ImageTypeLimit", "1")
         .with("EnableTotalRecordCount", "false")
-        .number("Limit", or(q.limit, 80).clamp(10, 200));
+        .number("Limit", or(limit, 80).clamp(10, 200));
     Ok(get(query.on("/Items")))
 }
 
-fn hero_items(q: Checked<'_>) -> Built {
-    let mut query = q.for_user("hero items")?;
-    let parent = match (q.parent_id.as_str(), q.parent_ids.as_slice()) {
-        ("", []) => "",
-        ("", [only]) => only,
-        ("", _) => return unsupported("Jellyfin hero items require one request per parent ID"),
-        (parent, _) => parent,
-    };
-    query = query
+fn hero_items(q: Asker<'_>, library_id: &str, limit: i32, unwatched_only: bool) -> Built {
+    let mut query = q
+        .for_user("hero items")?
         .with("IncludeItemTypes", "Movie,Series")
         .with("Recursive", "true")
         .with("SortBy", "Random")
-        .number("Limit", q.limit.clamp(1, 25))
+        .number("Limit", limit.clamp(1, 25))
         .with("Fields", "Overview,ParentId,Genres,Studios,Tags")
         .with("EnableUserData", "true")
         .with("EnableImageTypes", CARD_IMAGES)
         .with("ImageTypeLimit", "1");
-    if !parent.is_empty() {
-        query.add("ParentId", pct(parent));
+    if !library_id.is_empty() {
+        query.add("ParentId", pct(library_id));
     }
-    if q.unwatched_only {
+    if unwatched_only {
         query.add("IsPlayed", "false");
     }
     Ok(get(query.on("/Items")))
 }
 
-fn hero_overview(q: Checked<'_>) -> Built {
+fn hero_overview(q: Asker<'_>, series_id: &str) -> Built {
     q.require_user("hero overview")?;
-    let series = match (q.series_id.as_str(), q.series_ids.as_slice()) {
-        ("", []) => "",
-        ("", [only]) => only,
-        ("", _) => return unsupported("Jellyfin hero overviews require one request per series ID"),
-        (series, _) => series,
-    };
-    require(!series.is_empty(), || {
+    require(!series_id.is_empty(), || {
         "Jellyfin hero overview requires a series ID".into()
     })?;
-    let item = ProviderCatalogQuery {
-        item_id: series.into(),
-        ..q.0.clone()
-    };
-    Ok(get(single_item(
-        Checked(&item),
-        "hero overview",
-        "Overview",
-    )?
-    .on("/Items")))
+    let query = single_item(q, "hero overview", series_id, "Overview")?;
+    Ok(get(query.on("/Items")))
 }
 
-fn next_unplayed_episode(q: Checked<'_>) -> Built {
+fn next_unplayed_episode(q: Asker<'_>, series_id: &str) -> Built {
     let query = q.for_user("next unplayed episode")?;
-    let series = if q.series_id.is_empty() {
-        &q.parent_id
-    } else {
-        &q.series_id
-    };
-    require(!series.is_empty(), || {
+    require(!series_id.is_empty(), || {
         "Jellyfin next unplayed episode requires a series ID".into()
     })?;
     let query = query
-        .with("ParentId", pct(series))
+        .with("ParentId", pct(series_id))
         .with("Recursive", "true")
         .with("IncludeItemTypes", "Episode")
         .with("Fields", "SortName,Overview,ParentId,SpecialEpisodeNumbers")
@@ -650,11 +664,11 @@ fn next_unplayed_episode(q: Checked<'_>) -> Built {
     Ok(get(query.on("/Items")))
 }
 
-fn set_state(q: Checked<'_>, collection: &str) -> Built {
+fn set_state(q: Asker<'_>, collection: &str, item_id: &str, on: bool) -> Built {
     let endpoint = q
-        .for_title("state update")?
-        .on(&format!("/{collection}/{}", pct(&q.item_id)));
-    if !q.state_value {
+        .for_title("state update", item_id)?
+        .on(&format!("/{collection}/{}", pct(item_id)));
+    if !on {
         return Ok(write(HttpMethod::Delete, endpoint));
     }
     Ok(json(write(HttpMethod::Post, endpoint)))
@@ -668,10 +682,10 @@ fn json(mut request: ProviderCatalogRequest) -> ProviderCatalogRequest {
 }
 
 /// Stores a like (1) or a dislike (-1), or forgets either (0).
-fn set_rating(q: Checked<'_>) -> Built {
-    let query = q.for_title("rating update")?;
-    let path = format!("/UserItems/{}/Rating", pct(&q.item_id));
-    match q.rating_value {
+fn set_rating(q: Asker<'_>, item_id: &str, rating: i32) -> Built {
+    let query = q.for_title("rating update", item_id)?;
+    let path = format!("/UserItems/{}/Rating", pct(item_id));
+    match rating {
         0 => Ok(write(HttpMethod::Delete, query.on(&path))),
         1 => Ok(write(
             HttpMethod::Post,
@@ -687,11 +701,11 @@ fn set_rating(q: Checked<'_>) -> Built {
 
 /// The server applies only the fields the body carries, so the played state, play count and
 /// favorite stay as they are.
-fn clear_resume_position(q: Checked<'_>) -> Built {
-    let query = q.for_title("resume position update")?;
+fn clear_resume_position(q: Asker<'_>, item_id: &str) -> Built {
+    let query = q.for_title("resume position update", item_id)?;
     let request = write(
         HttpMethod::Post,
-        query.on(&format!("/UserItems/{}/UserData", pct(&q.item_id))),
+        query.on(&format!("/UserItems/{}/UserData", pct(item_id))),
     );
     Ok(json(ProviderCatalogRequest {
         body: br#"{"PlaybackPositionTicks":0}"#.to_vec(),
@@ -699,36 +713,36 @@ fn clear_resume_position(q: Checked<'_>) -> Built {
     }))
 }
 
-fn search(q: Checked<'_>) -> Built {
+fn search(q: Asker<'_>, term: &str, library_id: &str, limit: i32) -> Built {
     let mut query = q
         .for_user("search")?
-        .with("SearchTerm", pct(q.search_term.trim()))
+        .with("SearchTerm", pct(term.trim()))
         .with("IncludeItemTypes", "Movie,Series")
         .with("Recursive", "true")
         .with("Fields", "Path,Overview")
         .with("EnableUserData", "true")
-        .number("Limit", or(q.limit, 50))
+        .number("Limit", or(limit, 50))
         .with("EnableImageTypes", "Primary,Backdrop");
     // One library at a time; the caller combines several.
-    if !q.parent_id.is_empty() {
-        query.add("ParentId", pct(&q.parent_id));
+    if !library_id.is_empty() {
+        query.add("ParentId", pct(library_id));
     }
     Ok(get(query.on("/Items")))
 }
 
 /// `/Items/{id}{route}?userId=`, whose parameter is spelled in lower case.
-fn item_read(q: Checked<'_>, operation: &str, route: &str) -> Built {
+fn item_read(q: Asker<'_>, operation: &str, item_id: &str, route: &str) -> Built {
     q.require_user(operation)?;
-    q.require_item(operation)?;
+    require_item(operation, item_id)?;
     Ok(get(Query::default()
-        .with("userId", pct(&q.user_id))
-        .on(&q.item_path(route))))
+        .with("userId", pct(&q.0.user_id))
+        .on(&item_path(item_id, route))))
 }
 
-fn person_items(q: Checked<'_>) -> Built {
+fn person_items(q: Asker<'_>, person_id: &str, page: &CatalogPage) -> Built {
     let query = q
-        .for_title("person items")?
-        .with("PersonIds", pct(&q.item_id))
+        .for_title("person items", person_id)?
+        .with("PersonIds", pct(person_id))
         .with("IncludeItemTypes", "Movie,Series")
         .with("Recursive", "true")
         .with("SortBy", "PremiereDate,SortName")
@@ -736,52 +750,52 @@ fn person_items(q: Checked<'_>) -> Built {
         .with("Fields", "Overview,PrimaryImageAspectRatio,ChildCount")
         .with("EnableUserData", "true")
         .with("EnableImageTypes", CARD_IMAGES)
-        .number("StartIndex", q.start())
-        .number("Limit", or(q.limit, 50));
+        .number("StartIndex", page.start_index.max(0))
+        .number("Limit", or(page.limit, 50));
     Ok(get(query.on("/Items")))
 }
 
 /// `/Persons`, not `/Search/Hints`. It has no media scope, so the types keep it to film and TV
 /// credits.
-fn person_search(q: Checked<'_>) -> Built {
+fn person_search(q: Asker<'_>, term: &str, limit: i32) -> Built {
     q.require_user("people search")?;
-    let term = q.search_term.trim();
+    let term = term.trim();
     require(!term.is_empty(), || {
         "Jellyfin people search requires a search term".into()
     })?;
     let query = Query::default()
-        .with("userId", pct(&q.user_id))
+        .with("userId", pct(&q.0.user_id))
         .with("searchTerm", pct(term))
         .with("personTypes", "Actor,Director,Writer,Producer,GuestStar")
-        .number("limit", or(q.limit, 20))
+        .number("limit", or(limit, 20))
         .with("enableImages", "true")
         .with("enableImageTypes", "Primary");
     Ok(get(query.on("/Persons")))
 }
 
-fn movie_recommendations(q: Checked<'_>) -> Built {
+fn movie_recommendations(q: Asker<'_>, library_id: &str, rows: i32, cards_per_row: i32) -> Built {
     let query = q.for_user("movie recommendations")?;
-    require(!q.parent_id.is_empty(), || {
+    require(!library_id.is_empty(), || {
         "Jellyfin movie recommendations require a library ID".into()
     })?;
     let query = query
-        .with("ParentId", pct(&q.parent_id))
-        .number("CategoryLimit", or(q.limit, 4).min(10))
-        .number("ItemLimit", or(q.recommendation_item_limit, 15).min(50))
+        .with("ParentId", pct(library_id))
+        .number("CategoryLimit", or(rows, 4).min(10))
+        .number("ItemLimit", or(cards_per_row, 15).min(50))
         .with("Fields", CARD_FIELDS);
     Ok(get(query.on("/Movies/Recommendations")))
 }
 
-fn library_membership(q: Checked<'_>) -> Built {
+fn library_membership(q: Asker<'_>, library_id: &str, item_ids: &[String]) -> Built {
     let query = q.for_user("library membership")?;
-    require(!q.parent_id.is_empty() && !q.item_ids.is_empty(), || {
+    require(!library_id.is_empty() && !item_ids.is_empty(), || {
         "Jellyfin library membership requires a library ID and item IDs".into()
     })?;
     let query = query
-        .with("ParentId", pct(&q.parent_id))
-        .with("Ids", q.item_ids.join(","))
+        .with("ParentId", pct(library_id))
+        .with("Ids", item_ids.join(","))
         .with("Recursive", "true")
-        .with("Limit", q.item_ids.len().to_string())
+        .with("Limit", item_ids.len().to_string())
         .with("EnableImages", "false")
         .with("EnableUserData", "false")
         .with("EnableTotalRecordCount", "false");
@@ -790,16 +804,15 @@ fn library_membership(q: Checked<'_>) -> Built {
 
 /// One library's played movies and episodes, last played first. Jellyfin keeps no history of each
 /// watch: a title shows once, at its last play.
-fn watch_history(q: Checked<'_>) -> Built {
-    let library = q.parent_id.trim();
-    require(!library.is_empty() && q.cursor.is_empty(), || {
+fn watch_history(q: Asker<'_>, library_id: &str, page: &CatalogPage) -> Built {
+    let library = library_id.trim();
+    require(!library.is_empty() && page.cursor.is_empty(), || {
         "Jellyfin history reads one library by StartIndex".into()
     })?;
-    let played = ProviderCatalogQuery {
-        user_id: q.user_id.clone(),
-        parent_id: library.into(),
-        start_index: q.start(),
-        limit: or(q.limit, 50).min(100),
+    let played = LibraryQuery {
+        library_id: library.into(),
+        start_index: page.start_index.max(0),
+        limit: or(page.limit, 50).min(100),
         watched: TriState::Yes,
         include_item_types: vec!["Movie".into(), "Episode".into()],
         recursive: true,
@@ -808,21 +821,21 @@ fn watch_history(q: Checked<'_>) -> Built {
         include_heavy_fields: false,
         ..Default::default()
     };
-    items(Checked(&played))
+    Ok(get(items_query(q, &played)?.on("/Items")))
 }
 
 /// A random page of a scope's movies and episodes, without missing ones. Extras are not children of
 /// their item, so they never appear.
-fn shuffle_items(q: Checked<'_>) -> Built {
+fn shuffle_items(q: Asker<'_>, scope: ShuffleScopeKind, scope_id: &str, limit: i32) -> Built {
     let query = q.for_user("shuffle items")?;
-    let types = match q.shuffle_scope {
-        Some(ShuffleScopeKind::Series | ShuffleScopeKind::Season) => "Episode",
-        Some(ShuffleScopeKind::Library | ShuffleScopeKind::Collection(CollectionKind::BoxSet)) => {
+    let types = match scope {
+        ShuffleScopeKind::Series | ShuffleScopeKind::Season => "Episode",
+        ShuffleScopeKind::Library | ShuffleScopeKind::Collection(CollectionKind::BoxSet) => {
             "Movie,Episode"
         }
-        _ => "",
+        ShuffleScopeKind::Collection(_) => "",
     };
-    let parent = q.parent_id.trim();
+    let parent = scope_id.trim();
     require(!parent.is_empty() && !types.is_empty(), || {
         "A Jellyfin shuffle needs a library, series, season, or box set".into()
     })?;
@@ -832,43 +845,51 @@ fn shuffle_items(q: Checked<'_>) -> Built {
         .with("Recursive", "true")
         .with("IsMissing", "false")
         .with("SortBy", "Random")
-        .number("Limit", or(q.limit, 50).min(100))
+        .number("Limit", or(limit, 50).min(100))
         .with("Fields", CARD_FIELDS)
         .with("EnableImageTypes", CARD_IMAGES)
         .with("EnableTotalRecordCount", "true");
     Ok(get(query.on("/Items")))
 }
 
-fn library_collections(q: Checked<'_>) -> Built {
+fn library_collections(
+    q: Asker<'_>,
+    scope: &ProviderCollectionScope,
+    start_index: i32,
+    limit: i32,
+) -> Built {
     use ProviderCollectionScope as Scope;
     let mut query = q.for_user("library collections")?;
-    let library = q.parent_id.trim();
-    match q.collection_scope {
-        Scope::Library | Scope::LibraryScan => {
+    match scope {
+        Scope::Library(library) | Scope::LibraryScan(library) => {
+            let library = library.trim();
             require(!library.is_empty(), || {
                 "Jellyfin library collections require a library ID".into()
             })?;
             query.add("ParentId", pct(library));
         }
-        Scope::Ids => {
-            require(!q.item_ids.is_empty(), || {
+        Scope::Ids(ids) => {
+            require(!ids.is_empty(), || {
                 "Jellyfin collections by ID require IDs".into()
             })?;
-            query.add("Ids", q.item_ids.join(","));
+            query.add("Ids", ids.join(","));
         }
         Scope::Server => {}
     }
+    let page = |query: Query, default| {
+        query
+            .number("StartIndex", start_index.max(0))
+            .number("Limit", or(limit, default))
+    };
     // A title in a box set comes back as its box set. Only its type and ID are needed.
-    if q.collection_scope == Scope::LibraryScan {
+    if let Scope::LibraryScan(_) = scope {
         let query = query
             .with("IncludeItemTypes", "Movie,Series")
             .with("Recursive", "true")
             .with("CollapseBoxSetItems", "true")
             .with("EnableImages", "false")
-            .with("EnableUserData", "false")
-            .number("StartIndex", q.start())
-            .number("Limit", or(q.limit, 1000));
-        return Ok(get(query.on("/Items")));
+            .with("EnableUserData", "false");
+        return Ok(get(page(query, 1000).on("/Items")));
     }
     query = query
         .with("IncludeItemTypes", "BoxSet")
@@ -878,28 +899,30 @@ fn library_collections(q: Checked<'_>) -> Built {
         .with("Fields", COLLECTION_FIELDS)
         .with("EnableUserData", "false")
         .with("EnableImageTypes", "Primary,Backdrop,Thumb");
-    query = if q.collection_scope == Scope::Ids {
-        query.with("Limit", q.item_ids.len().to_string())
-    } else {
-        query
-            .number("StartIndex", q.start())
-            .number("Limit", or(q.limit, 100))
+    query = match scope {
+        Scope::Ids(ids) => query.with("Limit", ids.len().to_string()),
+        _ => page(query, 100),
     };
     Ok(get(query.on("/Items")))
 }
 
 /// One box set's movies and series. Without a sort the box set keeps its own order; release date
 /// runs oldest first, the way a franchise is watched.
-fn collection_items(q: Checked<'_>) -> Built {
-    let mut query = q.for_title("collection items")?;
-    let sort = match q.sort_by {
+fn collection_items(
+    q: Asker<'_>,
+    collection_id: &str,
+    sort_by: LibrarySort,
+    page: &CatalogPage,
+) -> Built {
+    let mut query = q.for_title("collection items", collection_id)?;
+    let sort = match sort_by {
         LibrarySort::LibraryOrder => None,
         LibrarySort::Title => Some("SortName"),
         LibrarySort::ReleaseDate => Some("PremiereDate,ProductionYear,SortName"),
         _ => return unsupported("Unsupported Jellyfin collection sort"),
     };
     query = query
-        .with("ParentId", pct(&q.item_id))
+        .with("ParentId", pct(collection_id))
         .with("IncludeItemTypes", "Movie,Series");
     if let Some(sort) = sort {
         query = query.with("SortBy", sort).with("SortOrder", "Ascending");
@@ -908,7 +931,7 @@ fn collection_items(q: Checked<'_>) -> Built {
         .with("Fields", LIST_FIELDS)
         .with("EnableUserData", "true")
         .with("EnableImageTypes", CARD_IMAGES)
-        .number("StartIndex", q.start())
-        .number("Limit", or(q.limit, 100));
+        .number("StartIndex", page.start_index.max(0))
+        .number("Limit", or(page.limit, 100));
     Ok(get(query.on("/Items")))
 }

@@ -237,3 +237,15 @@ fn provider_traits_are_object_safe_and_shareable() {
     shareable::<dyn ProviderRequestFactory>();
     shareable::<dyn ArtworkProvider>();
 }
+
+/// Logs name an operation and never what it carries.
+#[test]
+fn operation_names_hide_what_they_carry() {
+    let search = ProviderCatalogOperation::Search {
+        term: "a private wish".into(),
+        library_id: "library-1".into(),
+        limit: 10,
+    };
+    assert_eq!(search.name(), "Search");
+    assert_eq!(ProviderCatalogOperation::Views.name(), "Views");
+}

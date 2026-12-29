@@ -448,7 +448,7 @@ fn playback_reports() {
         subtitle_track_id: "4".into(),
         playback_session_id: "session-1".into(),
         is_muted: true,
-        playback_method: "directStream".into(),
+        method: PlaybackMethod::DirectStream,
         ..Default::default()
     };
     let sent = |report: &PlaybackReport| {

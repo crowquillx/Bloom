@@ -10,7 +10,7 @@ use std::sync::Arc;
 use bloom_models::http::Headers;
 use bloom_models::library::{LibraryFilter, LibrarySort};
 use bloom_models::provider::{
-    CatalogParseError, CatalogProvider, ProviderCatalogOperation, ProviderCatalogQuery,
+    CatalogParseError, CatalogProvider, ProviderCatalogContext, ProviderCatalogOperation,
     ProviderCatalogRequest, ProviderCatalogResponse, ProviderLibraryQueryCapabilities,
     UnsupportedOperation,
 };
@@ -73,9 +73,9 @@ impl CatalogProvider for SiloCatalogProvider {
     fn create_request(
         &self,
         operation: ProviderCatalogOperation,
-        query: &ProviderCatalogQuery,
+        _context: &ProviderCatalogContext,
     ) -> Result<ProviderCatalogRequest, UnsupportedOperation> {
-        request::create(operation, query)
+        request::create(&operation)
     }
 
     fn parse_response(
@@ -84,6 +84,6 @@ impl CatalogProvider for SiloCatalogProvider {
         body: &[u8],
         headers: &Headers,
     ) -> Result<ProviderCatalogResponse, CatalogParseError> {
-        response::parse(operation, body, headers, (self.clock)())
+        response::parse(&operation, body, headers, (self.clock)())
     }
 }

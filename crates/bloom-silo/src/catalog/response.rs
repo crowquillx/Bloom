@@ -6,18 +6,20 @@ use bloom_models::http::Headers;
 use bloom_models::letter_index::{LetterEntry, LetterIndex, LetterRun};
 use bloom_models::library::FilterOptions;
 use bloom_models::provider::{
-    CatalogMetadata, CatalogParseError, CatalogSnapshot, ProviderCatalogOperation as Op,
-    ProviderCatalogResponse,
+    CatalogMetadata, CatalogParseError, CatalogRow, CatalogSnapshot,
+    ProviderCatalogOperation as Op, ProviderCatalogResponse,
 };
 use bloom_models::shuffle::ShuffleScopeKind;
 use jiff::Timestamp;
 use serde_json::{Map, Value, json};
 
-use crate::json::{Wire, int64, parse_object};
+use crate::json::{EMPTY_MAP, Wire, int64};
 use crate::{media_requests, subtitle_appearance};
 
 type Object = Map<String, Value>;
 type Response = Result<ProviderCatalogResponse, CatalogParseError>;
+/// A body, read once.
+type Body = Result<Value, serde_json::Error>;
 
 pub(crate) fn invalid<T>(reason: impl Into<String>) -> Result<T, CatalogParseError> {
     Err(CatalogParseError(reason.into()))
@@ -43,54 +45,65 @@ fn count(items: &[Value]) -> i32 {
     i32::try_from(items.len()).unwrap_or(i32::MAX)
 }
 
-pub(super) fn parse(op: Op, body: &[u8], headers: &Headers, now: Timestamp) -> Response {
+pub(super) fn parse(op: &Op, body: &[u8], headers: &Headers, now: Timestamp) -> Response {
     // 204 No Content on success.
     if matches!(
         op,
-        Op::SetWatchlist
-            | Op::SetNotInterested
-            | Op::SetHomeDismissal
-            | Op::SetUserRating
-            | Op::RemoveFromWatchHistory
-            | Op::DeleteShuffle
+        Op::SetWatchlist { .. }
+            | Op::SetNotInterested { .. }
+            | Op::SetHomeDismissal { .. }
+            | Op::SetUserRating { .. }
+            | Op::RemoveFromWatchHistory { .. }
+            | Op::DeleteShuffle { .. }
     ) {
         return Ok(ProviderCatalogResponse::default());
     }
-    let object = parse_object(body).unwrap_or_default();
+    let wire: Body = serde_json::from_slice(body);
+    let document = wire.as_ref().ok().and_then(Value::as_object);
+    let object = document.unwrap_or(&EMPTY_MAP);
     match op {
-        Op::SubtitleAppearance | Op::SetSubtitleAppearance => {
-            subtitle_appearance::parse_response(op, body)
+        // Removing the override answers 204.
+        Op::SetSubtitleAppearance { .. } | Op::ResetSubtitleAppearance
+            if body.trim_ascii().is_empty() =>
+        {
+            Ok(ProviderCatalogResponse::default())
+        }
+        Op::SubtitleAppearance | Op::SetSubtitleAppearance { .. } | Op::ResetSubtitleAppearance => {
+            subtitle_appearance::parse_response(object)
         }
         Op::MediaRequestStatus
-        | Op::MediaRequestSearch
-        | Op::MediaRequestDetail
-        | Op::CreateMediaRequest
+        | Op::MediaRequestSearch { .. }
+        | Op::MediaRequestDetail(_)
+        | Op::CreateMediaRequest { .. }
         | Op::MediaRequestDiscover
-        | Op::MediaRequestDiscoverSection
-        | Op::MediaRequestList
-        | Op::CancelMediaRequest
-        | Op::SetMediaRequestFollow
-        | Op::SetWatchlistTitle
-        | Op::MediaRequestBrowseCategories
-        | Op::MediaRequestBrowse => media_requests::parse_response(op, body),
+        | Op::MediaRequestDiscoverSection { .. }
+        | Op::MediaRequestList { .. }
+        | Op::CancelMediaRequest { .. }
+        | Op::SetMediaRequestFollow { .. }
+        | Op::SetWatchlistTitle { .. }
+        | Op::MediaRequestBrowseCategories(_)
+        | Op::MediaRequestBrowse { .. } => media_requests::parse_response(op, document),
         Op::PosterBadgeSettings | Op::PosterBadgeDefaults => {
             let valid = match op {
                 Op::PosterBadgeSettings => object.at("items").is_array(),
-                _ => parse_object(body).is_some(),
+                _ => document.is_some(),
             };
             if !valid {
                 return invalid("Invalid Silo poster badge settings response");
             }
-            Ok(item(object))
+            Ok(item(into_object(wire)))
         }
-        Op::Person => {
+        Op::Person { .. } => {
             if object.text("name").is_empty() || object.text("id").is_empty() {
                 return invalid("Invalid Silo person response");
             }
-            Ok(item(object))
+            Ok(item(into_object(wire)))
         }
-        Op::ShuffleCapability => shuffle_capability(&object),
-        Op::CreateShuffle | Op::GetShuffle | Op::AdvanceShuffle | Op::SkipShuffleItem => {
+        Op::ShuffleCapability => shuffle_capability(object),
+        Op::CreateShuffle { .. }
+        | Op::GetShuffle { .. }
+        | Op::AdvanceShuffle { .. }
+        | Op::SkipShuffleItem { .. } => {
             let playable = |key: &str| {
                 let card = object.at(key);
                 !card.text("content_id").is_empty()
@@ -99,26 +112,24 @@ pub(super) fn parse(op: Op, body: &[u8], headers: &Headers, now: Timestamp) -> R
             if object.text("id").is_empty() || !playable("current") || !playable("next") {
                 return invalid("Invalid Silo shuffle response");
             }
-            Ok(item(object))
+            Ok(item(into_object(wire)))
         }
-        Op::HomeSections => {
+        Op::HomeSections { card_limit } => {
             let Some(sections) = object.at("sections").as_array() else {
                 return invalid("Invalid Silo home sections response");
             };
-            Ok(holds(
-                home_rows(sections),
-                CatalogMetadata::HomeSections {
-                    layout_has_watchlist: sections
-                        .iter()
-                        .any(|section| section.text("section_type") == "watchlist"),
-                },
-            ))
+            Ok(answers(CatalogMetadata::HomeSections {
+                rows: home_rows(sections, *card_limit),
+                layout_has_watchlist: sections
+                    .iter()
+                    .any(|section| section.text("section_type") == "watchlist"),
+            }))
         }
-        Op::NotInterestedCapability => match allowed(&object) {
+        Op::NotInterestedCapability => match allowed(object) {
             Some(allowed) => Ok(answers(CatalogMetadata::Allowed(allowed))),
             None => invalid("Invalid Silo not interested capability response"),
         },
-        Op::UpcomingAirings => {
+        Op::UpcomingAirings { .. } => {
             let Some(days) = object.at("events").as_array() else {
                 return invalid("Invalid Silo calendar response");
             };
@@ -141,21 +152,24 @@ pub(super) fn parse(op: Op, body: &[u8], headers: &Headers, now: Timestamp) -> R
                     .filter(|limit| *limit > 0),
             }))
         }
-        Op::LibrarySections => match object.at("sections").as_array() {
-            Some(sections) => Ok(holds(library_rows(sections), CatalogMetadata::None)),
+        Op::LibrarySections { card_limit, .. } => match object.at("sections").as_array() {
+            Some(sections) => Ok(answers(CatalogMetadata::LibrarySections(library_rows(
+                sections,
+                *card_limit,
+            )))),
             None => invalid("Invalid Silo library sections response"),
         },
-        Op::LibrarySectionItems => match object.at("items").as_array() {
+        Op::LibrarySectionItems { .. } => match object.at("items").as_array() {
             Some(items) => Ok(holds(title_cards(items), CatalogMetadata::None)),
             None => invalid("Invalid Silo library section response"),
         },
-        Op::LibraryCollections => {
+        Op::LibraryCollections { .. } => {
             if !object.at("collections").is_array() {
                 return invalid("Invalid Silo library collections response");
             }
-            Ok(holds(collection_tab(&object), CatalogMetadata::None))
+            Ok(holds(collection_tab(object), CatalogMetadata::None))
         }
-        Op::ItemCollections => {
+        Op::ItemCollections { .. } => {
             let Some(collections) = object.at("items").as_array() else {
                 return invalid("Invalid Silo collections response");
             };
@@ -166,7 +180,7 @@ pub(super) fn parse(op: Op, body: &[u8], headers: &Headers, now: Timestamp) -> R
                 .collect();
             Ok(holds(entries, CatalogMetadata::None))
         }
-        Op::CatalogSearchCapabilities => match allowed(&object) {
+        Op::CatalogSearchCapabilities => match allowed(object) {
             Some(allowed) => Ok(answers(CatalogMetadata::SearchCapabilities {
                 // Each flag is absent on servers before its feature.
                 people_media_scope: object.flag("people_media_scope"),
@@ -176,34 +190,34 @@ pub(super) fn parse(op: Op, body: &[u8], headers: &Headers, now: Timestamp) -> R
         },
         // The flag says what details carry, not whether `image_size` is honoured, so `state` and
         // `allowed` do not gate it.
-        Op::ImageCapabilities => match allowed(&object) {
+        Op::ImageCapabilities => match allowed(object) {
             Some(_) => Ok(answers(CatalogMetadata::ImageCapabilities {
                 extended_item_artwork: object.flag("extended_item_artwork"),
             })),
             None => invalid("Invalid Silo image capabilities response"),
         },
-        Op::LibraryLetters => {
+        Op::LibraryLetters(_) => {
             if !object.at("letters").is_array() || !object.at("runs").is_array() {
                 return invalid("Invalid Silo letter index response");
             }
-            let index = letter_index(&object);
+            let index = letter_index(object);
             Ok(ProviderCatalogResponse {
                 total: index.total,
                 ..answers(CatalogMetadata::Letters(index))
             })
         }
-        Op::Watchlist | Op::WatchHistory => {
-            let mut response = catalog_response(op, body, headers)?;
+        Op::Watchlist { .. } | Op::WatchHistory { .. } => {
+            let mut response = catalog_response(op, body, wire, headers)?;
             response.raw_items = video_cards(&response.raw_items);
             Ok(response)
         }
-        Op::CollectionItems => {
-            let mut response = catalog_response(op, body, headers)?;
+        Op::CollectionItems { .. } => {
+            let mut response = catalog_response(op, body, wire, headers)?;
             response.raw_items = title_cards(&response.raw_items);
             Ok(response)
         }
-        Op::TasteSeedItems => {
-            let mut response = catalog_response(op, body, headers)?;
+        Op::TasteSeedItems { .. } => {
+            let mut response = catalog_response(op, body, wire, headers)?;
             response.raw_items = title_cards(&response.raw_items);
             response.total = count(&response.raw_items);
             Ok(response)
@@ -215,13 +229,13 @@ pub(super) fn parse(op: Op, body: &[u8], headers: &Headers, now: Timestamp) -> R
             })),
             None => invalid("Invalid Silo favorites response"),
         },
-        Op::SubmitTasteSeed => match object.number("added") {
+        Op::SubmitTasteSeed { .. } => match object.number("added") {
             Some(added) if added >= 0.0 => Ok(answers(CatalogMetadata::TasteSeedSubmitted {
                 added: object.int("added").unwrap_or_default(),
             })),
             _ => invalid("Invalid Silo taste seed response"),
         },
-        Op::WatchTonight => {
+        Op::WatchTonight { .. } => {
             match (
                 object.at("items").as_array(),
                 object.at("is_cold").as_bool(),
@@ -236,13 +250,13 @@ pub(super) fn parse(op: Op, body: &[u8], headers: &Headers, now: Timestamp) -> R
                 _ => invalid("Invalid Silo Watch Tonight response"),
             }
         }
-        Op::ThemeSongs | Op::ThemeSongsCapability | Op::ThemeSongPlayback => {
-            match parse_object(body) {
-                Some(object) => theme_songs(op, &object, headers, now),
+        Op::ThemeSongs { .. } | Op::ThemeSongsCapability | Op::ThemeSongPlayback { .. } => {
+            match document {
+                Some(object) => theme_songs(op, object, headers, now),
                 None => invalid("Invalid Silo theme response"),
             }
         }
-        Op::NextUp if object.at("sections").is_array() => {
+        Op::NextUp { .. } if object.at("sections").is_array() => {
             let cards = continue_watching_cards(object.list("sections"));
             Ok(ProviderCatalogResponse {
                 snapshot: snapshot(headers),
@@ -250,14 +264,14 @@ pub(super) fn parse(op: Op, body: &[u8], headers: &Headers, now: Timestamp) -> R
                 ..holds(cards, CatalogMetadata::None)
             })
         }
-        // A numbered season answers {"season": {...}} where the other item reads answer a list.
-        _ if object.at("season").is_object() => {
-            let mut response = catalog_response(Op::Item, body, headers)?;
-            response.raw_item = object.object("season").clone();
-            response.envelope = "season".into();
-            Ok(response)
-        }
-        _ => catalog_response(op, body, headers),
+        _ => catalog_response(op, body, wire, headers),
+    }
+}
+
+fn into_object(wire: Body) -> Object {
+    match wire {
+        Ok(Value::Object(object)) => object,
+        _ => Object::new(),
     }
 }
 
@@ -285,10 +299,12 @@ fn snapshot(headers: &Headers) -> CatalogSnapshot {
 
 /// The shapes catalog routes share: a bare list, or an object with a list under one of several
 /// keys, paged by cursor.
-fn catalog_response(op: Op, body: &[u8], headers: &Headers) -> Response {
+fn catalog_response(op: &Op, body: &[u8], wire: Body, headers: &Headers) -> Response {
     if body.trim_ascii().is_empty() {
         return match op {
-            Op::SetWatched | Op::SetFavorite => Ok(ProviderCatalogResponse::default()),
+            Op::SetWatched { .. } | Op::SetFavorite { .. } => {
+                Ok(ProviderCatalogResponse::default())
+            }
             _ => invalid("Silo returned an empty catalog response"),
         };
     }
@@ -296,19 +312,21 @@ fn catalog_response(op: Op, body: &[u8], headers: &Headers) -> Response {
         snapshot: snapshot(headers),
         ..ProviderCatalogResponse::default()
     };
-    let object = match serde_json::from_slice(body) {
+    let object = match wire {
         Err(error) => return invalid(error.to_string()),
         Ok(Value::Object(object)) => object,
         Ok(Value::Array(items)) => {
             match op {
                 Op::Views
-                | Op::Items
-                | Op::NextUp
-                | Op::LatestMedia
-                | Op::SimilarItems
-                | Op::BecauseWatched
-                | Op::Search => result.total = count(&items),
-                Op::Chapters | Op::Versions => {
+                | Op::Items(_)
+                | Op::Seasons { .. }
+                | Op::Episodes { .. }
+                | Op::NextUp { .. }
+                | Op::LatestMedia { .. }
+                | Op::SimilarItems { .. }
+                | Op::BecauseWatched { .. }
+                | Op::Search { .. } => result.total = count(&items),
+                Op::Chapters { .. } | Op::Versions { .. } => {
                     result
                         .raw_item
                         .insert("versions".into(), items.clone().into());
@@ -329,7 +347,7 @@ fn catalog_response(op: Op, body: &[u8], headers: &Headers) -> Response {
             .and_then(|total| i32::try_from(total).ok())
             .filter(|total| *total >= 0)
     };
-    let mut total = counted(object.at("total"));
+    let total = counted(object.at("total"));
     result.total_exact = object.at("total_exact").as_bool();
     let page = object.at("page");
     if let Some(has_more) = page.at("has_more").as_bool() {
@@ -346,30 +364,20 @@ fn catalog_response(op: Op, body: &[u8], headers: &Headers) -> Response {
         .filter(|diagnostics| diagnostics.is_object())
         .cloned();
 
-    let section = object.at("section");
-    if matches!(op, Op::NextUp | Op::Items) && section.is_object() {
-        let Some(items) = section.at("items").as_array() else {
-            return invalid("Silo section response has no items array");
-        };
-        result.raw_items = items.clone();
-        result.raw_item = object.object("section").clone();
-        total = counted(section.at("total_count")).or(total);
-        set_total(&mut result, total);
-        return Ok(result);
-    }
-
     match op {
-        Op::FilterOptions => {
+        Op::FilterOptions { .. } => {
             let mut filters = filter_options(&object);
             if object.at("matches").is_array() || object.at("items").is_array() {
                 filters.named_items = named_items(&object);
             }
             result.filters = Some(filters);
         }
-        Op::Chapters | Op::Versions => result.raw_items = object.list("versions").to_vec(),
-        Op::Item | Op::SetWatched | Op::SetFavorite => {}
+        Op::Chapters { .. } | Op::Versions { .. } => {
+            result.raw_items = object.list("versions").to_vec()
+        }
+        Op::Item { .. } | Op::SetWatched { .. } | Op::SetFavorite { .. } => {}
         _ => {
-            let Some(envelope) = ["items", "sections", "seasons", "episodes", "versions"]
+            let Some(envelope) = ["items", "seasons", "episodes", "versions"]
                 .into_iter()
                 .find(|key| object.at(key).is_array())
             else {
@@ -395,13 +403,13 @@ fn set_total(response: &mut ProviderCatalogResponse, total: Option<i32>) {
 
 /// Fills in what a list implies about its entries but leaves out: the type of seasons and
 /// episodes, and the ID recommendations name differently.
-fn normalized(op: Op, envelope: &str, items: &[Value]) -> Vec<Value> {
+fn normalized(op: &Op, envelope: &str, items: &[Value]) -> Vec<Value> {
     let implied_type = match envelope {
         "seasons" => Some("season"),
         "episodes" => Some("episode"),
         _ => None,
     };
-    let recommended = matches!(op, Op::SimilarItems | Op::BecauseWatched);
+    let recommended = matches!(op, Op::SimilarItems { .. } | Op::BecauseWatched { .. });
     if implied_type.is_none() && !(recommended && envelope == "items") {
         return items.to_vec();
     }
@@ -504,48 +512,32 @@ fn continue_watching_cards(sections: &[Value]) -> Vec<Value> {
 /// already shows is left out: Continue Watching, Up Next, and the per-library Recently Added
 /// (`new_to_library` is the same newest-first list). Featured rows are ordinary rows here, since
 /// Bloom keeps its own hero.
-fn home_rows(sections: &[Value]) -> Vec<Value> {
-    rows(sections, |section| {
-        let kind = section.text("section_type");
+fn home_rows(sections: &[Value], card_limit: Option<i32>) -> Vec<CatalogRow> {
+    rows(sections, card_limit, |section| {
         let shown = matches!(
-            kind,
+            section.text("section_type"),
             "continue_watching" | "next_up" | "recently_added" | "new_to_library"
         );
-        let cards = video_cards(section.list("items"));
-        (!shown && !cards.is_empty()).then(|| {
-            json!({
-                "id": section.text("id"),
-                "section_type": kind,
-                "title": section.text("title"),
-                "items": cards,
-            })
-        })
+        if shown {
+            Vec::new()
+        } else {
+            video_cards(section.list("items"))
+        }
     })
 }
 
-/// A library's rows in layout order, without empty ones. `total_count` counts the section's whole
-/// set, past its own item limit too, so it alone never means more cards to read; callers compare
-/// `item_count` with the limit they sent ([`crate::library_row_has_more`]).
-fn library_rows(sections: &[Value]) -> Vec<Value> {
-    rows(sections, |section| {
-        let items = section.list("items");
-        let cards = title_cards(items);
-        (!cards.is_empty()).then(|| {
-            json!({
-                "id": section.text("id"),
-                "section_type": section.text("section_type"),
-                "title": section.text("title"),
-                "featured": section.flag("featured"),
-                "total_count": section.int("total_count").unwrap_or_default(),
-                "item_count": items.len(),
-                "has_more": section.flag("has_more"),
-                "items": cards,
-            })
-        })
+/// A library's rows in layout order, without empty ones.
+fn library_rows(sections: &[Value], card_limit: Option<i32>) -> Vec<CatalogRow> {
+    rows(sections, card_limit, |section| {
+        title_cards(section.list("items"))
     })
 }
 
-fn rows(sections: &[Value], row: impl Fn(&Value) -> Option<Value>) -> Vec<Value> {
+fn rows(
+    sections: &[Value],
+    card_limit: Option<i32>,
+    cards: impl Fn(&Value) -> Vec<Value>,
+) -> Vec<CatalogRow> {
     let mut seen = HashSet::new();
     sections
         .iter()
@@ -554,11 +546,33 @@ fn rows(sections: &[Value], row: impl Fn(&Value) -> Option<Value>) -> Vec<Value>
             if id.is_empty() || seen.contains(id) {
                 return None;
             }
-            let row = row(section)?;
+            let items = cards(section);
+            if items.is_empty() {
+                return None;
+            }
             seen.insert(id);
-            Some(row)
+            Some(CatalogRow {
+                id: id.to_owned(),
+                title: section.owned("title"),
+                section_type: section.owned("section_type"),
+                featured: section.flag("featured"),
+                total_count: section.int("total_count").unwrap_or_default(),
+                has_more: is_cut(section, card_limit),
+                items,
+            })
         })
         .collect()
+}
+
+/// Whether a row holds more cards than it answered: only when the `item_limit` asked for cut it.
+/// Without one each section answers its own limit, and reading the section goes no further.
+/// `total_count` counts the section's whole set, past its own limit too, so it alone never means
+/// more cards to read.
+fn is_cut(section: &Value, card_limit: Option<i32>) -> bool {
+    let sent = count(section.list("items"));
+    let total = section.int("total_count").unwrap_or_default();
+    card_limit.is_some_and(|limit| limit > 0 && sent >= limit)
+        && (total > sent || section.flag("has_more"))
 }
 
 /// One entry per event. An event without its own local day takes the day it is listed under.
@@ -721,10 +735,10 @@ fn shuffle_capability(object: &Object) -> Response {
     }))
 }
 
-fn theme_songs(op: Op, object: &Object, headers: &Headers, now: Timestamp) -> Response {
+fn theme_songs(op: &Op, object: &Object, headers: &Headers, now: Timestamp) -> Response {
     const INVALID: &str = "Invalid or expired Silo theme response";
     match op {
-        Op::ThemeSongs => {
+        Op::ThemeSongs { .. } => {
             let themes = object.object("themes");
             let owner_id = themes.owned("owner_id");
             if !themes.is_empty() && (!themes.at("items").is_array() || owner_id.is_empty()) {

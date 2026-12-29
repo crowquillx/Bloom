@@ -1,6 +1,6 @@
 //! The viewer's state, as cards, details and the state document spell it.
 
-use bloom_models::media::{NativeState, UserMediaState};
+use bloom_models::media::UserMediaState;
 use serde_json::{Map, Value};
 
 use super::milliseconds;
@@ -72,43 +72,4 @@ impl<'a, W: Wire> State<'a, W> {
             ..UserMediaState::default()
         }
     }
-}
-
-/// The state document; `None` when it holds no state.
-pub(crate) fn native(wire: &Value, connection_id: &str) -> Option<NativeState> {
-    let mut own = State::of(wire).own;
-    if let Some(inner) = own.and_then(|own| nested(own, &["user_data", "user_state"])) {
-        own = Some(inner);
-    }
-    let state = State { own, around: wire };
-    let recognized = ["played", "is_favorite", "favorite", "is_in_progress"]
-        .iter()
-        .any(|key| state.value(key).is_boolean())
-        || state.value("position_seconds").is_number();
-    if !recognized {
-        return None;
-    }
-
-    let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
-    let item_id = ["content_id", "media_item_id"]
-        .iter()
-        .flat_map(|key| [wire.owned(key), text(state.value(key))])
-        .find(|id| !id.is_empty())
-        .unwrap_or_default();
-    let all = state.user_state();
-    Some(NativeState {
-        connection_id: connection_id.to_owned(),
-        item_id,
-        user_state: UserMediaState {
-            // The document answers the watch state only.
-            in_watchlist: false,
-            not_interested: false,
-            user_rating: 0,
-            ..all
-        },
-        duration_ms: state.milliseconds("duration_seconds"),
-        watched_count: state.int("watched_count"),
-        is_in_progress: state.is_in_progress(),
-        last_file_id: text(state.value("last_file_id")),
-    })
 }

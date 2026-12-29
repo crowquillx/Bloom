@@ -5,7 +5,7 @@ mod requests;
 
 use bloom_models::http::Headers;
 use bloom_models::provider::{
-    CatalogParseError, CatalogProvider, ProviderCatalogOperation, ProviderCatalogQuery,
+    CatalogParseError, CatalogProvider, ProviderCatalogContext, ProviderCatalogOperation,
     ProviderCatalogRequest, ProviderCatalogResponse, UnsupportedOperation,
 };
 
@@ -19,9 +19,9 @@ impl CatalogProvider for JellyfinCatalog {
     fn create_request(
         &self,
         operation: ProviderCatalogOperation,
-        query: &ProviderCatalogQuery,
+        context: &ProviderCatalogContext,
     ) -> Result<ProviderCatalogRequest, UnsupportedOperation> {
-        requests::create(operation, query)
+        requests::create(&operation, context)
     }
 
     fn parse_response(
@@ -30,6 +30,6 @@ impl CatalogProvider for JellyfinCatalog {
         body: &[u8],
         headers: &Headers,
     ) -> Result<ProviderCatalogResponse, CatalogParseError> {
-        parse::parse(operation, body, headers)
+        parse::parse(&operation, body, headers)
     }
 }

@@ -2,8 +2,7 @@
 
 use bloom_models::library::{LibrarySort, SortOrder};
 use bloom_models::provider::{
-    ProviderCatalogQuery, ProviderCatalogTriState as TriState, ResolutionFilter,
-    UnsupportedOperation,
+    LibraryQuery, ProviderCatalogTriState as TriState, ResolutionFilter, UnsupportedOperation,
 };
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
@@ -65,7 +64,7 @@ pub(super) fn sort_field(sort: LibrarySort) -> Option<&'static str> {
 }
 
 /// Refuses a query whose meaning Silo's catalog would silently change.
-pub(super) fn validate(query: &ProviderCatalogQuery) -> Result<(), UnsupportedOperation> {
+pub(super) fn validate(query: &LibraryQuery) -> Result<(), UnsupportedOperation> {
     let refuse = |reason: &str| Err(unsupported(reason));
     let blank = |values: &[String]| values.iter().any(|value| value.trim().is_empty());
     if query.start_index < 0 {
@@ -79,13 +78,6 @@ pub(super) fn validate(query: &ProviderCatalogQuery) -> Result<(), UnsupportedOp
     }
     if query.series_status.is_some() {
         return refuse("Silo catalog does not support series status filtering");
-    }
-    if !query.item_ids.is_empty()
-        || !query.parent_ids.is_empty()
-        || !query.series_ids.is_empty()
-        || !query.exclude_item_id.trim().is_empty()
-    {
-        return refuse("Silo catalog does not support the requested ID-set filter semantics");
     }
     match (query.min_premiere_date, query.max_premiere_date) {
         (Some(min), Some(max)) if min > max => {
@@ -102,9 +94,6 @@ pub(super) fn validate(query: &ProviderCatalogQuery) -> Result<(), UnsupportedOp
     if !(0.0..=10.0).contains(&query.min_community_rating) {
         return refuse("Silo minimum community rating must be finite and between zero and ten");
     }
-    if query.watched == TriState::Yes && query.unwatched_only {
-        return refuse("Conflicting watched and unwatched filters");
-    }
     if sort_field(query.sort_by).is_none() {
         return refuse("Silo does not support the requested catalog sort");
     }
@@ -117,7 +106,12 @@ pub(super) fn validate(query: &ProviderCatalogQuery) -> Result<(), UnsupportedOp
     if blank(&query.studios) {
         return refuse("Silo catalog studios cannot be empty");
     }
-    for name in &query.include_item_types {
+    check_types(&query.include_item_types)
+}
+
+/// Whether the library catalog has these types.
+pub(super) fn check_types(names: &[String]) -> Result<(), UnsupportedOperation> {
+    for name in names {
         match item_type(name) {
             None => {
                 return Err(unsupported(format!(
@@ -125,7 +119,9 @@ pub(super) fn validate(query: &ProviderCatalogQuery) -> Result<(), UnsupportedOp
                 )));
             }
             Some("season" | "episode") => {
-                return refuse("Silo season and episode types require a content hierarchy route");
+                return Err(unsupported(
+                    "Silo season and episode types require a content hierarchy route",
+                ));
             }
             Some(_) => {}
         }
@@ -143,7 +139,7 @@ pub(super) fn order(sort_order: SortOrder) -> Option<&'static str> {
 
 /// The query's filters. Every group must match: the first holds the single-valued rules, then
 /// comes one "any" group per filter with several choices.
-pub(super) fn groups(query: &ProviderCatalogQuery) -> Vec<Value> {
+pub(super) fn groups(query: &LibraryQuery) -> Vec<Value> {
     let mut all = Vec::new();
     let mut any = Vec::new();
     let mut choice = |field: &str, op: &str, values: Vec<Value>| {
@@ -192,16 +188,10 @@ pub(super) fn groups(query: &ProviderCatalogQuery) -> Vec<Value> {
         "is",
         query.years.iter().map(|year| json!(year)).collect(),
     );
-    if query.unwatched_only || query.watched != TriState::Any {
-        let watched = !query.unwatched_only && query.watched == TriState::Yes;
-        choice("watched", "is", vec![json!(watched)]);
-    }
-    if query.favorite != TriState::Any {
-        choice(
-            "favorited",
-            "is",
-            vec![json!(query.favorite == TriState::Yes)],
-        );
+    for (field, state) in [("watched", query.watched), ("favorited", query.favorite)] {
+        if state != TriState::Any {
+            choice(field, "is", vec![json!(state == TriState::Yes)]);
+        }
     }
     let mut types: Vec<Value> = Vec::new();
     for name in &query.include_item_types {

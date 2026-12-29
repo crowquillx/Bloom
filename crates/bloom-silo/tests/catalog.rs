@@ -7,18 +7,33 @@ use bloom_models::HttpMethod;
 use bloom_models::http::Headers;
 use bloom_models::library::{LibraryFilter, LibrarySort, SortOrder};
 use bloom_models::provider::{
-    CatalogMetadata, CatalogProvider, HomeSurface, ProviderAdapter, ProviderCapability,
-    ProviderCatalogRetrySafety as RetrySafety, ProviderCatalogTriState, ResolutionFilter,
-    SeriesStatusFilter,
+    BackdropPage, CatalogMetadata, CatalogPage, CatalogProvider, FilterFacet, HomeCard,
+    ProviderAdapter, ProviderCapability, ProviderCatalogRetrySafety as RetrySafety,
+    ProviderCatalogTriState, ResolutionFilter, SeriesStatusFilter,
 };
 use bloom_silo::{SiloCatalogProvider, SiloProviderAdapter, added_since_range};
 use common::{
-    Op, Query, body, content_ids, metadata, parameter, parse, parsed, path, refused, request,
-    with_widths,
+    Op, Query, body, content_ids, items, metadata, parameter, parse, parsed, path, refused,
+    request, with_widths,
 };
 use jiff::civil::date;
 use jiff::tz::TimeZone;
 use serde_json::json;
+
+fn search(term: &str) -> Op {
+    Op::Search {
+        term: term.into(),
+        library_id: String::new(),
+        limit: 0,
+    }
+}
+
+fn detail(item_id: &str) -> Op {
+    Op::Item {
+        item_id: item_id.into(),
+        fields: Vec::new(),
+    }
+}
 
 fn types(names: &[&str]) -> Vec<String> {
     names.iter().map(|name| (*name).to_owned()).collect()
@@ -27,100 +42,92 @@ fn types(names: &[&str]) -> Vec<String> {
 // nativeRoutesUseContentIdentityAndCorrectMethods
 #[test]
 fn native_routes_use_content_identity_and_correct_methods() {
-    let views = request(Op::Views, &Query::default());
+    let views = request(&Op::Views);
     assert_eq!(views.method, HttpMethod::Get);
     assert_eq!(views.relative_endpoint, "/api/v2/user/libraries");
     assert!(views.body.is_empty());
 
-    let items = request(Op::Items, &Query::default());
-    assert_eq!(items.method, HttpMethod::Get);
+    let all = request(&items(&Query::default()));
+    assert_eq!(all.method, HttpMethod::Get);
     assert_eq!(
-        items.relative_endpoint,
+        all.relative_endpoint,
         with_widths("/api/v2/catalog?source=query")
     );
 
-    let latest = request(Op::LatestMedia, &Query::default());
+    let latest = request(&Op::LatestMedia {
+        library_id: String::new(),
+    });
     assert_eq!(parameter(&latest, "sort").as_deref(), Some("-added_at"));
     assert_eq!(parameter(&latest, "order"), None);
 
     let cursor = "opaque/snapshot + token";
-    let paged = request(
-        Op::Items,
-        &Query {
-            cursor: cursor.into(),
-            ..Query::default()
-        },
-    );
+    let paged = request(&items(&Query {
+        cursor: cursor.into(),
+        ..Query::default()
+    }));
     assert_eq!(parameter(&paged, "cursor").as_deref(), Some(cursor));
 
-    let item = Query {
-        item_id: "content/with space".into(),
-        ..Query::default()
-    };
-    let detail = request(Op::Item, &item);
-    assert_eq!(detail.method, HttpMethod::Get);
+    let item_id = "content/with space";
+    let whole = request(&detail(item_id));
+    assert_eq!(whole.method, HttpMethod::Get);
     assert_eq!(
-        detail.relative_endpoint,
+        whole.relative_endpoint,
         with_widths("/api/v2/catalog/items/content%2Fwith%20space")
     );
-    let versions = request(Op::Versions, &item);
+    let versions = request(&Op::Versions {
+        item_id: item_id.into(),
+    });
     assert_eq!(versions.method, HttpMethod::Get);
     assert_eq!(
         versions.relative_endpoint,
         with_widths("/api/v2/catalog/items/content%2Fwith%20space/versions")
     );
 
-    let mut hierarchy = Query {
+    let seasons = request(&Op::Seasons {
         series_id: "series/one".into(),
-        ..Query::default()
-    };
-    let seasons = with_widths("/api/v2/catalog/series/series%2Fone/seasons");
-    let episodes = with_widths("/api/v2/catalog/items/season%2Fone/episodes");
-    assert_eq!(request(Op::Items, &hierarchy).relative_endpoint, seasons);
-    hierarchy.parent_id = "season/one".into();
-    assert_eq!(request(Op::Items, &hierarchy).relative_endpoint, episodes);
+    });
+    assert_eq!(
+        seasons.relative_endpoint,
+        with_widths("/api/v2/catalog/series/series%2Fone/seasons")
+    );
+    let episodes = request(&Op::Episodes {
+        season_id: "season/one".into(),
+    });
+    assert_eq!(
+        episodes.relative_endpoint,
+        with_widths("/api/v2/catalog/items/season%2Fone/episodes")
+    );
 
-    // A season or episode read with only a parent and one item type uses the hierarchy routes,
-    // never `library_id`.
-    let children = |parent: &str, kind: &str| {
-        let query = Query {
-            parent_id: parent.into(),
-            include_item_types: types(&[kind]),
-            ..Query::default()
+    let item_id = "content-42".to_owned();
+    for (on, watched_by, favorite_by) in [
+        (true, HttpMethod::Post, HttpMethod::Put),
+        (false, HttpMethod::Delete, HttpMethod::Delete),
+    ] {
+        let operation = Op::SetWatched {
+            item_id: item_id.clone(),
+            watched: on,
         };
-        request(Op::Items, &query).relative_endpoint
-    };
-    assert_eq!(children("season/one", "Episode"), episodes);
-    assert_eq!(children("series/one", "Season"), seasons);
-
-    let mut state = Query {
-        item_id: "content-42".into(),
-        state_value: true,
-        ..Query::default()
-    };
-    let watched = request(Op::SetWatched, &state);
-    assert_eq!(watched.method, HttpMethod::Post);
-    assert_eq!(watched.retry_safety, RetrySafety::Never);
-    assert_eq!(watched.relative_endpoint, "/api/v2/watched/content-42");
-    let favorite = request(Op::SetFavorite, &state);
-    assert_eq!(favorite.method, HttpMethod::Put);
-    assert_eq!(favorite.relative_endpoint, "/api/v2/favorites/content-42");
-    state.state_value = false;
-    let watched = request(Op::SetWatched, &state);
-    assert_eq!(watched.method, HttpMethod::Delete);
-    assert_eq!(watched.relative_endpoint, "/api/v2/watched/content-42");
-    let favorite = request(Op::SetFavorite, &state);
-    assert_eq!(favorite.method, HttpMethod::Delete);
-    assert_eq!(favorite.relative_endpoint, "/api/v2/favorites/content-42");
-    parsed(Op::SetWatched, "");
-    parsed(Op::SetFavorite, "");
+        let watched = request(&operation);
+        assert_eq!(watched.method, watched_by);
+        assert_eq!(watched.retry_safety, RetrySafety::Never);
+        assert_eq!(watched.relative_endpoint, "/api/v2/watched/content-42");
+        parsed(&operation, "");
+        let operation = Op::SetFavorite {
+            item_id: item_id.clone(),
+            favorite: on,
+        };
+        let favorite = request(&operation);
+        assert_eq!(favorite.method, favorite_by);
+        assert_eq!(favorite.relative_endpoint, "/api/v2/favorites/content-42");
+        parsed(&operation, "");
+    }
 }
 
 // structuredFiltersUseNativeQueryBody
 #[test]
 fn structured_filters_use_native_query_body() {
     let mut query = Query {
-        parent_id: "17".into(),
+        library_id: "17".into(),
         start_index: 40,
         limit: 250,
         genres: vec!["Science Fiction".into()],
@@ -133,7 +140,7 @@ fn structured_filters_use_native_query_body() {
         sort_order: SortOrder::Descending,
         ..Query::default()
     };
-    let structured = request(Op::Items, &query);
+    let structured = request(&items(&query));
     assert_eq!(structured.method, HttpMethod::Post);
     assert_eq!(structured.retry_safety, RetrySafety::Idempotent);
     assert_eq!(
@@ -170,22 +177,14 @@ fn structured_filters_use_native_query_body() {
         assert_eq!(group["rules"].as_array().unwrap().len(), 2);
     }
 
-    query.parent_id.clear();
-    assert!(
-        body(&request(Op::Items, &query))
-            .get("library_id")
-            .is_none()
-    );
+    query.library_id.clear();
+    assert!(body(&request(&items(&query))).get("library_id").is_none());
 
-    let search = request(
-        Op::Search,
-        &Query {
-            parent_id: "17".into(),
-            search_term: "Alien & Aliens".into(),
-            limit: 30,
-            ..Query::default()
-        },
-    );
+    let search = request(&Op::Search {
+        term: "Alien & Aliens".into(),
+        library_id: "17".into(),
+        limit: 30,
+    });
     assert_eq!(search.method, HttpMethod::Get);
     assert!(search.body.is_empty());
     assert_eq!(path(&search), "/api/v2/catalog");
@@ -202,13 +201,10 @@ fn structured_filters_use_native_query_body() {
 // bookQueriesUseEbookType
 #[test]
 fn book_queries_use_ebook_type() {
-    let books = request(
-        Op::Items,
-        &Query {
-            include_item_types: types(&["Book"]),
-            ..Query::default()
-        },
-    );
+    let books = request(&items(&Query {
+        include_item_types: types(&["Book"]),
+        ..Query::default()
+    }));
     assert_eq!(books.method, HttpMethod::Post);
     let rule = &body(&books)["groups"][0]["rules"][0];
     assert_eq!(rule["field"], "type");
@@ -231,22 +227,24 @@ fn unsupported_filters_are_explicit() {
             min_premiere_date: Some(date(2020, 1, 1)),
             ..Query::default()
         },
-        Query {
-            item_ids: vec!["content-1".into()],
-            ..Query::default()
-        },
     ] {
-        refused(Op::Items, &query);
+        refused(&items(&query));
     }
 
-    let next_up = request(Op::NextUp, &Query::default());
+    let next_up = request(&Op::NextUp {
+        rewatching: false,
+        cutoff: None,
+    });
     assert_eq!(next_up.method, HttpMethod::Get);
     assert_eq!(
         next_up.relative_endpoint,
         with_widths("/api/v2/home/sections")
     );
-    refused(Op::RandomItems, &Query::default());
-    refused(Op::ResolveLibrary, &Query::default());
+    refused(&Op::RandomItems { limit: 20 });
+    refused(&Op::HomeBackdrops(BackdropPage::From { start_index: 0 }));
+    refused(&Op::ResolveLibrary {
+        item_id: "content-1".into(),
+    });
 }
 
 // addedSinceUsesFixedRange
@@ -262,11 +260,11 @@ fn added_since_uses_fixed_range() {
     );
 
     let mut query = Query {
-        parent_id: "17".into(),
+        library_id: "17".into(),
         min_date_last_saved: Some(day),
         ..Query::default()
     };
-    let first = request(Op::Items, &query);
+    let first = request(&items(&query));
     assert_eq!(first.method, HttpMethod::Post);
     let first = body(&first);
     assert_eq!(first["groups"].as_array().unwrap().len(), 1);
@@ -281,7 +279,7 @@ fn added_since_uses_fixed_range() {
 
     // A later page sends the same rules, so Silo accepts the cursor of the first.
     query.start_index = 100;
-    assert_eq!(body(&request(Op::Items, &query))["groups"], first["groups"]);
+    assert_eq!(body(&request(&items(&query)))["groups"], first["groups"]);
 }
 
 // libraryTitleQueriesAcceptRecursiveScope
@@ -289,7 +287,7 @@ fn added_since_uses_fixed_range() {
 fn library_title_queries_accept_recursive_scope() {
     // Silo's library catalog is already the flat list of titles a recursive query asks for.
     let mut query = Query {
-        parent_id: "17".into(),
+        library_id: "17".into(),
         include_item_types: types(&["Movie"]),
         recursive: true,
         sort_by: LibrarySort::Title,
@@ -297,16 +295,16 @@ fn library_title_queries_accept_recursive_scope() {
         genres: vec!["Drama".into()],
         ..Query::default()
     };
-    request(Op::Items, &query);
+    request(&items(&query));
     query.include_item_types = types(&["Series"]);
-    request(Op::Items, &query);
+    request(&items(&query));
 
     // Other recursive scopes stay unsupported.
     query.include_item_types = types(&["Episode"]);
-    refused(Op::Items, &query);
+    refused(&items(&query));
     query.include_item_types = types(&["Movie"]);
-    query.parent_id.clear();
-    refused(Op::Items, &query);
+    query.library_id.clear();
+    refused(&items(&query));
 }
 
 // libraryQueryCapabilitiesFollowProvider
@@ -334,22 +332,16 @@ fn library_query_capabilities_follow_provider() {
 
     // Every sort Silo reports is one its catalog request accepts.
     for sort_by in capabilities.sorts {
-        request(
-            Op::Items,
-            &Query {
-                sort_by,
-                sort_order: SortOrder::Descending,
-                ..Query::default()
-            },
-        );
-    }
-    refused(
-        Op::Items,
-        &Query {
-            sort_by: LibrarySort::Random,
+        request(&items(&Query {
+            sort_by,
+            sort_order: SortOrder::Descending,
             ..Query::default()
-        },
-    );
+        }));
+    }
+    refused(&items(&Query {
+        sort_by: LibrarySort::Random,
+        ..Query::default()
+    }));
 }
 
 // librarySortsAndFiltersMapToQueryVocabulary
@@ -362,18 +354,18 @@ fn library_sorts_and_filters_map_to_query_vocabulary() {
         (LibrarySort::RecentlyUpdated, "latest_episode_added"),
     ] {
         let mut query = Query {
-            parent_id: "17".into(),
+            library_id: "17".into(),
             sort_by,
             sort_order: SortOrder::Descending,
             ..Query::default()
         };
-        let get = request(Op::Items, &query);
+        let get = request(&items(&query));
         assert_eq!(get.method, HttpMethod::Get);
         assert_eq!(parameter(&get, "sort"), Some(format!("-{native}")));
 
         query.include_item_types = types(&["Series"]);
         query.recursive = true;
-        let post = request(Op::Items, &query);
+        let post = request(&items(&query));
         assert_eq!(post.method, HttpMethod::Post);
         assert_eq!(body(&post)["sort"], native);
         assert_eq!(body(&post)["order"], "desc");
@@ -382,13 +374,13 @@ fn library_sorts_and_filters_map_to_query_vocabulary() {
     // A resolution is one group of exact classes, any of which matches; HD reaches up through 4K.
     let resolutions = |resolution| {
         let query = Query {
-            parent_id: "17".into(),
+            library_id: "17".into(),
             include_item_types: types(&["Movie"]),
             recursive: true,
             resolution,
             ..Query::default()
         };
-        let wire = body(&request(Op::Items, &query));
+        let wire = body(&request(&items(&query)));
         wire["groups"]
             .as_array()
             .unwrap()
@@ -407,24 +399,11 @@ fn library_sorts_and_filters_map_to_query_vocabulary() {
     assert!(resolutions(None).is_empty());
 
     // Silo has no series lifecycle rule: its status rule is the metadata match state.
-    refused(
-        Op::Items,
-        &Query {
-            parent_id: "17".into(),
-            series_status: Some(SeriesStatusFilter::Ended),
-            ..Query::default()
-        },
-    );
-    // A hierarchy read never drops a filter it cannot apply.
-    refused(
-        Op::Items,
-        &Query {
-            parent_id: "series-1".into(),
-            include_item_types: types(&["Season"]),
-            resolution: Some(ResolutionFilter::Uhd),
-            ..Query::default()
-        },
-    );
+    refused(&items(&Query {
+        library_id: "17".into(),
+        series_status: Some(SeriesStatusFilter::Ended),
+        ..Query::default()
+    }));
 }
 
 // responsePreservesSnapshotAndPaginationTruth
@@ -438,7 +417,7 @@ fn response_preserves_snapshot_and_pagination_truth() {
     .collect();
     let page = SiloCatalogProvider::new()
         .parse_response(
-            Op::Items,
+            items(&Query::default()),
             br#"{"items":[{"content_id":"content-1"},{"content_id":"content-2"}],"total":912,"total_exact":false,"has_more":true,"window_cursor":"window-1","page":{"has_more":true,"next_cursor":"opaque-next"}}"#,
             &headers,
         )
@@ -455,7 +434,7 @@ fn response_preserves_snapshot_and_pagination_truth() {
     assert_eq!(page.snapshot.last_modified, "Fri, 07 Aug 2026 11:22:33 GMT");
 
     let window = parsed(
-        Op::Items,
+        &items(&Query::default()),
         r#"{"items":[{"content_id":"content-3"}],"total":1,"total_exact":false,"page":{"has_more":false}}"#,
     );
     assert_eq!(content_ids(&window.raw_items), ["content-3"]);
@@ -465,7 +444,7 @@ fn response_preserves_snapshot_and_pagination_truth() {
     assert_eq!(window.snapshot, Default::default());
 
     let detail = parsed(
-        Op::Item,
+        &detail("content-42"),
         r#"{"content_id":"content-42","versions":[{"file_id":"file-99"}]}"#,
     );
     assert_eq!(detail.raw_item["content_id"], "content-42");
@@ -475,18 +454,21 @@ fn response_preserves_snapshot_and_pagination_truth() {
 // nativeResponseShapesPreserveHomeLibrarySearchAndDetailData
 #[test]
 fn native_response_shapes_preserve_home_library_search_and_detail_data() {
-    let home = parsed(
-        Op::Views,
-        r#"{"sections":[{"id":"system-next-up","title":"Next Up","type":"next_up"},{"id":"library-17","title":"Movies","type":"library"}]}"#,
+    let views = parsed(
+        &Op::Views,
+        r#"{"items":[{"id":"library-16","title":"Shows","type":"library"},{"id":"library-17","title":"Movies","type":"library"}]}"#,
     );
-    assert_eq!(home.raw_items.len(), 2);
-    assert_eq!(home.raw_items[0]["id"], "system-next-up");
-    assert_eq!(home.raw_items[1]["type"], "library");
+    assert_eq!(views.raw_items.len(), 2);
+    assert_eq!(views.raw_items[0]["id"], "library-16");
+    assert_eq!(views.raw_items[1]["type"], "library");
 
     // Next Up reads the home layout: video cards from Continue Watching (which folds in Next Up)
     // and a separate Next Up section, without other sections or duplicates.
     let next_up = parsed(
-        Op::NextUp,
+        &Op::NextUp {
+            rewatching: false,
+            cutoff: None,
+        },
         &json!({"sections": [
             {"id": "default-continue-watching", "section_type": "continue_watching", "items": [
                 {"content_id": "movie:heat", "type": "movie", "title": "Heat", "position_seconds": 1200, "item_source": "in_progress"},
@@ -506,7 +488,7 @@ fn native_response_shapes_preserve_home_library_search_and_detail_data() {
     );
 
     let library = parsed(
-        Op::Items,
+        &items(&Query::default()),
         r#"{"items":[{"content_id":"content-1","type":"movie","title":"One"},{"content_id":"content-2","type":"movie","title":"Two"}],"total":2,"total_exact":true,"page":{"has_more":false}}"#,
     );
     assert_eq!(content_ids(&library.raw_items), ["content-1", "content-2"]);
@@ -515,14 +497,14 @@ fn native_response_shapes_preserve_home_library_search_and_detail_data() {
     assert!(!library.has_more);
 
     let search = parsed(
-        Op::Search,
+        &search("alien"),
         r#"{"items":[{"content_id":"content-9","type":"series","title":"Alien"}],"total":1,"total_exact":true,"has_more":false,"search_diagnostics":{"term":"Alien"}}"#,
     );
     assert_eq!(content_ids(&search.raw_items), ["content-9"]);
     assert_eq!(search.search_diagnostics.unwrap()["term"], "Alien");
 
     let detail = parsed(
-        Op::Item,
+        &detail("content-42"),
         r#"{"content_id":"content-42","type":"movie","title":"Example","provider_ids":{"imdb_id":"tt123"},"user_state":{"played":true,"is_favorite":true},"versions":[{"file_id":"file-99","duration":123.456}],"playback_variants":[{"variant_id":"variant-1","part_count":2}],"subtitles":[{"language":"en"}]}"#,
     )
     .raw_item;
@@ -573,34 +555,22 @@ fn curated_home_layout(with_watchlist_row: bool) -> String {
 // homeSectionsKeepCuratedVideoRowsInLayoutOrder
 #[test]
 fn home_sections_keep_curated_video_rows_in_layout_order() {
-    let sections = request(Op::HomeSections, &Query::default());
-    assert_eq!(sections.method, HttpMethod::Get);
-    assert_eq!(sections.retry_safety, RetrySafety::Idempotent);
+    let sections = Op::HomeSections { card_limit: None };
+    let read = request(&sections);
+    assert_eq!(read.method, HttpMethod::Get);
+    assert_eq!(read.retry_safety, RetrySafety::Idempotent);
+    assert_eq!(read.relative_endpoint, with_widths("/api/v2/home/sections"));
     assert_eq!(
-        sections.relative_endpoint,
-        with_widths("/api/v2/home/sections")
-    );
-    let mut query = Query {
-        limit: 10,
-        ..Query::default()
-    };
-    assert_eq!(
-        request(Op::HomeSections, &query).relative_endpoint,
+        request(&Op::HomeSections {
+            card_limit: Some(10)
+        })
+        .relative_endpoint,
         with_widths("/api/v2/home/sections?item_limit=10")
-    );
-    query.start_index = 1;
-    refused(Op::HomeSections, &query);
-    refused(
-        Op::HomeSections,
-        &Query {
-            limit: -1,
-            ..Query::default()
-        },
     );
 
     // The Home capabilities report the largest cap only on servers that accept `item_limit`.
     assert_eq!(
-        request(Op::HomeCapabilities, &Query::default()).relative_endpoint,
+        request(&Op::HomeCapabilities).relative_endpoint,
         "/api/v2/home/capabilities"
     );
     for (wire, section_item_limit_max) in [
@@ -614,127 +584,131 @@ fn home_sections_keep_curated_video_rows_in_layout_order() {
         ),
     ] {
         assert_eq!(
-            metadata(Op::HomeCapabilities, wire),
+            metadata(&Op::HomeCapabilities, wire),
             CatalogMetadata::HomeCapabilities {
                 section_item_limit_max
             }
         );
     }
-    assert!(parse(Op::HomeCapabilities, r#"{"sections":[]}"#).is_none());
+    assert!(parse(&Op::HomeCapabilities, r#"{"sections":[]}"#).is_none());
 
     // Rows Bloom already shows are skipped; non-video cards are dropped, and so are rows left
     // empty; a card shows once per row.
-    let home = parsed(Op::HomeSections, &curated_home_layout(false));
-    assert_eq!(
-        home.metadata,
-        CatalogMetadata::HomeSections {
-            layout_has_watchlist: false
-        }
-    );
-    let rows: Vec<_> = home
-        .raw_items
+    let home =
+        |with_watchlist_row| match metadata(&sections, &curated_home_layout(with_watchlist_row)) {
+            CatalogMetadata::HomeSections {
+                rows,
+                layout_has_watchlist,
+            } => (rows, layout_has_watchlist),
+            other => panic!("{other:?}"),
+        };
+    let (rows, layout_has_watchlist) = home(false);
+    assert!(!layout_has_watchlist);
+    let cards: Vec<_> = rows
         .iter()
-        .map(|row| {
-            let cards = content_ids(row["items"].as_array().unwrap());
-            (row["id"].as_str().unwrap(), cards)
-        })
+        .map(|row| (row.id.as_str(), content_ids(&row.items)))
         .collect();
     assert_eq!(
-        rows,
+        cards,
         [
             ("for-you", vec!["movie:a", "series:b"]),
             ("spotlight", vec!["episode:s1e1"]),
             ("classics", vec!["movie:a"]),
         ]
     );
-    assert_eq!(home.raw_items[0]["title"], "For You");
+    assert_eq!(rows[0].title, "For You");
 
-    let home = parsed(Op::HomeSections, &curated_home_layout(true));
-    assert_eq!(
-        home.metadata,
-        CatalogMetadata::HomeSections {
-            layout_has_watchlist: true
-        }
-    );
-    assert_eq!(home.raw_items.last().unwrap()["id"], "my-list");
-    assert!(parse(Op::HomeSections, r#"{"items":[]}"#).is_none());
+    let (rows, layout_has_watchlist) = home(true);
+    assert!(layout_has_watchlist);
+    assert_eq!(rows.last().unwrap().id, "my-list");
+    assert!(parse(&sections, r#"{"items":[]}"#).is_none());
 }
 
 // artworkWidthsOnlyOnRoutesThatDeclareThem
 #[test]
 fn artwork_widths_only_on_routes_that_declare_them() {
     // Silo answers 422 to query parameters a route does not declare.
-    let has_widths = |operation, query: &Query| {
-        let request = request(operation, query);
-        [
+    let id = || "movie-1".to_owned();
+    for operation in [
+        Op::Seasons { series_id: id() },
+        Op::Episodes { season_id: id() },
+        Op::SimilarItems {
+            item_id: id(),
+            limit: 12,
+        },
+        Op::LibrarySections {
+            library_id: id(),
+            card_limit: None,
+        },
+        Op::LibrarySectionItems {
+            library_id: id(),
+            section_id: "section-1".into(),
+        },
+        search("heat"),
+    ] {
+        let request = request(&operation);
+        for (name, value) in [
             ("poster_width", "1000"),
             ("backdrop_width", "3840"),
             ("logo_width", "1280"),
             ("still_width", "1280"),
-        ]
-        .iter()
-        .all(|(name, value)| parameter(&request, name).as_deref() == Some(value))
-    };
-    let mentions_widths = |operation, query: &Query| {
-        request(operation, query)
-            .relative_endpoint
-            .contains("_width")
-    };
+        ] {
+            assert_eq!(
+                parameter(&request, name).as_deref(),
+                Some(value),
+                "{operation:?}"
+            );
+        }
+    }
 
-    let mut query = Query::default();
+    let playback = Op::ThemeSongPlayback {
+        owner_id: id(),
+        theme_id: "theme-1".into(),
+    };
+    assert_eq!(
+        request(&playback).relative_endpoint,
+        "/api/v2/catalog/items/movie-1/themes/theme-1/playback"
+    );
     for operation in [
         Op::Views,
-        Op::FilterOptions,
+        Op::FilterOptions {
+            library_id: String::new(),
+            item_types: Vec::new(),
+            recursive: false,
+            facet: FilterFacet::All,
+        },
         Op::ThemeSongsCapability,
         Op::PosterBadgeSettings,
         Op::PosterBadgeDefaults,
+        Op::ThemeSongs { item_id: id() },
+        Op::SetWatched {
+            item_id: id(),
+            watched: true,
+        },
+        Op::SetFavorite {
+            item_id: id(),
+            favorite: true,
+        },
+        Op::SetWatchlist {
+            item_id: id(),
+            in_watchlist: true,
+        },
     ] {
-        assert!(!mentions_widths(operation, &query), "{operation:?}");
+        let endpoint = request(&operation).relative_endpoint;
+        assert!(!endpoint.contains("_width"), "{operation:?}");
     }
-    query.parent_id = "home".into();
-    assert!(has_widths(Op::Views, &query));
-    query.parent_id = "library-1".into();
-    assert!(has_widths(Op::Views, &query));
-    query.item_id = "section-1".into();
-    assert!(has_widths(Op::Items, &query));
-
-    let mut item = Query {
-        item_id: "movie-1".into(),
-        limit: 12,
-        ..Query::default()
-    };
-    assert!(has_widths(Op::SimilarItems, &item));
-    item.limit = 0;
-    assert!(!mentions_widths(Op::ThemeSongs, &item));
-    item.theme_id = "theme-1".into();
-    assert_eq!(
-        request(Op::ThemeSongPlayback, &item).relative_endpoint,
-        "/api/v2/catalog/items/movie-1/themes/theme-1/playback"
-    );
-    item.state_value = true;
-    for write in [Op::SetWatched, Op::SetFavorite, Op::SetWatchlist] {
-        assert!(!mentions_widths(write, &item), "{write:?}");
-    }
-    assert!(has_widths(
-        Op::Search,
-        &Query {
-            search_term: "heat".into(),
-            ..Query::default()
-        }
-    ));
 }
 
 // watchlistRequestsUseMembershipRoutes
 #[test]
 fn watchlist_requests_use_membership_routes() {
-    let mut state = Query {
-        item_id: "movie/heat 1995".into(),
-        state_value: true,
-        ..Query::default()
+    let set = |item_id: &str, in_watchlist| Op::SetWatchlist {
+        item_id: item_id.into(),
+        in_watchlist,
     };
-    for (state_value, method) in [(true, HttpMethod::Put), (false, HttpMethod::Delete)] {
-        state.state_value = state_value;
-        let write = request(Op::SetWatchlist, &state);
+    for (in_watchlist, method) in [(true, HttpMethod::Put), (false, HttpMethod::Delete)] {
+        let operation = set("movie/heat 1995", in_watchlist);
+        let write = request(&operation);
         assert_eq!(write.method, method);
         assert_eq!(write.retry_safety, RetrySafety::Idempotent);
         assert_eq!(
@@ -742,25 +716,23 @@ fn watchlist_requests_use_membership_routes() {
             "/api/v2/watchlist/movie%2Fheat%201995"
         );
         assert!(write.body.is_empty());
+        parsed(&operation, "");
     }
-    refused(Op::SetWatchlist, &Query::default());
-    parsed(Op::SetWatchlist, "");
+    refused(&set("", true));
 
-    let mut list = Query {
+    let list = Op::Watchlist {
+        cursor: String::new(),
         limit: 20,
-        ..Query::default()
     };
-    let read = request(Op::Watchlist, &list);
+    let read = request(&list);
     assert_eq!(read.method, HttpMethod::Get);
     assert_eq!(
         read.relative_endpoint,
         with_widths("/api/v2/watchlist?limit=20")
     );
-    list.start_index = 20;
-    refused(Op::Watchlist, &list);
 
     let watchlist = parsed(
-        Op::Watchlist,
+        &list,
         r#"{"items":[{"content_id":"movie:w","type":"movie","title":"Wanted"},{"content_id":"audiobook:x","type":"audiobook","title":"Book"},{"content_id":"series:y","type":"series","title":"Show"}],"page":{"has_more":false}}"#,
     );
     assert_eq!(content_ids(&watchlist.raw_items), ["movie:w", "series:y"]);
@@ -769,16 +741,20 @@ fn watchlist_requests_use_membership_routes() {
 // homeDismissalRequestsCarryTheirAnchor
 #[test]
 fn home_dismissal_requests_carry_their_anchor() {
-    let query = Query {
+    let resumed = |progress_updated_at: &str| HomeCard::ContinueWatching {
+        progress_updated_at: progress_updated_at.into(),
+    };
+    let next_up = |series_id: &str| HomeCard::NextUp {
+        series_id: series_id.into(),
+    };
+    let set = |card, dismissed| Op::SetHomeDismissal {
         item_id: "episode:severance/1/2".into(),
-        home_surface: Some(HomeSurface::ContinueWatching),
-        progress_updated_at: "2026-10-30T20:15:00.000Z".into(),
-        series_id: "series:severance".into(),
-        state_value: true,
-        ..Query::default()
+        card,
+        dismissed,
     };
     // A dismissal carries the card's progress stamp only, and a lost response may be replayed.
-    let dismiss = request(Op::SetHomeDismissal, &query);
+    let operation = set(resumed("2026-10-30T20:15:00.000Z"), true);
+    let dismiss = request(&operation);
     assert_eq!(dismiss.method, HttpMethod::Put);
     assert_eq!(dismiss.retry_safety, RetrySafety::Idempotent);
     assert_eq!(
@@ -789,65 +765,44 @@ fn home_dismissal_requests_carry_their_anchor() {
         body(&dismiss),
         json!({"progress_updated_at": "2026-10-30T20:15:00.000Z"})
     );
+    parsed(&operation, "");
 
     // Next Up anchors on the series.
-    let next_up = Query {
-        home_surface: Some(HomeSurface::NextUp),
-        ..query.clone()
-    };
-    let dismiss = request(Op::SetHomeDismissal, &next_up);
+    let dismiss = request(&set(next_up("series:severance"), true));
     assert_eq!(
         dismiss.relative_endpoint,
         "/api/v2/home/dismissals/next_up/episode%3Aseverance%2F1%2F2"
     );
     assert_eq!(body(&dismiss), json!({"series_id": "series:severance"}));
 
-    let undo = request(
-        Op::SetHomeDismissal,
-        &Query {
-            state_value: false,
-            ..next_up.clone()
-        },
-    );
+    let undo = request(&set(next_up("series:severance"), false));
     assert_eq!(undo.method, HttpMethod::Delete);
     assert_eq!(undo.retry_safety, RetrySafety::Idempotent);
     assert!(undo.body.is_empty());
 
-    // A dismissal without its anchor, surface or item is not sent.
-    for query in [
-        Query {
-            series_id: String::new(),
-            ..next_up
-        },
-        Query {
-            progress_updated_at: String::new(),
-            ..query.clone()
-        },
-        Query {
-            home_surface: None,
-            ..query.clone()
-        },
-        Query {
-            item_id: String::new(),
-            ..query.clone()
-        },
-    ] {
-        refused(Op::SetHomeDismissal, &query);
-    }
-    parsed(Op::SetHomeDismissal, "");
+    // A dismissal without its anchor or item is not sent.
+    refused(&set(next_up(""), true));
+    refused(&set(resumed(""), true));
+    refused(&Op::SetHomeDismissal {
+        item_id: String::new(),
+        card: next_up("series:severance"),
+        dismissed: true,
+    });
     // Silo hides cards with dismissals; it never clears a resume position.
-    refused(Op::ClearResumePosition, &query);
+    refused(&Op::ClearResumePosition {
+        item_id: "episode:severance/1/2".into(),
+    });
 }
 
 // notInterestedRequestsAndCapabilityParse
 #[test]
 fn not_interested_requests_and_capability_parse() {
-    let mut state = Query {
-        item_id: "series/the wire".into(),
-        state_value: true,
-        ..Query::default()
+    let set = |item_id: &str, not_interested| Op::SetNotInterested {
+        item_id: item_id.into(),
+        not_interested,
     };
-    let mark = request(Op::SetNotInterested, &state);
+    let operation = set("series/the wire", true);
+    let mark = request(&operation);
     assert_eq!(mark.method, HttpMethod::Put);
     assert_eq!(mark.retry_safety, RetrySafety::Idempotent);
     assert_eq!(
@@ -855,14 +810,13 @@ fn not_interested_requests_and_capability_parse() {
         "/api/v2/not-interested/series%2Fthe%20wire"
     );
     assert!(mark.body.is_empty());
-    state.state_value = false;
-    let unmark = request(Op::SetNotInterested, &state);
+    parsed(&operation, "");
+    let unmark = request(&set("series/the wire", false));
     assert_eq!(unmark.method, HttpMethod::Delete);
     assert_eq!(unmark.retry_safety, RetrySafety::Idempotent);
-    refused(Op::SetNotInterested, &Query::default());
-    parsed(Op::SetNotInterested, "");
+    refused(&set("", true));
 
-    let capability = request(Op::NotInterestedCapability, &Query::default());
+    let capability = request(&Op::NotInterestedCapability);
     assert_eq!(capability.method, HttpMethod::Get);
     assert_eq!(
         capability.relative_endpoint,
@@ -875,33 +829,32 @@ fn not_interested_requests_and_capability_parse() {
     ] {
         let wire = json!({"revision": "r1", "state": state, "allowed": allowed}).to_string();
         assert_eq!(
-            metadata(Op::NotInterestedCapability, &wire),
+            metadata(&Op::NotInterestedCapability, &wire),
             CatalogMetadata::Allowed(expected)
         );
     }
-    assert!(parse(Op::NotInterestedCapability, r#"{"state":"available"}"#).is_none());
+    assert!(parse(&Op::NotInterestedCapability, r#"{"state":"available"}"#).is_none());
     assert!(SiloProviderAdapter::new().supports_capability(ProviderCapability::NotInterested));
 }
 
 // becauseWatchedAndRatingRequestsParse
 #[test]
 fn because_watched_and_rating_requests_parse() {
-    let mut query = Query {
-        item_id: "movie:heat-1995".into(),
+    let because = |item_id: &str| Op::BecauseWatched {
+        item_id: item_id.into(),
         limit: 80,
-        ..Query::default()
     };
     // The route answers at most 50 cards.
-    let because = request(Op::BecauseWatched, &query);
-    assert_eq!(because.method, HttpMethod::Get);
+    let read = request(&because("movie:heat-1995"));
+    assert_eq!(read.method, HttpMethod::Get);
     assert_eq!(
-        path(&because).replace("%3A", ":"),
+        path(&read).replace("%3A", ":"),
         "/api/v2/recommendations/because-watched/movie:heat-1995"
     );
-    assert_eq!(parameter(&because, "limit").as_deref(), Some("50"));
-    refused(Op::BecauseWatched, &Query::default());
+    assert_eq!(parameter(&read, "limit").as_deref(), Some("50"));
+    refused(&because(""));
     let cards = parsed(
-        Op::BecauseWatched,
+        &because("movie:heat-1995"),
         r#"{"items":[{"content_id":"movie:ronin-1998","type":"movie","title":"Ronin"},{"content_id":"series:the-wire","type":"series","title":"The Wire"}],"page":{"next_cursor":null}}"#,
     );
     assert_eq!(
@@ -910,22 +863,23 @@ fn because_watched_and_rating_requests_parse() {
     );
 
     // Rating writes are never replayed.
-    query.rating_value = 4;
-    let rate = request(Op::SetUserRating, &query);
+    let set = |rating| Op::SetUserRating {
+        item_id: "movie:heat-1995".into(),
+        rating,
+    };
+    let rate = request(&set(4));
     assert_eq!(rate.method, HttpMethod::Put);
     assert_eq!(rate.retry_safety, RetrySafety::Never);
     assert_eq!(rate.relative_endpoint, "/api/v2/ratings/movie%3Aheat-1995");
     assert_eq!(body(&rate), json!({"rating": 4}));
-    query.rating_value = 0;
-    let clear = request(Op::SetUserRating, &query);
+    let clear = request(&set(0));
     assert_eq!(clear.method, HttpMethod::Delete);
     assert_eq!(clear.retry_safety, RetrySafety::Never);
     assert!(clear.body.is_empty());
-    for rating_value in [6, -1] {
-        query.rating_value = rating_value;
-        refused(Op::SetUserRating, &query);
+    for rating in [6, -1] {
+        refused(&set(rating));
     }
-    parsed(Op::SetUserRating, "");
+    parsed(&set(4), "");
 
     let adapter = SiloProviderAdapter::new();
     assert!(adapter.supports_capability(ProviderCapability::StarRatings));
@@ -935,15 +889,15 @@ fn because_watched_and_rating_requests_parse() {
 // upcomingAiringsReadTheViewerCalendar: the request and the response
 #[test]
 fn upcoming_airings_read_the_viewer_calendar() {
-    refused(Op::UpcomingAirings, &Query::default());
+    let airings = |filter: &str, zone: &str| Op::UpcomingAirings {
+        start: date(2026, 11, 1),
+        time_zone_id: zone.into(),
+        filter: filter.into(),
+        start_index: 0,
+        limit: 0,
+    };
     let endpoint = |filter: &str, zone: &str| {
-        let query = Query {
-            calendar_start: Some(date(2026, 11, 1)),
-            calendar_filter: filter.into(),
-            time_zone_id: zone.into(),
-            ..Query::default()
-        };
-        let request = request(Op::UpcomingAirings, &query);
+        let request = request(&airings(filter, zone));
         assert_eq!(request.method, HttpMethod::Get);
         assert_eq!(request.retry_safety, RetrySafety::Idempotent);
         request.relative_endpoint
@@ -964,17 +918,10 @@ fn upcoming_airings_read_the_viewer_calendar() {
         format!("{range}&filter=everything&timezone=America%2FNew_York")
     );
     // A filter the contract does not list is not sent.
-    refused(
-        Op::UpcomingAirings,
-        &Query {
-            calendar_start: Some(date(2026, 11, 1)),
-            calendar_filter: "mine".into(),
-            ..Query::default()
-        },
-    );
+    refused(&airings("mine", ""));
 
     let calendar = parsed(
-        Op::UpcomingAirings,
+        &airings("", ""),
         r#"{"events":[{"date":"2026-11-05","items":[{"content_id":"movie:dune-3","type":"movie","local_air_date":"2026-11-05"},{"content_id":"episode:sev-s02e05","type":"episode","local_air_date":"2026-11-05"}]},{"date":"2026-11-07","items":[{"content_id":"season:sev-s03","type":"season_premiere"}]}]}"#,
     );
     assert!(matches!(
@@ -987,7 +934,7 @@ fn upcoming_airings_read_the_viewer_calendar() {
     // One entry per event; one without its own local day takes its day's.
     assert_eq!(calendar.raw_items.len(), 3);
     assert_eq!(calendar.raw_items[2]["local_air_date"], "2026-11-07");
-    assert!(parse(Op::UpcomingAirings, r#"{"events":null}"#).is_none());
+    assert!(parse(&airings("", ""), r#"{"events":null}"#).is_none());
     assert!(SiloProviderAdapter::new().supports_capability(ProviderCapability::AiringCalendar));
 }
 
@@ -995,43 +942,31 @@ fn upcoming_airings_read_the_viewer_calendar() {
 #[test]
 fn watch_history_and_watch_tonight_requests() {
     // The whole profile's history by cursor, with the artwork widths.
-    let query = Query {
-        limit: 60,
-        ..Query::default()
+    let history = |library_id: &str, start_index, cursor: &str| Op::WatchHistory {
+        library_id: library_id.into(),
+        page: CatalogPage {
+            start_index,
+            cursor: cursor.into(),
+            limit: 60,
+        },
     };
-    let history = request(Op::WatchHistory, &query);
-    assert_eq!(history.method, HttpMethod::Get);
-    assert_eq!(history.retry_safety, RetrySafety::Idempotent);
+    let first = request(&history("", 0, ""));
+    assert_eq!(first.method, HttpMethod::Get);
+    assert_eq!(first.retry_safety, RetrySafety::Idempotent);
     assert_eq!(
-        history.relative_endpoint,
+        first.relative_endpoint,
         with_widths("/api/v2/history?limit=60")
     );
-    let query = Query {
-        cursor: "eyJvIjo1MH0".into(),
-        ..query
-    };
     assert_eq!(
-        request(Op::WatchHistory, &query).relative_endpoint,
+        request(&history("", 0, "eyJvIjo1MH0")).relative_endpoint,
         with_widths("/api/v2/history?limit=60&cursor=eyJvIjo1MH0")
     );
-    refused(
-        Op::WatchHistory,
-        &Query {
-            start_index: 60,
-            ..query.clone()
-        },
-    );
-    refused(
-        Op::WatchHistory,
-        &Query {
-            parent_id: "lib-1".into(),
-            ..query
-        },
-    );
+    refused(&history("", 60, "eyJvIjo1MH0"));
+    refused(&history("lib-1", 0, "eyJvIjo1MH0"));
 
     // Pages keep movie, series and episode cards once each; the cursor says whether there is more.
     let page = parsed(
-        Op::WatchHistory,
+        &history("", 0, ""),
         r#"{"items":[{"content_id":"series:sev","type":"series"},{"content_id":"audiobook:x","type":"audiobook"},{"content_id":"movie:heat","type":"movie"},{"content_id":"movie:heat","type":"movie"}],"page":{"has_more":true,"next_cursor":"next-1"}}"#,
     );
     assert_eq!(content_ids(&page.raw_items), ["series:sev", "movie:heat"]);
@@ -1039,20 +974,17 @@ fn watch_history_and_watch_tonight_requests() {
     assert_eq!(page.next_cursor, "next-1");
     // An empty page may still have more.
     let page = parsed(
-        Op::WatchHistory,
+        &history("", 0, ""),
         r#"{"items":[],"page":{"has_more":true,"next_cursor":"next-2"}}"#,
     );
     assert!(page.raw_items.is_empty());
     assert!(page.has_more);
 
     // One target by content identity, never replayed, no artwork widths.
-    let remove = request(
-        Op::RemoveFromWatchHistory,
-        &Query {
-            item_id: "series:sev".into(),
-            ..Query::default()
-        },
-    );
+    let removal = |item_id: &str| Op::RemoveFromWatchHistory {
+        item_id: item_id.into(),
+    };
+    let remove = request(&removal("series:sev"));
     assert_eq!(remove.method, HttpMethod::Post);
     assert_eq!(remove.retry_safety, RetrySafety::Never);
     assert_eq!(remove.relative_endpoint, "/api/v2/history/remove");
@@ -1060,17 +992,12 @@ fn watch_history_and_watch_tonight_requests() {
         body(&remove),
         json!({"targets": [{"content_id": "series:sev"}]})
     );
-    parsed(Op::RemoveFromWatchHistory, "");
-    refused(Op::RemoveFromWatchHistory, &Query::default());
+    parsed(&removal("series:sev"), "");
+    refused(&removal(""));
 
     // Watch Tonight in discover mode, at most 20 cards.
-    let tonight = request(
-        Op::WatchTonight,
-        &Query {
-            limit: 50,
-            ..Query::default()
-        },
-    );
+    let operation = Op::WatchTonight { limit: 50 };
+    let tonight = request(&operation);
     assert_eq!(tonight.method, HttpMethod::Get);
     assert_eq!(tonight.retry_safety, RetrySafety::Idempotent);
     assert_eq!(
@@ -1078,7 +1005,7 @@ fn watch_history_and_watch_tonight_requests() {
         with_widths("/api/v2/recommendations/watch-tonight/cards?mode=discover&limit=20")
     );
     let picks = parsed(
-        Op::WatchTonight,
+        &operation,
         r#"{"items":[{"content_id":"movie:a","type":"movie"},{"content_id":"podcast:p","type":"podcast"},{"content_id":"series:b","type":"series"}],"has_more":true,"paging_limited":false,"is_cold":false}"#,
     );
     assert_eq!(content_ids(&picks.raw_items), ["movie:a", "series:b"]);
@@ -1089,12 +1016,12 @@ fn watch_history_and_watch_tonight_requests() {
     assert!(picks.has_more);
     assert_eq!(
         metadata(
-            Op::WatchTonight,
+            &operation,
             r#"{"items":[],"has_more":false,"paging_limited":false,"is_cold":true}"#
         ),
         CatalogMetadata::WatchTonight { is_cold: true }
     );
-    assert!(parse(Op::WatchTonight, r#"{"cards":[]}"#).is_none());
+    assert!(parse(&operation, r#"{"cards":[]}"#).is_none());
 
     let adapter = SiloProviderAdapter::new();
     assert!(adapter.supports_capability(ProviderCapability::WatchHistoryRemoval));
@@ -1106,7 +1033,7 @@ fn watch_history_and_watch_tonight_requests() {
 #[test]
 fn taste_seed_requests() {
     // One favorite card tells a cold profile, without artwork.
-    let favorites = request(Op::TasteSeedFavorites, &Query::default());
+    let favorites = request(&Op::TasteSeedFavorites);
     assert_eq!(favorites.method, HttpMethod::Get);
     assert_eq!(favorites.retry_safety, RetrySafety::Idempotent);
     assert_eq!(favorites.relative_endpoint, "/api/v2/favorites?limit=1");
@@ -1127,40 +1054,30 @@ fn taste_seed_requests() {
         ),
     ] {
         assert_eq!(
-            metadata(Op::TasteSeedFavorites, wire),
+            metadata(&Op::TasteSeedFavorites, wire),
             CatalogMetadata::TasteSeedFavorites { has_favorites }
         );
     }
-    assert!(parse(Op::TasteSeedFavorites, r#"{"page":{"has_more":true}}"#).is_none());
+    assert!(parse(&Op::TasteSeedFavorites, r#"{"page":{"has_more":true}}"#).is_none());
 
     // Titles to pick, by cursor, at most 60 a page.
-    let items = request(
-        Op::TasteSeedItems,
-        &Query {
-            limit: 100,
-            cursor: "eyJvIjozMH0".into(),
-            ..Query::default()
-        },
-    );
-    assert_eq!(items.method, HttpMethod::Get);
-    assert_eq!(items.retry_safety, RetrySafety::Idempotent);
+    let seeds = |cursor: &str, limit| Op::TasteSeedItems {
+        cursor: cursor.into(),
+        limit,
+    };
+    let read = request(&seeds("eyJvIjozMH0", 100));
+    assert_eq!(read.method, HttpMethod::Get);
+    assert_eq!(read.retry_safety, RetrySafety::Idempotent);
     assert_eq!(
-        items.relative_endpoint,
+        read.relative_endpoint,
         with_widths("/api/v2/recommendations/taste-seed/items?limit=60&cursor=eyJvIjozMH0")
     );
     assert_eq!(
-        request(Op::TasteSeedItems, &Query::default()).relative_endpoint,
+        request(&seeds("", 0)).relative_endpoint,
         with_widths("/api/v2/recommendations/taste-seed/items")
     );
-    refused(
-        Op::TasteSeedItems,
-        &Query {
-            start_index: 30,
-            ..Query::default()
-        },
-    );
     let page = parsed(
-        Op::TasteSeedItems,
+        &seeds("", 0),
         r#"{"items":[{"content_id":"movie:heat-1995","type":"movie"},{"content_id":"audiobook:x","type":"audiobook"},{"content_id":"series:sev","type":"series"},{"content_id":"movie:heat-1995","type":"movie"}],"page":{"has_more":true,"next_cursor":"next-1"}}"#,
     );
     assert_eq!(
@@ -1169,28 +1086,16 @@ fn taste_seed_requests() {
     );
     assert!(page.has_more);
     assert_eq!(page.next_cursor, "next-1");
-    assert!(
-        parse(
-            Op::TasteSeedItems,
-            r#"{"items":[],"page":{"has_more":true}}"#
-        )
-        .is_none()
-    );
+    assert!(parse(&seeds("", 0), r#"{"items":[],"page":{"has_more":true}}"#).is_none());
 
     // 1 to 200 picks, blanks and repeats dropped, never replayed.
-    let submit = |item_ids: Vec<String>| Query {
-        item_ids,
-        ..Query::default()
-    };
-    let picks = request(
-        Op::SubmitTasteSeed,
-        &submit(types(&[
-            "movie:heat-1995",
-            " ",
-            "series:sev",
-            "movie:heat-1995",
-        ])),
-    );
+    let submit = |item_ids: Vec<String>| Op::SubmitTasteSeed { item_ids };
+    let picks = request(&submit(types(&[
+        "movie:heat-1995",
+        " ",
+        "series:sev",
+        "movie:heat-1995",
+    ])));
     assert_eq!(picks.method, HttpMethod::Post);
     assert_eq!(picks.retry_safety, RetrySafety::Never);
     assert_eq!(
@@ -1205,12 +1110,12 @@ fn taste_seed_requests() {
         body(&picks),
         json!({"item_ids": ["movie:heat-1995", "series:sev"]})
     );
-    refused(Op::SubmitTasteSeed, &submit(types(&[" "])));
+    refused(&submit(types(&[" "])));
     let numbered = |count| (0..count).map(|n| format!("movie:{n}")).collect::<Vec<_>>();
-    request(Op::SubmitTasteSeed, &submit(numbered(200)));
-    refused(Op::SubmitTasteSeed, &submit(numbered(201)));
+    request(&submit(numbered(200)));
+    refused(&submit(numbered(201)));
     assert_eq!(
-        metadata(Op::SubmitTasteSeed, r#"{"added":2}"#),
+        metadata(&submit(numbered(2)), r#"{"added":2}"#),
         CatalogMetadata::TasteSeedSubmitted { added: 2 }
     );
 }
@@ -1218,7 +1123,7 @@ fn taste_seed_requests() {
 // extendedItemArtworkMapsOnlyWithTheCapability: the capability document
 #[test]
 fn image_capabilities_read_the_extended_artwork_flag() {
-    let capabilities = request(Op::ImageCapabilities, &Query::default());
+    let capabilities = request(&Op::ImageCapabilities);
     assert_eq!(capabilities.method, HttpMethod::Get);
     assert_eq!(
         capabilities.relative_endpoint,
@@ -1236,11 +1141,11 @@ fn image_capabilities_read_the_extended_artwork_flag() {
         ),
     ] {
         assert_eq!(
-            metadata(Op::ImageCapabilities, wire),
+            metadata(&Op::ImageCapabilities, wire),
             CatalogMetadata::ImageCapabilities {
                 extended_item_artwork
             }
         );
     }
-    assert!(parse(Op::ImageCapabilities, r#"{"sizes":[]}"#).is_none());
+    assert!(parse(&Op::ImageCapabilities, r#"{"sizes":[]}"#).is_none());
 }

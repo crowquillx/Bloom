@@ -14,12 +14,16 @@ use bloom_models::collection::CollectionKind;
 use bloom_models::http::Headers;
 use bloom_models::library::{LibrarySort, SortOrder};
 use bloom_models::media::MediaRef;
-use bloom_models::playback::{PlaybackDescriptor, PlaybackTrack};
+use bloom_models::playback::{PlaybackDescriptor, PlaybackMethod, PlaybackTrack};
 use bloom_models::provider::*;
+use bloom_models::requests::{
+    BrowseKind, BrowseSort, DiscoveryItem, RequestBackend, RequestMediaType, RequestTitle,
+};
 use bloom_models::secret::Secret;
 use bloom_models::segments::MediaSegment;
 use bloom_models::shuffle::ShuffleScopeKind;
 use bloom_models::streams::MediaSource;
+use bloom_models::subtitle_appearance::SubtitleAppearance;
 use bloom_models::subtitle_search::SubtitleSearchResult;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -62,6 +66,11 @@ fn replay(name: &str) {
     for (line, text) in recording.lines().enumerate() {
         let mut case: Value = serde_json::from_str(text).unwrap();
         let recorded = case["expect"].take();
+        if case["op"].is_string() && operation(&case).is_none() {
+            // The C++ refused at run time what the types here cannot say.
+            assert!(recorded["unsupported"].is_string(), "{case}");
+            continue;
+        }
         let expect = expected(&case["fn"], recorded);
         let mut found = Vec::new();
         compare(&run(&case), &expect, "", &mut found);
@@ -99,6 +108,12 @@ fn expected(function: &Value, mut expect: Value) -> Value {
         "sessions" => in_milliseconds(expect, &["lastActivityDate", "lastPlaybackCheckIn"]),
         "subtitle_results" => in_milliseconds(expect, &["uploadedAt"]),
         "catalog_parse" => {
+            // Nothing reads it.
+            if holds_recommendations(&expect) {
+                for row in expect["raw_items"].as_array_mut().unwrap() {
+                    row.as_object_mut().unwrap().remove("categoryId");
+                }
+            }
             // The parser's own words follow the message.
             if let Some(error) = expect["error"].as_str().map(without_detail) {
                 expect["error"] = error.into();
@@ -107,6 +122,15 @@ fn expected(function: &Value, mut expect: Value) -> Value {
         }
         _ => expect,
     }
+}
+
+/// Movie recommendations, whose rows the C++ answered as items.
+fn holds_recommendations(expect: &Value) -> bool {
+    let rows = expect["raw_items"].as_array();
+    rows.is_some_and(|rows| {
+        rows.iter()
+            .any(|row| row.get("recommendationType").is_some())
+    })
 }
 
 /// Rust times keep more digits than Qt's milliseconds.
@@ -352,7 +376,7 @@ fn sign_in(name: &str, case: &Value, body: &[u8]) -> Value {
 }
 
 fn catalog_request(case: &Value) -> Value {
-    match JellyfinCatalog.create_request(operation(case), &catalog_query(&case["query"])) {
+    match JellyfinCatalog.create_request(operation(case).unwrap(), &catalog_context(case)) {
         Ok(request) => json!({
             "method": request.method,
             "idempotent": request.retry_safety == ProviderCatalogRetrySafety::Idempotent,
@@ -370,21 +394,44 @@ fn catalog_parse(case: &Value) -> Value {
         headers.insert(name, value.as_str().unwrap());
     }
     let response = match JellyfinCatalog.parse_response(
-        operation(case),
+        operation(case).unwrap(),
         text(case, "body").as_bytes(),
         &headers,
     ) {
         Ok(response) => response,
         Err(CatalogParseError(error)) => return json!({"error": without_detail(&error)}),
     };
+    // The C++ answered these as items.
+    let raw_items = match &response.metadata {
+        CatalogMetadata::MovieRecommendations(rows) => rows
+            .iter()
+            .map(|row| {
+                json!({
+                    "recommendationType": row.recommendation_type,
+                    "baselineItemName": row.baseline_item_name,
+                    "items": row.items,
+                })
+            })
+            .collect(),
+        CatalogMetadata::LibraryMembership(ids) => {
+            ids.iter().map(|id| json!({"itemId": id})).collect()
+        }
+        _ => response.raw_items,
+    };
+    let listed = matches!(
+        response.metadata,
+        CatalogMetadata::MovieRecommendations(_) | CatalogMetadata::LibraryMembership(_)
+    );
     json!({
-        "raw_items": response.raw_items,
+        "total": if listed { raw_items.len() as i32 } else { response.total },
+        "raw_items": raw_items,
         "raw_item": response.raw_item,
-        "total": response.total,
         "has_more": response.has_more,
         "snapshot": {"etag": response.snapshot.etag, "lastModified": response.snapshot.last_modified},
         "metadata": match response.metadata {
-            CatalogMetadata::None => json!({}),
+            CatalogMetadata::None
+            | CatalogMetadata::MovieRecommendations(_)
+            | CatalogMetadata::LibraryMembership(_) => json!({}),
             // The C++ did not report whose songs they are.
             CatalogMetadata::ThemeSongs { .. } => json!({}),
             CatalogMetadata::Letters(letters) => encode(letters),
@@ -400,7 +447,30 @@ fn catalog_parse(case: &Value) -> Value {
     })
 }
 
-fn catalog_query(query: &Value) -> ProviderCatalogQuery {
+fn catalog_context(case: &Value) -> ProviderCatalogContext {
+    let query = &case["query"];
+    // The C++ left the validators off a list unless told otherwise.
+    let validated = case["op"] != "Items" || query["use_cache_validation"] == true;
+    let validator = |key| {
+        if validated {
+            text(query, key)
+        } else {
+            String::new()
+        }
+    };
+    ProviderCatalogContext {
+        user_id: text(query, "user_id"),
+        etag: validator("etag"),
+        last_modified: validator("last_modified"),
+    }
+}
+
+/// The recorded operation with those of the recorded query's fields that it reads. The C++ gave
+/// every operation the same bag of fields, and the recording fills them at random. `None` for what
+/// an operation cannot say here.
+fn operation(case: &Value) -> Option<ProviderCatalogOperation> {
+    use ProviderCatalogOperation as Op;
+    let query = &case["query"];
     let list = |key: &str| -> Vec<String> {
         query[key]
             .as_array()
@@ -418,158 +488,324 @@ fn catalog_query(query: &Value) -> ProviderCatalogQuery {
     let flag = |key: &str| query[key].as_bool().unwrap_or_default();
     let text = |key: &str| text(query, key);
     let number = |key: &str| query[key].as_i64().unwrap_or_default() as i32;
-    let collection_kind = CollectionKind::from_name(&text("shuffle_collection_kind"));
-    ProviderCatalogQuery {
-        user_id: text("user_id"),
-        item_id: text("item_id"),
-        parent_id: text("parent_id"),
-        series_id: text("series_id"),
-        item_ids: list("item_ids"),
-        parent_ids: list("parent_ids"),
-        series_ids: list("series_ids"),
-        start_index: number("start_index"),
-        limit: number("limit"),
-        recommendation_item_limit: number("recommendation_item_limit"),
+    let sort_by = || LibrarySort::from_name(&text("sort_by")).unwrap();
+    let item_id = || text("item_id");
+    let library_id = || text("parent_id");
+    let (start_index, limit) = (number("start_index"), number("limit"));
+    let page = || CatalogPage {
+        start_index,
         cursor: text("cursor"),
-        search_term: text("search_term"),
-        genres: list("genres"),
-        tags: list("tags"),
-        studios: list("studios"),
-        min_premiere_date: date("min_premiere_date"),
-        max_premiere_date: date("max_premiere_date"),
-        min_date_last_saved: date("min_date_last_saved"),
-        min_community_rating: query["min_community_rating"].as_f64().unwrap_or_default(),
-        years: query["years"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|v| v.as_i64().unwrap() as i32)
-            .collect(),
-        series_status: SeriesStatusFilter::from_name(&text("series_status")),
-        resolution: ResolutionFilter::from_name(&text("resolution")),
-        sort_by: LibrarySort::from_name(&text("sort_by")).unwrap(),
-        sort_order: SortOrder::from_name(&text("sort_order")).unwrap(),
-        include_item_types: list("include_item_types"),
-        fields: list("fields"),
-        filter_facet: text("filter_facet"),
-        next_up_rewatching: flag("next_up_rewatching"),
-        next_up_cutoff: date("next_up_cutoff"),
-        shuffle_scope: match text("shuffle_scope").as_str() {
-            "library" => Some(ShuffleScopeKind::Library),
-            "series" => Some(ShuffleScopeKind::Series),
-            "season" => Some(ShuffleScopeKind::Season),
-            "collection" => collection_kind.map(ShuffleScopeKind::Collection),
-            _ => None,
+        limit,
+    };
+    // A series or a library, alone or as the only one of a list.
+    let one_of = |one: &str, several: &str| match (text(one), list(several)) {
+        (id, _) if !id.is_empty() => Some(id),
+        (_, ids) if ids.len() < 2 => Some(ids.into_iter().next().unwrap_or_default()),
+        _ => None,
+    };
+    let library_query = || {
+        Box::new(LibraryQuery {
+            library_id: library_id(),
+            start_index,
+            limit,
+            search_term: text("search_term"),
+            genres: list("genres"),
+            tags: list("tags"),
+            studios: list("studios"),
+            min_premiere_date: date("min_premiere_date"),
+            max_premiere_date: date("max_premiere_date"),
+            min_date_last_saved: date("min_date_last_saved"),
+            min_community_rating: query["min_community_rating"].as_f64().unwrap_or_default(),
+            years: query["years"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|v| v.as_i64().unwrap() as i32)
+                .collect(),
+            series_status: SeriesStatusFilter::from_name(&text("series_status")),
+            resolution: ResolutionFilter::from_name(&text("resolution")),
+            watched: match tri("watched") {
+                ProviderCatalogTriState::Any if flag("unwatched_only") => {
+                    ProviderCatalogTriState::No
+                }
+                watched => watched,
+            },
+            favorite: tri("favorite"),
+            sort_by: sort_by(),
+            sort_order: SortOrder::from_name(&text("sort_order")).unwrap(),
+            include_item_types: list("include_item_types"),
+            recursive: flag("recursive"),
+            fields: list("fields"),
+            include_heavy_fields: query["include_heavy_fields"].as_bool().unwrap_or(true),
+            ..LibraryQuery::default()
+        })
+    };
+    let title = RequestTitle {
+        media_type: RequestMediaType::Movie,
+        tmdb_id: 1,
+    };
+    Some(match self::text(case, "op").as_str() {
+        "Views" => Op::Views,
+        "Items" => Op::Items(library_query()),
+        "FilterOptions" => Op::FilterOptions {
+            library_id: library_id(),
+            item_types: list("include_item_types"),
+            recursive: flag("recursive"),
+            facet: match text("filter_facet").trim().to_lowercase().as_str() {
+                "" | "filters" => FilterFacet::All,
+                "genres" => FilterFacet::Genres,
+                "studios" => FilterFacet::Studios,
+                _ => return None,
+            },
         },
-        collection_scope: match text("collection_scope").as_str() {
-            "scan" => ProviderCollectionScope::LibraryScan,
-            "ids" => ProviderCollectionScope::Ids,
-            "server" => ProviderCollectionScope::Server,
-            _ => ProviderCollectionScope::Library,
+        "NextUp" => Op::NextUp {
+            rewatching: flag("next_up_rewatching"),
+            cutoff: date("next_up_cutoff"),
         },
-        watched: tri("watched"),
-        favorite: tri("favorite"),
-        recursive: flag("recursive"),
-        include_heavy_fields: query["include_heavy_fields"].as_bool().unwrap_or(true),
-        unwatched_only: flag("unwatched_only"),
-        state_value: flag("state_value"),
-        rating_value: number("rating_value"),
-        use_cache_validation: flag("use_cache_validation"),
-        etag: text("etag"),
-        last_modified: text("last_modified"),
-        ..Default::default()
-    }
-}
-
-fn operation(case: &Value) -> ProviderCatalogOperation {
-    use ProviderCatalogOperation::*;
-    // Every operation, so that an unsupported one is compared too.
-    const ALL: &[ProviderCatalogOperation] = &[
-        Views,
-        Items,
-        FilterOptions,
-        NextUp,
-        ResumeItems,
-        LatestMedia,
-        HomeBackdrops,
-        ScreensaverItems,
-        Item,
-        Chapters,
-        ResolveLibrary,
-        SimilarItems,
-        NextUnplayedEpisode,
-        SetWatched,
-        SetFavorite,
-        Search,
-        RandomItems,
-        HeroItems,
-        HeroOverviews,
-        Versions,
-        ThemeSongs,
-        ThemeSongsCapability,
-        ThemeSongPlayback,
-        PosterBadgeSettings,
-        PosterBadgeDefaults,
-        HomeSections,
-        HomeCapabilities,
-        Watchlist,
-        SetWatchlist,
-        NotInterestedCapability,
-        SetNotInterested,
-        UpcomingAirings,
-        MediaRequestStatus,
-        MediaRequestSearch,
-        MediaRequestDetail,
-        CreateMediaRequest,
-        MediaRequestDiscover,
-        MediaRequestDiscoverSection,
-        MediaRequestList,
-        CancelMediaRequest,
-        SetMediaRequestFollow,
-        SetWatchlistTitle,
-        MediaRequestBrowseCategories,
-        MediaRequestBrowse,
-        SpecialFeatures,
-        LocalTrailers,
-        Person,
-        PersonItems,
-        PersonSearch,
-        LibrarySections,
-        LibrarySectionItems,
-        CatalogSearchCapabilities,
-        LibraryLetters,
-        LibraryLetterCount,
-        MovieRecommendations,
-        LibraryMembership,
-        ServerInfo,
-        SetHomeDismissal,
-        ClearResumePosition,
-        SubtitleAppearance,
-        SetSubtitleAppearance,
-        BecauseWatched,
-        SetUserRating,
-        WatchHistory,
-        RemoveFromWatchHistory,
-        WatchTonight,
-        ShuffleCapability,
-        CreateShuffle,
-        GetShuffle,
-        AdvanceShuffle,
-        SkipShuffleItem,
-        DeleteShuffle,
-        ShuffleItems,
-        LibraryCollections,
-        CollectionItems,
-        ItemCollections,
-        ImageCapabilities,
-        TasteSeedFavorites,
-        TasteSeedItems,
-        SubmitTasteSeed,
-    ];
-    let name = text(case, "op");
-    *ALL.iter()
-        .find(|operation| format!("{operation:?}") == name)
-        .unwrap_or_else(|| panic!("{name}"))
+        "ResumeItems" => Op::ResumeItems { limit },
+        "LatestMedia" => Op::LatestMedia {
+            library_id: library_id(),
+        },
+        "HomeBackdrops" => Op::HomeBackdrops(if limit > 0 {
+            BackdropPage::Random { limit }
+        } else {
+            BackdropPage::From { start_index }
+        }),
+        "ScreensaverItems" => Op::ScreensaverItems { limit },
+        "Item" => Op::Item {
+            item_id: item_id(),
+            fields: list("fields"),
+        },
+        "Chapters" => Op::Chapters { item_id: item_id() },
+        "ResolveLibrary" => Op::ResolveLibrary { item_id: item_id() },
+        "SimilarItems" => Op::SimilarItems {
+            item_id: item_id(),
+            limit,
+        },
+        "NextUnplayedEpisode" => Op::NextUnplayedEpisode {
+            series_id: match text("series_id") {
+                id if id.is_empty() => library_id(),
+                id => id,
+            },
+        },
+        "SetWatched" => Op::SetWatched {
+            item_id: item_id(),
+            watched: flag("state_value"),
+        },
+        "SetFavorite" => Op::SetFavorite {
+            item_id: item_id(),
+            favorite: flag("state_value"),
+        },
+        "Search" => Op::Search {
+            term: text("search_term"),
+            library_id: library_id(),
+            limit,
+        },
+        "RandomItems" => Op::RandomItems { limit },
+        "HeroItems" => Op::HeroItems {
+            library_id: one_of("parent_id", "parent_ids")?,
+            limit,
+            unwatched_only: flag("unwatched_only"),
+        },
+        "HeroOverviews" => Op::HeroOverviews {
+            series_id: one_of("series_id", "series_ids")?,
+        },
+        "Versions" => Op::Versions { item_id: item_id() },
+        "ThemeSongs" => Op::ThemeSongs { item_id: item_id() },
+        "ThemeSongsCapability" => Op::ThemeSongsCapability,
+        "ThemeSongPlayback" => Op::ThemeSongPlayback {
+            owner_id: item_id(),
+            theme_id: "theme".into(),
+        },
+        "PosterBadgeSettings" => Op::PosterBadgeSettings,
+        "PosterBadgeDefaults" => Op::PosterBadgeDefaults,
+        "HomeSections" => Op::HomeSections { card_limit: None },
+        "HomeCapabilities" => Op::HomeCapabilities,
+        "Watchlist" => Op::Watchlist {
+            cursor: String::new(),
+            limit,
+        },
+        "SetWatchlist" => Op::SetWatchlist {
+            item_id: item_id(),
+            in_watchlist: flag("state_value"),
+        },
+        "NotInterestedCapability" => Op::NotInterestedCapability,
+        "SetNotInterested" => Op::SetNotInterested {
+            item_id: item_id(),
+            not_interested: flag("state_value"),
+        },
+        "UpcomingAirings" => Op::UpcomingAirings {
+            start: jiff::civil::date(2026, 11, 1),
+            time_zone_id: String::new(),
+            filter: String::new(),
+            start_index,
+            limit,
+        },
+        "MediaRequestStatus" => Op::MediaRequestStatus,
+        "MediaRequestSearch" => Op::MediaRequestSearch {
+            term: text("search_term"),
+            page: 1,
+        },
+        "MediaRequestDetail" => Op::MediaRequestDetail(title),
+        "CreateMediaRequest" => Op::CreateMediaRequest {
+            title: Box::new(DiscoveryItem::new(
+                RequestBackend::Silo,
+                title.media_type,
+                title.tmdb_id,
+            )),
+            seasons: Vec::new(),
+        },
+        "MediaRequestDiscover" => Op::MediaRequestDiscover,
+        "MediaRequestDiscoverSection" => Op::MediaRequestDiscoverSection {
+            key: "row".into(),
+            page: 1,
+        },
+        "MediaRequestList" => Op::MediaRequestList {
+            cursor: String::new(),
+            limit,
+        },
+        "CancelMediaRequest" => Op::CancelMediaRequest {
+            request_id: item_id(),
+        },
+        "SetMediaRequestFollow" => Op::SetMediaRequestFollow {
+            title,
+            following: flag("state_value"),
+        },
+        "SetWatchlistTitle" => Op::SetWatchlistTitle {
+            title,
+            listed: flag("state_value"),
+        },
+        "MediaRequestBrowseCategories" => Op::MediaRequestBrowseCategories(BrowseKind::Genre),
+        "MediaRequestBrowse" => Op::MediaRequestBrowse {
+            kind: BrowseKind::Genre,
+            id: "drama".into(),
+            media_type: title.media_type,
+            sort: BrowseSort::default(),
+            page: 1,
+        },
+        "SpecialFeatures" => Op::SpecialFeatures { item_id: item_id() },
+        "LocalTrailers" => Op::LocalTrailers { item_id: item_id() },
+        "Person" => Op::Person {
+            person_id: item_id(),
+        },
+        "PersonItems" => Op::PersonItems {
+            person_id: item_id(),
+            page: page(),
+        },
+        "PersonSearch" => Op::PersonSearch {
+            term: text("search_term"),
+            limit,
+        },
+        "LibrarySections" => Op::LibrarySections {
+            library_id: library_id(),
+            card_limit: None,
+        },
+        "LibrarySectionItems" => Op::LibrarySectionItems {
+            library_id: library_id(),
+            section_id: item_id(),
+        },
+        "CatalogSearchCapabilities" => Op::CatalogSearchCapabilities,
+        "LibraryLetters" => Op::LibraryLetters(library_query()),
+        "LibraryLetterCount" => Op::LibraryLetterCount(library_query()),
+        "MovieRecommendations" => Op::MovieRecommendations {
+            library_id: library_id(),
+            rows: limit,
+            cards_per_row: number("recommendation_item_limit"),
+        },
+        "LibraryMembership" => Op::LibraryMembership {
+            library_id: library_id(),
+            item_ids: list("item_ids"),
+        },
+        "ServerInfo" => Op::ServerInfo,
+        "SetHomeDismissal" => Op::SetHomeDismissal {
+            item_id: item_id(),
+            card: HomeCard::NextUp {
+                series_id: text("series_id"),
+            },
+            dismissed: flag("state_value"),
+        },
+        "ClearResumePosition" => Op::ClearResumePosition { item_id: item_id() },
+        "SubtitleAppearance" => Op::SubtitleAppearance,
+        "SetSubtitleAppearance" => Op::SetSubtitleAppearance {
+            appearance: SubtitleAppearance::default(),
+            document: String::new(),
+        },
+        "BecauseWatched" => Op::BecauseWatched {
+            item_id: item_id(),
+            limit,
+        },
+        "SetUserRating" => Op::SetUserRating {
+            item_id: item_id(),
+            rating: number("rating_value"),
+        },
+        "WatchHistory" => Op::WatchHistory {
+            library_id: library_id(),
+            page: page(),
+        },
+        "RemoveFromWatchHistory" => Op::RemoveFromWatchHistory { item_id: item_id() },
+        "WatchTonight" => Op::WatchTonight { limit },
+        "ShuffleCapability" => Op::ShuffleCapability,
+        "CreateShuffle" => Op::CreateShuffle {
+            scope: ShuffleScopeKind::Library,
+            scope_id: library_id(),
+        },
+        "GetShuffle" => Op::GetShuffle {
+            shuffle_id: item_id(),
+        },
+        "AdvanceShuffle" => Op::AdvanceShuffle {
+            shuffle_id: item_id(),
+            finished_id: "item".into(),
+        },
+        "SkipShuffleItem" => Op::SkipShuffleItem {
+            shuffle_id: item_id(),
+            next_id: "item".into(),
+        },
+        "DeleteShuffle" => Op::DeleteShuffle {
+            shuffle_id: item_id(),
+        },
+        "ShuffleItems" => Op::ShuffleItems {
+            scope: match text("shuffle_scope").as_str() {
+                "series" => ShuffleScopeKind::Series,
+                "season" => ShuffleScopeKind::Season,
+                "collection" => ShuffleScopeKind::Collection(
+                    CollectionKind::from_name(&text("shuffle_collection_kind")).unwrap(),
+                ),
+                _ => ShuffleScopeKind::Library,
+            },
+            scope_id: library_id(),
+            limit,
+        },
+        "LibraryCollections" => Op::LibraryCollections {
+            scope: match text("collection_scope").as_str() {
+                "scan" => ProviderCollectionScope::LibraryScan(library_id()),
+                "ids" => ProviderCollectionScope::Ids(list("item_ids")),
+                "server" => ProviderCollectionScope::Server,
+                _ => ProviderCollectionScope::Library(library_id()),
+            },
+            start_index,
+            limit,
+        },
+        "CollectionItems" => Op::CollectionItems {
+            collection_id: item_id(),
+            kind: CollectionKind::BoxSet,
+            sort_by: sort_by(),
+            page: page(),
+        },
+        "ItemCollections" => Op::ItemCollections {
+            item_id: item_id(),
+            limit,
+        },
+        "ImageCapabilities" => Op::ImageCapabilities,
+        "TasteSeedFavorites" => Op::TasteSeedFavorites,
+        "TasteSeedItems" => Op::TasteSeedItems {
+            cursor: String::new(),
+            limit,
+        },
+        "SubmitTasteSeed" => Op::SubmitTasteSeed {
+            item_ids: list("item_ids"),
+        },
+        name => panic!("{name}"),
+    })
 }
 
 fn artwork(wire: &Value) -> Value {
@@ -657,11 +893,24 @@ fn report(wire: &Value) -> Value {
         can_seek: flag("can_seek", true),
         is_paused: flag("is_paused", false),
         is_muted: flag("is_muted", false),
-        playback_method: text(wire, "playback_method"),
-        repeat_mode: text(wire, "repeat_mode"),
-        playback_order: text(wire, "playback_order"),
+        method: match text(wire, "playback_method").trim().to_lowercase().as_str() {
+            "directplay" => PlaybackMethod::DirectPlay,
+            "directstream" => PlaybackMethod::DirectStream,
+            "transcode" => PlaybackMethod::Transcode,
+            _ => PlaybackMethod::Unknown,
+        },
     };
-    let sent = JellyfinPlayback.create_report_request(&report).unwrap();
+    let mut sent = JellyfinPlayback.create_report_request(&report).unwrap();
+    // The C++ could be told these; Bloom never sets them, so a report no longer carries them.
+    for (told, sends) in [
+        ("repeat_mode", "RepeatMode"),
+        ("playback_order", "PlaybackOrder"),
+    ] {
+        let body = sent.request.body.as_mut().unwrap();
+        if !text(wire, told).is_empty() && body.get(sends).is_some() {
+            body[sends] = wire[told].clone();
+        }
+    }
     json!({
         "method": sent.request.method,
         "endpoint": sent.request.endpoint,

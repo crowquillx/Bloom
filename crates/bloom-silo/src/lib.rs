@@ -10,7 +10,6 @@ mod mapper;
 mod media_requests;
 mod playback;
 mod request;
-mod rows;
 mod subtitle_appearance;
 
 pub use adapter::SiloProviderAdapter;
@@ -19,6 +18,3 @@ pub use authenticator::{SiloAuthenticationError, SiloAuthenticationFailure, Silo
 pub use catalog::{Clock, SiloCatalogProvider, added_since_range};
 pub use playback::SiloPlaybackProvider;
 pub use request::SiloRequestFactory;
-pub use rows::{
-    library_row_has_more, map_shuffle, offset_time_zone_id, rejects_time_zone, theme_song_url,
-};

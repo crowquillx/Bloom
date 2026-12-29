@@ -7,7 +7,7 @@ mod urls;
 use bloom_models::dates::parse_instant;
 use bloom_models::http::HttpMethod;
 use bloom_models::media::MediaRef;
-use bloom_models::playback::PlaybackDescriptor;
+use bloom_models::playback::{PlaybackDescriptor, PlaybackMethod};
 use bloom_models::provider::{
     PlaybackParseError, PlaybackProvider, PlaybackProviderContext, PlaybackReport,
     PlaybackReportEvent, PlaybackReportRequest, PlaybackRequest, PlaybackSelection,
@@ -214,18 +214,10 @@ fn report_request(report: &PlaybackReport) -> PlaybackReportRequest {
         set("CanSeek", Some(report.can_seek.into()));
         set("IsPaused", Some(report.is_paused.into()));
         set("IsMuted", Some(report.is_muted.into()));
-        set(
-            "PlayMethod",
-            Some(play_method(&report.playback_method).into()),
-        );
-        set(
-            "RepeatMode",
-            text(&report.repeat_mode).or(Some("RepeatNone".into())),
-        );
-        set(
-            "PlaybackOrder",
-            text(&report.playback_order).or(Some("Default".into())),
-        );
+        set("PlayMethod", Some(play_method(report.method).into()));
+        // Bloom has neither: what follows a title is its own choice.
+        set("RepeatMode", Some("RepeatNone".into()));
+        set("PlaybackOrder", Some("Default".into()));
         set("AudioStreamIndex", index(&report.audio_track_id));
         set("SubtitleStreamIndex", index(&report.subtitle_track_id));
     }
@@ -242,10 +234,10 @@ fn report_request(report: &PlaybackReport) -> PlaybackReportRequest {
     }
 }
 
-fn play_method(method: &str) -> &'static str {
-    match method.trim().to_lowercase().as_str() {
-        "transcode" => "Transcode",
-        "directstream" => "DirectStream",
-        _ => "DirectPlay",
+fn play_method(method: PlaybackMethod) -> &'static str {
+    match method {
+        PlaybackMethod::Transcode => "Transcode",
+        PlaybackMethod::DirectStream => "DirectStream",
+        PlaybackMethod::DirectPlay | PlaybackMethod::Unknown => "DirectPlay",
     }
 }

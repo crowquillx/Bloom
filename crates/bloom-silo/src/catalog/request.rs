@@ -2,12 +2,13 @@ use bloom_models::collection::CollectionKind;
 use bloom_models::http::HttpMethod;
 use bloom_models::library::{LibrarySort, SortOrder};
 use bloom_models::provider::{
-    HomeSurface, ProviderCatalogOperation as Op, ProviderCatalogQuery, ProviderCatalogRequest,
-    ProviderCatalogRetrySafety, ProviderCatalogTriState as TriState, ProviderCollectionScope,
+    CatalogPage, FilterFacet, HomeCard, LibraryQuery, ProviderCatalogOperation as Op,
+    ProviderCatalogRequest, ProviderCatalogRetrySafety, ProviderCollectionScope,
     UnsupportedOperation,
 };
 use bloom_models::shuffle::ShuffleScopeKind;
 use jiff::ToSpan;
+use jiff::civil::Date;
 use serde_json::{Map, Value, json};
 
 use super::rules::{self, item_type, sort_field};
@@ -34,7 +35,8 @@ const CALENDAR_FILTERS: &[&str] = &[
 const TASTE_SEED_PAGE_MAX: i32 = 60;
 const TASTE_SEED_PICKS_MAX: usize = 200;
 const PERSON_SEARCH_MAX: usize = 200;
-const VIEWS: &str = "/api/v2/user/libraries";
+const HOME_SECTIONS: &str = "/api/v2/home/sections";
+const DEVICE_SUBTITLE_APPEARANCE: &str = "/api/v2/settings/device/subtitle-appearance";
 
 /// Silo signs artwork URLs to one stored size per image: the narrowest at least as wide as asked,
 /// else the original. Unasked it answers 300 to 1920 px, which a 4K screen upscales. These are the
@@ -51,9 +53,9 @@ fn refuse<T>(reason: &str) -> Result<T, UnsupportedOperation> {
     Err(unsupported(reason))
 }
 
-pub(super) fn create(operation: Op, query: &ProviderCatalogQuery) -> Request {
-    let mut request = build(operation, query)?;
-    if returns_artwork(operation) && request.relative_endpoint != VIEWS {
+pub(super) fn create(operation: &Op) -> Request {
+    let mut request = build(operation)?;
+    if returns_artwork(operation) {
         request.relative_endpoint = with_artwork_widths(&request.relative_endpoint);
     }
     Ok(request)
@@ -66,126 +68,144 @@ pub(crate) fn with_artwork_widths(endpoint: &str) -> String {
     format!("{endpoint}{separator}{ARTWORK_WIDTHS}")
 }
 
-fn returns_artwork(operation: Op) -> bool {
+fn returns_artwork(operation: &Op) -> bool {
     matches!(
         operation,
-        Op::Views
-            | Op::Items
-            | Op::LatestMedia
-            | Op::Item
-            | Op::Chapters
-            | Op::Versions
-            | Op::SimilarItems
-            | Op::BecauseWatched
-            | Op::Search
-            | Op::NextUp
-            | Op::HomeSections
-            | Op::Watchlist
-            | Op::WatchHistory
-            | Op::WatchTonight
-            | Op::PersonItems
-            | Op::LibrarySections
-            | Op::LibrarySectionItems
-            | Op::CreateShuffle
-            | Op::GetShuffle
-            | Op::AdvanceShuffle
-            | Op::SkipShuffleItem
-            | Op::CollectionItems
-            | Op::TasteSeedItems
+        Op::Items(_)
+            | Op::Seasons { .. }
+            | Op::Episodes { .. }
+            | Op::LatestMedia { .. }
+            | Op::Item { .. }
+            | Op::Chapters { .. }
+            | Op::Versions { .. }
+            | Op::SimilarItems { .. }
+            | Op::BecauseWatched { .. }
+            | Op::Search { .. }
+            | Op::NextUp { .. }
+            | Op::HomeSections { .. }
+            | Op::Watchlist { .. }
+            | Op::WatchHistory { .. }
+            | Op::WatchTonight { .. }
+            | Op::PersonItems { .. }
+            | Op::LibrarySections { .. }
+            | Op::LibrarySectionItems { .. }
+            | Op::CreateShuffle { .. }
+            | Op::GetShuffle { .. }
+            | Op::AdvanceShuffle { .. }
+            | Op::SkipShuffleItem { .. }
+            | Op::CollectionItems { .. }
+            | Op::TasteSeedItems { .. }
     )
 }
 
-fn build(operation: Op, query: &ProviderCatalogQuery) -> Request {
+fn build(operation: &Op) -> Request {
     match operation {
-        Op::Views => views(query),
-        Op::Items => items(query),
-        Op::FilterOptions => filter_options(query),
-        Op::LatestMedia if query.sort_by == LibrarySort::LibraryOrder => {
-            let latest = ProviderCatalogQuery {
+        Op::Views => Ok(get("/api/v2/user/libraries")),
+        Op::Items(query) => catalog(query, true),
+        Op::Seasons { series_id } => content("/api/v2/catalog/series/{}/seasons", series_id),
+        Op::Episodes { season_id } => content("/api/v2/catalog/items/{}/episodes", season_id),
+        Op::FilterOptions {
+            library_id,
+            item_types,
+            facet,
+            ..
+        } => filter_options(library_id, item_types, *facet),
+        Op::LatestMedia { library_id } => {
+            let latest = LibraryQuery {
+                library_id: library_id.clone(),
                 sort_by: LibrarySort::DateAdded,
                 sort_order: SortOrder::Descending,
-                ..query.clone()
+                ..LibraryQuery::default()
             };
             catalog(&latest, false)
         }
-        Op::LatestMedia => catalog(query, false),
-        Op::Item | Op::ThemeSongs => content("/api/v2/catalog/items/{}", &query.item_id),
-        Op::Chapters | Op::Versions => content("/api/v2/catalog/items/{}/versions", &query.item_id),
+        Op::Item { item_id, .. } | Op::ThemeSongs { item_id } => {
+            content("/api/v2/catalog/items/{}", item_id)
+        }
+        Op::Chapters { item_id } | Op::Versions { item_id } => {
+            content("/api/v2/catalog/items/{}/versions", item_id)
+        }
         Op::ThemeSongsCapability => Ok(get("/api/v2/catalog/themes/capabilities")),
-        Op::ThemeSongPlayback => theme_song_playback(query),
+        Op::ThemeSongPlayback { owner_id, theme_id } => theme_song_playback(owner_id, theme_id),
         // Profile scoped: the request factory adds the selected profile.
         Op::PosterBadgeSettings => Ok(get(
             "/api/v2/settings/values/effective?keys=ui.card_overlays&keys=ui.card_overlays_enabled",
         )),
         Op::PosterBadgeDefaults => Ok(get("/api/v2/settings/overlay-config")),
-        Op::SimilarItems => {
-            if has_item_filters(query) {
-                return refuse("Silo similar recommendations support only content_id and limit");
-            }
-            let route = id("/api/v2/recommendations/similar/{}", &query.item_id)?;
-            Ok(get(Params::new().limit(query.limit).on(&route)))
+        Op::SimilarItems { item_id, limit } => {
+            let route = id("/api/v2/recommendations/similar/{}", item_id)?;
+            Ok(get(Params::new().limit(*limit).on(&route)))
         }
-        Op::BecauseWatched => {
-            let route = id("/api/v2/recommendations/because-watched/{}", &query.item_id)?;
-            Ok(get(Params::new().limit(query.limit.min(50)).on(&route)))
+        Op::BecauseWatched { item_id, limit } => {
+            let route = id("/api/v2/recommendations/because-watched/{}", item_id)?;
+            Ok(get(Params::new().limit((*limit).min(50)).on(&route)))
         }
-        Op::SetWatched => {
-            let method = if query.state_value {
+        Op::SetWatched { item_id, watched } => {
+            let method = if *watched {
                 HttpMethod::Post
             } else {
                 HttpMethod::Delete
             };
-            mutation(method, "/api/v2/watched/{}", &query.item_id)
+            mutation(method, "/api/v2/watched/{}", item_id)
         }
-        Op::SetFavorite => membership(query, "/api/v2/favorites/{}"),
+        Op::SetFavorite { item_id, favorite } => {
+            membership("/api/v2/favorites/{}", item_id, *favorite)
+        }
         // Declared natural_idempotent: both are sets, so a replay after a lost response leaves
         // the same state.
-        Op::SetWatchlist => membership(query, "/api/v2/watchlist/{}").map(idempotent),
-        Op::SetNotInterested => membership(query, "/api/v2/not-interested/{}").map(idempotent),
+        Op::SetWatchlist {
+            item_id,
+            in_watchlist,
+        } => membership("/api/v2/watchlist/{}", item_id, *in_watchlist).map(idempotent),
+        Op::SetNotInterested {
+            item_id,
+            not_interested,
+        } => membership("/api/v2/not-interested/{}", item_id, *not_interested).map(idempotent),
         Op::NotInterestedCapability => Ok(get("/api/v2/capabilities/not-interested")),
-        Op::Search => {
-            if query.search_term.trim().is_empty() {
+        Op::Search {
+            term,
+            library_id,
+            limit,
+        } => {
+            if term.trim().is_empty() {
                 return refuse("Silo search requires a non-empty search term");
             }
-            catalog(query, false)
+            let titles = LibraryQuery {
+                library_id: library_id.clone(),
+                search_term: term.clone(),
+                include_item_types: vec!["Movie".into(), "Series".into()],
+                limit: *limit,
+                ..LibraryQuery::default()
+            };
+            catalog(&titles, false)
         }
         // Section IDs are profile layout data, not fixed routes, and Silo folds Next Up into
         // Continue Watching unless the profile shows it separately. Read the layout; the response
         // picks both section types.
-        Op::NextUp => {
-            if has_catalog_modifiers(query)
-                || !query.parent_id.trim().is_empty()
-                || !query.item_id.trim().is_empty()
-            {
-                return refuse("Silo's Next Up home section does not accept catalog modifiers");
-            }
-            Ok(get("/api/v2/home/sections"))
-        }
-        Op::HomeSections => home_sections(query),
+        Op::NextUp { .. } => Ok(get(HOME_SECTIONS)),
+        // The aggregate read applies the server's cross-row de-duplication and hide-watched rules.
+        Op::HomeSections { card_limit } => Ok(get(Params::new()
+            .positive("item_limit", card_limit.unwrap_or_default())
+            .on(HOME_SECTIONS))),
         Op::HomeCapabilities => Ok(get("/api/v2/home/capabilities")),
-        Op::Watchlist => {
-            if query.limit < 0 || query.start_index != 0 {
-                return refuse("Silo's watchlist pages by cursor and a positive limit only");
-            }
-            Ok(get(Params::new()
-                .limit(query.limit)
-                .text("cursor", &query.cursor)
-                .on("/api/v2/watchlist")))
-        }
-        Op::WatchHistory => {
-            // The list has no library or type filter.
-            if query.limit < 0 || query.start_index != 0 || !query.parent_id.trim().is_empty() {
+        Op::Watchlist { cursor, limit } => Ok(get(Params::new()
+            .limit(*limit)
+            .text("cursor", cursor)
+            .on("/api/v2/watchlist"))),
+        Op::WatchHistory { library_id, page } => {
+            // The list has no library filter.
+            if page.start_index != 0 || !library_id.trim().is_empty() {
                 return refuse("Silo's history pages by cursor for the whole profile");
             }
             Ok(get(Params::new()
-                .limit(query.limit)
-                .text("cursor", &query.cursor)
+                .limit(page.limit)
+                .text("cursor", &page.cursor)
                 .on("/api/v2/history")))
         }
         // Never replayed: the server picks the cutoff when the request runs, so a replay could
         // hide a watch recorded in between. A series or season takes its episodes with it.
-        Op::RemoveFromWatchHistory => {
-            let content_id = query.item_id.trim();
+        Op::RemoveFromWatchHistory { item_id } => {
+            let content_id = item_id.trim();
             if content_id.is_empty() {
                 return refuse("Removing from Silo history needs a content_id");
             }
@@ -195,33 +215,34 @@ fn build(operation: Op, query: &ProviderCatalogQuery) -> Request {
             ))
         }
         // Discover mode: taste picks only. Continue mode would repeat Continue Watching.
-        Op::WatchTonight => {
-            let limit = if query.limit > 0 {
-                query.limit.min(20)
-            } else {
-                20
-            };
+        Op::WatchTonight { limit } => {
+            let limit = if *limit > 0 { (*limit).min(20) } else { 20 };
             Ok(get(Params::new()
                 .text("mode", "discover")
                 .limit(limit)
                 .on("/api/v2/recommendations/watch-tonight/cards")))
         }
-        Op::UpcomingAirings => upcoming_airings(query),
+        Op::UpcomingAirings {
+            start,
+            time_zone_id,
+            filter,
+            ..
+        } => upcoming_airings(*start, time_zone_id, filter),
         Op::MediaRequestStatus
-        | Op::MediaRequestSearch
-        | Op::MediaRequestDetail
-        | Op::CreateMediaRequest
+        | Op::MediaRequestSearch { .. }
+        | Op::MediaRequestDetail(_)
+        | Op::CreateMediaRequest { .. }
         | Op::MediaRequestDiscover
-        | Op::MediaRequestDiscoverSection
-        | Op::MediaRequestList
-        | Op::CancelMediaRequest
-        | Op::SetMediaRequestFollow
-        | Op::SetWatchlistTitle
-        | Op::MediaRequestBrowseCategories
-        | Op::MediaRequestBrowse => media_requests::create_request(operation, query),
-        Op::Person => content("/api/v2/catalog/people/{}", &query.item_id),
-        Op::PersonItems => {
-            let person_id = query.item_id.trim();
+        | Op::MediaRequestDiscoverSection { .. }
+        | Op::MediaRequestList { .. }
+        | Op::CancelMediaRequest { .. }
+        | Op::SetMediaRequestFollow { .. }
+        | Op::SetWatchlistTitle { .. }
+        | Op::MediaRequestBrowseCategories(_)
+        | Op::MediaRequestBrowse { .. } => media_requests::create_request(operation),
+        Op::Person { person_id } => content("/api/v2/catalog/people/{}", person_id),
+        Op::PersonItems { person_id, page } => {
+            let person_id = person_id.trim();
             if person_id.is_empty() {
                 return refuse("Silo person items require a person ID");
             }
@@ -230,79 +251,100 @@ fn build(operation: Op, query: &ProviderCatalogQuery) -> Request {
                 .text("person_id", person_id)
                 .text("type", "video")
                 .text("sort", "-year")
-                .text("cursor", &query.cursor)
-                .limit(query.limit)
+                .text("cursor", &page.cursor)
+                .limit(page.limit)
                 .on("/api/v2/catalog")))
         }
         // Only credits the viewer can see. Servers without the `people_media_scope` capability
         // reject the parameter, so callers read that flag first.
-        Op::PersonSearch => {
-            let term = truncated(query.search_term.trim(), PERSON_SEARCH_MAX);
+        Op::PersonSearch { term, limit } => {
+            let term = truncated(term.trim(), PERSON_SEARCH_MAX);
             if term.is_empty() {
                 return refuse("Silo people search requires a search term");
             }
             Ok(get(Params::new()
                 .text("q", term)
-                .limit(query.limit)
+                .limit(*limit)
                 .text("media_scope", "video")
                 .on("/api/v2/catalog/people")))
         }
-        // Callers send a limit only where the Home capabilities report `section_item_limit_max`.
-        Op::LibrarySections => {
-            if query.limit < 0 {
-                return refuse("Silo library sections need a positive card limit");
-            }
-            let route = id("/api/v2/library/{}/sections", &query.parent_id)?;
-            Ok(get(Params::new()
-                .positive("item_limit", query.limit.min(MAX_LIMIT))
-                .on(&route)))
+        Op::LibrarySections {
+            library_id,
+            card_limit,
+        } => {
+            let route = id("/api/v2/library/{}/sections", library_id)?;
+            let limit = card_limit.unwrap_or_default().min(MAX_LIMIT);
+            Ok(get(Params::new().positive("item_limit", limit).on(&route)))
         }
-        Op::LibrarySectionItems => {
-            if query.parent_id.trim().is_empty() || query.item_id.trim().is_empty() {
+        Op::LibrarySectionItems {
+            library_id,
+            section_id,
+        } => {
+            let (library_id, section_id) = (library_id.trim(), section_id.trim());
+            if library_id.is_empty() || section_id.is_empty() {
                 return refuse("Silo section items need a library and a section");
             }
-            Ok(get(library_section(query)))
+            Ok(get(format!(
+                "/api/v2/library/{}/sections/{}/items",
+                percent_encoded(library_id),
+                percent_encoded(section_id)
+            )))
         }
         Op::CatalogSearchCapabilities => Ok(get("/api/v2/catalog/search/capabilities")),
-        Op::LibraryLetters => letters(query),
-        Op::SetHomeDismissal => home_dismissal(query),
+        Op::LibraryLetters(query) => letters(query),
+        Op::SetHomeDismissal {
+            item_id,
+            card,
+            dismissed,
+        } => home_dismissal(item_id, card, *dismissed),
         // Profile scoped; X-Silo-Device-Id picks this device's override.
         Op::SubtitleAppearance => Ok(get("/api/v2/settings/subtitle-appearance/effective")),
         // The override is one value per device, so both writes may be replayed.
-        Op::SetSubtitleAppearance => {
-            let mut request = get("/api/v2/settings/device/subtitle-appearance");
-            request.method = HttpMethod::Delete;
-            if query.state_value {
-                request.method = HttpMethod::Put;
-                request.body = subtitle_appearance::request_body(
-                    &query.subtitle_appearance.clone().unwrap_or_default(),
-                    &query.subtitle_appearance_document,
-                );
-            }
-            Ok(request)
-        }
-        Op::SetUserRating => user_rating(query),
+        Op::SetSubtitleAppearance {
+            appearance,
+            document,
+        } => Ok(ProviderCatalogRequest {
+            method: HttpMethod::Put,
+            body: subtitle_appearance::request_body(appearance, document),
+            ..get(DEVICE_SUBTITLE_APPEARANCE)
+        }),
+        Op::ResetSubtitleAppearance => Ok(ProviderCatalogRequest {
+            method: HttpMethod::Delete,
+            ..get(DEVICE_SUBTITLE_APPEARANCE)
+        }),
+        Op::SetUserRating { item_id, rating } => user_rating(item_id, *rating),
         Op::ShuffleCapability => Ok(get("/api/v2/shuffles/capabilities")),
-        Op::CreateShuffle => create_shuffle(query),
-        Op::GetShuffle => content("/api/v2/shuffles/{}", &query.shuffle_id),
-        Op::AdvanceShuffle => move_shuffle(query, "advance", "from_content_id"),
-        Op::SkipShuffleItem => move_shuffle(query, "skip", "next_content_id"),
+        Op::CreateShuffle { scope, scope_id } => create_shuffle(*scope, scope_id),
+        Op::GetShuffle { shuffle_id } => content("/api/v2/shuffles/{}", shuffle_id),
+        Op::AdvanceShuffle {
+            shuffle_id,
+            finished_id,
+        } => move_shuffle(shuffle_id, "advance", "from_content_id", finished_id),
+        Op::SkipShuffleItem {
+            shuffle_id,
+            next_id,
+        } => move_shuffle(shuffle_id, "skip", "next_content_id", next_id),
         // Stopping a shuffle that is already gone succeeds.
-        Op::DeleteShuffle => {
-            mutation(HttpMethod::Delete, "/api/v2/shuffles/{}", &query.shuffle_id).map(idempotent)
+        Op::DeleteShuffle { shuffle_id } => {
+            mutation(HttpMethod::Delete, "/api/v2/shuffles/{}", shuffle_id).map(idempotent)
         }
         // The library's Collections tab, answered whole.
-        Op::LibraryCollections => {
-            if query.collection_scope != ProviderCollectionScope::Library {
-                return refuse("Silo lists collections only by library");
+        Op::LibraryCollections { scope, .. } => match scope {
+            ProviderCollectionScope::Library(library_id) => {
+                content("/api/v2/library/{}/collections", library_id)
             }
-            content("/api/v2/library/{}/collections", &query.parent_id)
-        }
-        Op::CollectionItems => collection_items(query),
+            _ => refuse("Silo lists collections only by library"),
+        },
+        Op::CollectionItems {
+            collection_id,
+            kind,
+            sort_by,
+            page,
+        } => collection_items(collection_id, *kind, *sort_by, page),
         // Marks `contains` on the profile's own manual collections; curated ones have no reverse
         // lookup.
-        Op::ItemCollections => {
-            let item_id = query.item_id.trim();
+        Op::ItemCollections { item_id, .. } => {
+            let item_id = item_id.trim();
             if item_id.is_empty() {
                 return refuse("Silo item collections require a content_id");
             }
@@ -313,46 +355,41 @@ fn build(operation: Op, query: &ProviderCatalogQuery) -> Request {
         Op::ImageCapabilities => Ok(get("/api/v2/images/capabilities")),
         // One favorite is enough to know the profile has some.
         Op::TasteSeedFavorites => Ok(get("/api/v2/favorites?limit=1")),
-        Op::TasteSeedItems => {
-            if query.limit < 0 || query.start_index != 0 {
-                return refuse("Silo's taste seed picks page by cursor");
-            }
-            Ok(get(Params::new()
-                .limit(query.limit.min(TASTE_SEED_PAGE_MAX))
-                .text("cursor", &query.cursor)
-                .on("/api/v2/recommendations/taste-seed/items")))
-        }
-        Op::SubmitTasteSeed => submit_taste_seed(query),
+        Op::TasteSeedItems { cursor, limit } => Ok(get(Params::new()
+            .limit((*limit).min(TASTE_SEED_PAGE_MAX))
+            .text("cursor", cursor)
+            .on("/api/v2/recommendations/taste-seed/items"))),
+        Op::SubmitTasteSeed { item_ids } => submit_taste_seed(item_ids),
 
-        Op::HomeBackdrops
-        | Op::ScreensaverItems
-        | Op::RandomItems
-        | Op::HeroItems
-        | Op::HeroOverviews => {
+        Op::HomeBackdrops(_)
+        | Op::ScreensaverItems { .. }
+        | Op::RandomItems { .. }
+        | Op::HeroItems { .. }
+        | Op::HeroOverviews { .. } => {
             refuse("Silo has no native endpoint with the requested selection semantics")
         }
-        Op::NextUnplayedEpisode => {
+        Op::NextUnplayedEpisode { .. } => {
             refuse("Silo v2 has no series-scoped next-unplayed-episode endpoint")
         }
-        Op::ResumeItems => {
+        Op::ResumeItems { .. } => {
             refuse("Silo folds in-progress items into its Continue Watching section")
         }
-        Op::MovieRecommendations => {
+        Op::MovieRecommendations { .. } => {
             refuse("Silo curates its recommendation rows in the Home layout")
         }
-        Op::LibraryMembership => refuse("Silo Home rows need no library membership read"),
+        Op::LibraryMembership { .. } => refuse("Silo Home rows need no library membership read"),
         Op::ServerInfo => refuse("Silo reports its identity through /api/v2/system/info"),
-        Op::ResolveLibrary => {
+        Op::ResolveLibrary { .. } => {
             refuse("Silo catalog resources do not expose an ancestor-to-library resolution route")
         }
-        Op::SpecialFeatures | Op::LocalTrailers => {
+        Op::SpecialFeatures { .. } | Op::LocalTrailers { .. } => {
             refuse("Silo returns local extras in the catalog item detail")
         }
-        Op::LibraryLetterCount => refuse("Silo answers the letter index itself"),
-        Op::ClearResumePosition => {
+        Op::LibraryLetterCount(_) => refuse("Silo answers the letter index itself"),
+        Op::ClearResumePosition { .. } => {
             refuse("Silo hides Continue Watching cards with Home dismissals")
         }
-        Op::ShuffleItems => refuse("Silo keeps shuffles on the server"),
+        Op::ShuffleItems { .. } => refuse("Silo keeps shuffles on the server"),
     }
 }
 
@@ -441,74 +478,19 @@ pub(crate) fn mutation(method: HttpMethod, route: &str, content_id: &str) -> Req
 }
 
 /// Adds (PUT) or removes (DELETE) an item from a set.
-fn membership(query: &ProviderCatalogQuery, route: &str) -> Request {
-    let method = if query.state_value {
+fn membership(route: &str, item_id: &str, member: bool) -> Request {
+    let method = if member {
         HttpMethod::Put
     } else {
         HttpMethod::Delete
     };
-    mutation(method, route, &query.item_id)
-}
-
-fn library_section(query: &ProviderCatalogQuery) -> String {
-    format!(
-        "/api/v2/library/{}/sections/{}/items",
-        percent_encoded(query.parent_id.trim()),
-        percent_encoded(query.item_id.trim())
-    )
-}
-
-// Which filters a query carries. Routes that take none refuse them, so a filter is never ignored.
-
-fn has_hierarchy_modifiers(query: &ProviderCatalogQuery) -> bool {
-    query.start_index != 0
-        || query.limit > 0
-        || query.recursive
-        || query.series_status.is_some()
-        || query.resolution.is_some()
-        || has_common_filters(query)
-}
-
-fn has_common_filters(query: &ProviderCatalogQuery) -> bool {
-    !query.search_term.trim().is_empty()
-        || !query.genres.is_empty()
-        || !query.tags.is_empty()
-        || !query.studios.is_empty()
-        || !query.years.is_empty()
-        || query.min_premiere_date.is_some()
-        || query.max_premiere_date.is_some()
-        || query.min_date_last_saved.is_some()
-        || query.min_community_rating > 0.0
-        || query.sort_by != LibrarySort::LibraryOrder
-        || query.sort_order != SortOrder::Unspecified
-        || query.watched != TriState::Any
-        || query.favorite != TriState::Any
-        || query.unwatched_only
-}
-
-fn has_catalog_modifiers(query: &ProviderCatalogQuery) -> bool {
-    has_hierarchy_modifiers(query)
-        || !query.include_item_types.is_empty()
-        || !query.series_id.trim().is_empty()
-        || !query.exclude_item_id.trim().is_empty()
-        || !query.item_ids.is_empty()
-        || !query.parent_ids.is_empty()
-        || !query.series_ids.is_empty()
-}
-
-fn has_item_filters(query: &ProviderCatalogQuery) -> bool {
-    query.limit < 0
-        || query.start_index != 0
-        || !query.parent_id.trim().is_empty()
-        || !query.series_id.trim().is_empty()
-        || !query.include_item_types.is_empty()
-        || has_common_filters(query)
+    mutation(method, route, item_id)
 }
 
 /// A recursive library query for movies or series is the flat list of titles that Silo's library
 /// catalog already is; any other recursion has no Silo counterpart.
-fn check_recursion(query: &ProviderCatalogQuery) -> Result<(), UnsupportedOperation> {
-    let flat = !query.parent_id.trim().is_empty()
+fn check_recursion(query: &LibraryQuery) -> Result<(), UnsupportedOperation> {
+    let flat = !query.library_id.trim().is_empty()
         && !query.include_item_types.is_empty()
         && query
             .include_item_types
@@ -522,80 +504,11 @@ fn check_recursion(query: &ProviderCatalogQuery) -> Result<(), UnsupportedOperat
 
 // Operations.
 
-fn views(query: &ProviderCatalogQuery) -> Request {
-    let plain = !has_catalog_modifiers(query) && query.item_id.trim().is_empty();
-    match query.parent_id.trim() {
-        "" if plain => Ok(get(VIEWS)),
-        "" => refuse("Silo library discovery does not support catalog modifiers"),
-        home if home.eq_ignore_ascii_case("home") => {
-            if !plain {
-                return refuse("Silo home section discovery does not support catalog modifiers");
-            }
-            Ok(get("/api/v2/home/sections"))
-        }
-        _ if !plain => refuse("Silo library sections require only a library ID"),
-        library => content("/api/v2/library/{}/sections", library),
-    }
-}
-
-fn items(query: &ProviderCatalogQuery) -> Request {
-    if !query.item_id.is_empty() && !query.parent_id.is_empty() {
-        if has_catalog_modifiers(query) {
-            return refuse("Silo section items do not accept catalog modifiers");
-        }
-        if query.parent_id.eq_ignore_ascii_case("home") {
-            return content("/api/v2/home/sections/{}/items", &query.item_id);
-        }
-        return Ok(get(library_section(query)));
-    }
-    let kind = match query.include_item_types.as_slice() {
-        [only] => item_type(only),
-        _ => None,
-    };
-    let is_hierarchy = !query.series_id.is_empty() || matches!(kind, Some("season" | "episode"));
-    if !is_hierarchy {
-        return catalog(query, true);
-    }
-    if has_hierarchy_modifiers(query) {
-        return refuse("Silo hierarchy routes do not accept catalog modifiers");
-    }
-    let (series, parent) = (query.series_id.as_str(), query.parent_id.as_str());
-    if series.is_empty() {
-        return match kind {
-            Some("episode") => content("/api/v2/catalog/items/{}/episodes", parent),
-            _ => content("/api/v2/catalog/series/{}/seasons", parent),
-        };
-    }
-    let child = if parent.is_empty() {
-        "season"
-    } else {
-        "episode"
-    };
-    if !query.include_item_types.is_empty() && kind != Some(child) {
-        return refuse("Silo hierarchy type does not match the requested resource");
-    }
-    if parent.is_empty() {
-        return content("/api/v2/catalog/series/{}/seasons", series);
-    }
-    // A season is named by its number or by its own ID.
-    match parent.trim().parse::<i32>() {
-        Ok(number) if number >= 0 => {
-            let season = format!("/api/v2/catalog/series/{{}}/seasons/{number}");
-            let route = match kind {
-                Some("episode") => format!("{season}/episodes"),
-                _ => season,
-            };
-            content(&route, series)
-        }
-        _ => content("/api/v2/catalog/items/{}/episodes", parent),
-    }
-}
-
 /// The library catalog. Filters go in a query body where the caller's operation allows a POST.
-fn catalog(query: &ProviderCatalogQuery, allow_post: bool) -> Request {
+fn catalog(query: &LibraryQuery, allow_post: bool) -> Request {
     rules::validate(query)?;
     check_recursion(query)?;
-    let library_id = query.parent_id.trim();
+    let library_id = query.library_id.trim();
     let groups = rules::groups(query);
     let sort = sort_field(query.sort_by).unwrap_or_default();
     let order = rules::order(query.sort_order);
@@ -658,7 +571,7 @@ fn catalog(query: &ProviderCatalogQuery, allow_post: bool) -> Request {
 
 /// The letter index of the library query the grid pages: the same scope and rules, always in title
 /// order. It takes no search text, so a search has no rail.
-fn letters(query: &ProviderCatalogQuery) -> Request {
+fn letters(query: &LibraryQuery) -> Request {
     rules::validate(query)?;
     if query.sort_by != LibrarySort::Title {
         return refuse("Silo's letter index counts title order only");
@@ -672,7 +585,7 @@ fn letters(query: &ProviderCatalogQuery) -> Request {
     if !groups.is_empty() {
         body["groups"] = groups.into();
     }
-    let library_id = query.parent_id.trim();
+    let library_id = query.library_id.trim();
     if !library_id.is_empty() {
         body["library_id"] = library_id.into();
     }
@@ -682,65 +595,48 @@ fn letters(query: &ProviderCatalogQuery) -> Request {
     Ok(idempotent(as_json(post("/api/v2/catalog/letters", &body))))
 }
 
-fn filter_options(query: &ProviderCatalogQuery) -> Request {
-    rules::validate(query)?;
-    let kind = match query.include_item_types.as_slice() {
+/// One type narrows the list; several do not.
+fn filter_options(library_id: &str, item_types: &[String], facet: FilterFacet) -> Request {
+    rules::check_types(item_types)?;
+    let kind = match item_types {
         [only] => item_type(only).unwrap_or_default(),
         _ => "",
     };
     let parameters = Params::new()
         .text("source", "query")
-        .text("library_id", query.parent_id.trim())
+        .text("library_id", library_id.trim())
         .text("type", kind)
-        .text(
-            "skip_technical",
-            if query.include_heavy_fields {
-                "false"
-            } else {
-                "true"
-            },
-        );
-    let facet = query.filter_facet.trim().to_lowercase();
-    if facet.is_empty() {
-        return Ok(get(parameters.on("/api/v2/catalog/filters")));
-    }
-    let facet = match facet.as_str() {
-        "genres" | "genre" => "genre",
-        "studios" | "studio" => "studio",
-        "networks" | "network" => "network",
-        "countries" | "country" => "country",
-        "authors" | "author" => "author",
-        "narrators" | "narrator" => "narrator",
-        "original_languages" | "original_language" => "original_language",
-        "content_ratings" | "content_rating" => "content_rating",
-        "series" => "series",
-        _ => {
-            return Err(unsupported(format!(
-                "Silo does not support filter facet '{}'",
-                query.filter_facet
-            )));
-        }
+        .text("skip_technical", "false");
+    let facet = match facet {
+        FilterFacet::All => return Ok(get(parameters.on("/api/v2/catalog/filters"))),
+        FilterFacet::Genres => "genre",
+        FilterFacet::Studios => "studio",
     };
     Ok(get(parameters
         .text("facet", facet)
-        .text("q", &query.search_term)
-        .limit(query.limit)
         .on("/api/v2/catalog/filters/search")))
 }
 
 /// One collection's titles. Without a sort the collection keeps its own order; release date runs
 /// oldest first.
-fn collection_items(query: &ProviderCatalogQuery) -> Request {
-    let collection_id = query.item_id.trim();
+fn collection_items(
+    collection_id: &str,
+    kind: CollectionKind,
+    sort_by: LibrarySort,
+    page: &CatalogPage,
+) -> Request {
+    let collection_id = collection_id.trim();
     if collection_id.is_empty() {
         return refuse("Silo collection items require a collection ID");
     }
-    let source = match query.collection_kind {
-        Some(CollectionKind::Library) => "library_collection",
-        Some(CollectionKind::User) => "user_collection",
-        _ => return refuse("Silo collection items need a library or user collection"),
+    let source = match kind {
+        CollectionKind::Library => "library_collection",
+        CollectionKind::User => "user_collection",
+        CollectionKind::BoxSet => {
+            return refuse("Silo collection items need a library or user collection");
+        }
     };
-    let sort = match query.sort_by {
+    let sort = match sort_by {
         LibrarySort::LibraryOrder => "",
         LibrarySort::Title => "title",
         LibrarySort::ReleaseDate => "release_date",
@@ -751,37 +647,14 @@ fn collection_items(query: &ProviderCatalogQuery) -> Request {
         .text("collection_id", collection_id)
         .text("type", "video")
         .text("sort", sort)
-        .text("cursor", &query.cursor)
-        .limit(query.limit)
+        .text("cursor", &page.cursor)
+        .limit(page.limit)
         .on("/api/v2/catalog")))
 }
 
-/// The profile's Home layout with its cards. The aggregate read applies the server's cross-row
-/// de-duplication and hide-watched rules. The limit caps each row; only servers whose Home
-/// capabilities report `section_item_limit_max` accept it.
-fn home_sections(query: &ProviderCatalogQuery) -> Request {
-    let layout = ProviderCatalogQuery {
-        limit: 0,
-        ..query.clone()
-    };
-    if query.limit < 0
-        || has_catalog_modifiers(&layout)
-        || !query.parent_id.trim().is_empty()
-        || !query.item_id.trim().is_empty()
-    {
-        return refuse("Silo's home layout accepts only a per-row card limit");
-    }
-    Ok(get(Params::new()
-        .positive("item_limit", query.limit)
-        .on("/api/v2/home/sections")))
-}
-
-fn upcoming_airings(query: &ProviderCatalogQuery) -> Request {
-    let Some(start) = query.calendar_start else {
-        return refuse("Silo's calendar needs a first day");
-    };
+fn upcoming_airings(start: Date, time_zone_id: &str, filter: &str) -> Request {
     let end = start.saturating_add(AIRING_WINDOW_DAYS.days());
-    let filter = query.calendar_filter.trim();
+    let filter = filter.trim();
     if !filter.is_empty() && !CALENDAR_FILTERS.contains(&filter) {
         return Err(unsupported(format!(
             "Silo's calendar has no {filter} preset"
@@ -792,19 +665,19 @@ fn upcoming_airings(query: &ProviderCatalogQuery) -> Request {
         .text("end", &end.to_string())
         .text("filter", filter)
         .on("/api/v2/calendar");
-    let zone = query.time_zone_id.trim();
+    let zone = time_zone_id.trim();
     if !zone.is_empty() {
         endpoint += &format!("&timezone={}", percent_encoded(zone));
     }
     Ok(get(endpoint))
 }
 
-fn theme_song_playback(query: &ProviderCatalogQuery) -> Request {
-    if query.theme_id.is_empty() {
+fn theme_song_playback(owner_id: &str, theme_id: &str) -> Request {
+    if theme_id.is_empty() {
         return refuse("A theme ID is required");
     }
-    let item = id("/api/v2/catalog/items/{}", &query.item_id)?;
-    let theme = percent_encoded(query.theme_id.trim());
+    let item = id("/api/v2/catalog/items/{}", owner_id)?;
+    let theme = percent_encoded(theme_id.trim());
     let formats: Vec<Value> = [
         ("mp3", "mp3"),
         ("mp4", "aac"),
@@ -824,21 +697,21 @@ fn theme_song_playback(query: &ProviderCatalogQuery) -> Request {
 
 /// Hides a Home card (PUT) or shows it again (DELETE). The body anchors a dismissal, and a replay
 /// leaves the same one.
-fn home_dismissal(query: &ProviderCatalogQuery) -> Request {
-    let Some(surface) = query.home_surface else {
-        return refuse("Silo Home dismissals need the continue_watching or next_up surface");
-    };
-    let mut request = membership(query, &format!("/api/v2/home/dismissals/{surface}/{{}}"))?;
-    if query.state_value {
-        let (key, anchor, missing) = match surface {
-            HomeSurface::ContinueWatching => (
+fn home_dismissal(item_id: &str, card: &HomeCard, dismissed: bool) -> Request {
+    let route = format!("/api/v2/home/dismissals/{}/{{}}", card.surface());
+    let mut request = membership(&route, item_id, dismissed)?;
+    if dismissed {
+        let (key, anchor, missing) = match card {
+            HomeCard::ContinueWatching {
+                progress_updated_at,
+            } => (
                 "progress_updated_at",
-                query.progress_updated_at.trim(),
+                progress_updated_at.trim(),
                 "Hiding a Continue Watching card needs its progress_updated_at",
             ),
-            HomeSurface::NextUp => (
+            HomeCard::NextUp { series_id } => (
                 "series_id",
-                query.series_id.trim(),
+                series_id.trim(),
                 "Hiding a Next Up card needs its series_id",
             ),
         };
@@ -852,12 +725,12 @@ fn home_dismissal(query: &ProviderCatalogQuery) -> Request {
 
 /// Stars, 1 to 5; 0 forgets the rating. Never replayed: a replay repeats the rating's timestamp and
 /// the recommendation refresh.
-fn user_rating(query: &ProviderCatalogQuery) -> Request {
+fn user_rating(item_id: &str, rating: i32) -> Request {
     const ROUTE: &str = "/api/v2/ratings/{}";
-    match query.rating_value {
-        0 => mutation(HttpMethod::Delete, ROUTE, &query.item_id),
+    match rating {
+        0 => mutation(HttpMethod::Delete, ROUTE, item_id),
         stars @ 1..=5 => {
-            let mut request = mutation(HttpMethod::Put, ROUTE, &query.item_id)?;
+            let mut request = mutation(HttpMethod::Put, ROUTE, item_id)?;
             request.body = compact(&json!({ "rating": stars })).into_bytes();
             Ok(as_json(request))
         }
@@ -866,16 +739,16 @@ fn user_rating(query: &ProviderCatalogQuery) -> Request {
 }
 
 /// Never replayed: a second request would start a second shuffle.
-fn create_shuffle(query: &ProviderCatalogQuery) -> Request {
-    let scope_id = query.parent_id.trim();
-    let kind = match query.shuffle_scope {
-        Some(ShuffleScopeKind::Library) => "library",
-        Some(ShuffleScopeKind::Series) => "series",
-        Some(ShuffleScopeKind::Season) => "season",
-        Some(ShuffleScopeKind::Collection(CollectionKind::Library)) => "library_collection",
-        Some(ShuffleScopeKind::Collection(CollectionKind::User)) => "user_collection",
+fn create_shuffle(scope: ShuffleScopeKind, scope_id: &str) -> Request {
+    let scope_id = scope_id.trim();
+    let kind = match scope {
+        ShuffleScopeKind::Library => "library",
+        ShuffleScopeKind::Series => "series",
+        ShuffleScopeKind::Season => "season",
+        ShuffleScopeKind::Collection(CollectionKind::Library) => "library_collection",
+        ShuffleScopeKind::Collection(CollectionKind::User) => "user_collection",
         // Jellyfin's box sets have no Silo counterpart.
-        Some(ShuffleScopeKind::Collection(CollectionKind::BoxSet)) | None => "",
+        ShuffleScopeKind::Collection(CollectionKind::BoxSet) => "",
     };
     if kind.is_empty() || scope_id.is_empty() {
         return refuse("A Silo shuffle needs a library, series, season, or collection");
@@ -888,15 +761,15 @@ fn create_shuffle(query: &ProviderCatalogQuery) -> Request {
 
 /// Moves a shuffle on. It is anchored on a card and changes nothing once the shuffle has moved past
 /// that card, so it may be replayed.
-fn move_shuffle(query: &ProviderCatalogQuery, action: &str, anchor: &str) -> Request {
-    let content_id = query.shuffle_content_id.trim();
+fn move_shuffle(shuffle_id: &str, action: &str, anchor: &str, content_id: &str) -> Request {
+    let content_id = content_id.trim();
     if content_id.is_empty() {
         return refuse("Moving a Silo shuffle needs its anchor card");
     }
     let mut request = mutation(
         HttpMethod::Post,
         &format!("/api/v2/shuffles/{{}}/{action}"),
-        &query.shuffle_id,
+        shuffle_id,
     )?;
     request.body = compact(&json!({ anchor: content_id })).into_bytes();
     Ok(idempotent(request))
@@ -904,9 +777,9 @@ fn move_shuffle(query: &ProviderCatalogQuery, action: &str, anchor: &str) -> Req
 
 /// Never replayed: favorites converge, but the server may lose the taste refresh it queues after a
 /// crash. The server refuses a blank pick, so blank and repeated ones go first.
-fn submit_taste_seed(query: &ProviderCatalogQuery) -> Request {
+fn submit_taste_seed(item_ids: &[String]) -> Request {
     let mut picks: Vec<&str> = Vec::new();
-    for pick in query.item_ids.iter().map(|pick| pick.trim()) {
+    for pick in item_ids.iter().map(|pick| pick.trim()) {
         if !pick.is_empty() && !picks.contains(&pick) {
             picks.push(pick);
         }

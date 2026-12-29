@@ -1,21 +1,27 @@
+use std::sync::Arc;
+
 use serde_json::Value;
 
 use super::{
     CatalogProvider, PlaybackProvider, ProtocolMode, ProviderAuthSession, ProviderAuthenticator,
     ProviderCapability, ProviderDetectionResult, ProviderKind, ProviderProfile,
-    ProviderRequestFactory, ProviderServerIdentity,
+    ProviderRequestFactory,
 };
 use crate::airing::Airing;
+use crate::artwork::ArtworkSources;
 use crate::collection::MediaCollection;
+use crate::error::NetworkError;
 use crate::extras::Extra;
-use crate::library::{FilterOptions, LibraryView};
-use crate::media::{MediaItem, NativeState};
+use crate::library::LibraryView;
+use crate::media::MediaItem;
 use crate::person::Person;
 use crate::playback::Chapter;
 use crate::poster_badges::PosterBadgeLayout;
+use crate::secret::Secret;
 use crate::segments::MediaSegment;
 use crate::sessions::RemoteSession;
-use crate::streams::{PlaybackInfo, TrickplayInfo};
+use crate::shuffle::Shuffle;
+use crate::streams::TrickplayInfo;
 
 /// Fixed routes outside the catalog.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -26,8 +32,6 @@ pub enum ProviderRoute {
     RevokeAuthSession,
     CatalogItems,
     CatalogItem,
-    NativeState,
-    UpdateNativeState,
     MediaSegments,
     PlaybackInfo,
     PlaybackCapability,
@@ -74,16 +78,17 @@ pub trait ProviderAdapter: Send + Sync {
     fn request_factory(&self) -> &dyn ProviderRequestFactory;
     fn playback_provider(&self) -> &dyn PlaybackProvider;
     fn catalog_provider(&self) -> &dyn CatalogProvider;
+    /// The signed addresses of the artwork this adapter mapped, for a provider that has them. Whoever
+    /// owns the session clears them when it ends.
+    fn artwork_sources(&self) -> Option<&Arc<ArtworkSources>> {
+        None
+    }
 
-    fn map_playback_info(&self, wire: &Value) -> PlaybackInfo;
     /// `None` when the body is not an item list.
     fn parse_items_response(&self, body: &[u8]) -> Option<ParsedItems>;
     fn map_trickplay_info(&self, wire_item: &Value) -> TrickplayInfo;
-    fn map_intro_skipper_segments(&self, item_id: &str, wire: &Value) -> Vec<MediaSegment>;
     fn map_remote_sessions(&self, wire: &[Value], connection_id: &str) -> Vec<RemoteSession>;
     fn map_library_id_from_ancestors(&self, wire: &[Value]) -> Option<String>;
-    fn map_filter_options(&self, wire: &Value) -> FilterOptions;
-    fn map_named_items(&self, wire: &Value) -> Vec<String>;
 
     /// The libraries of a `Views` response.
     fn map_libraries(&self, wire: &[Value], connection_id: &str) -> Vec<LibraryView>;
@@ -137,6 +142,20 @@ pub trait ProviderAdapter: Send + Sync {
         Vec::new()
     }
 
+    /// Whether an `UpcomingAirings` read failed because the server does not know the zone's name. It
+    /// is then worth one more try with the viewer's plain offset.
+    fn rejects_time_zone(&self, _error: &NetworkError) -> bool {
+        false
+    }
+    /// The shuffle a server shuffle operation answered.
+    fn map_shuffle(&self, _wire: &Value, _connection_id: &str) -> Option<Shuffle> {
+        None
+    }
+    /// The playable form of a `ThemeSongPlayback` URL, which may be relative.
+    fn theme_song_url(&self, _server_url: &str, _grant_url: &str) -> Option<Secret> {
+        None
+    }
+
     // Optional features are explicit: callers never take an empty URL or mapping, or an HTTP
     // success, as support.
     fn supports_capability(&self, _capability: ProviderCapability) -> bool {
@@ -152,21 +171,10 @@ pub trait ProviderAdapter: Send + Sync {
     fn map_detection_result(&self, _wire: &Value) -> Option<ProviderDetectionResult> {
         None
     }
-    /// The `ServerIdentity` answer; `None` when it names no server.
-    fn map_server_identity(&self, _wire: &Value) -> Option<ProviderServerIdentity> {
-        None
-    }
-    /// The server name of the `ServerBranding` answer.
-    fn map_server_branding_name(&self, _wire: &Value) -> Option<String> {
-        None
-    }
     fn map_profiles(&self, _wire: &[Value]) -> Option<Vec<ProviderProfile>> {
         None
     }
     fn map_auth_sessions(&self, _wire: &[Value]) -> Option<Vec<ProviderAuthSession>> {
-        None
-    }
-    fn map_native_state(&self, _wire: &Value, _connection_id: &str) -> Option<NativeState> {
         None
     }
     fn map_media_segments(&self, _item_id: &str, _wire: &Value) -> Option<Vec<MediaSegment>> {

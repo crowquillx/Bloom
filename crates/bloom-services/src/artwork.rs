@@ -27,7 +27,8 @@ pub fn artwork_provider(auth: &Auth) -> ActiveArtworkProvider {
             owner.map(|connection| connection.provider_kind)
         }
     };
-    ActiveArtworkProvider::new(Arc::new(jellyfin), Arc::new(SiloArtworkProvider::new(sessions)), Box::new(kind_of))
+    let silo = SiloArtworkProvider::new(sessions, auth.artwork_sources(ProviderKind::Silo));
+    ActiveArtworkProvider::new(Arc::new(jellyfin), Arc::new(silo), Box::new(kind_of))
 }
 
 #[derive(Clone)]

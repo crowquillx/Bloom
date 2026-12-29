@@ -8,12 +8,18 @@ use std::collections::HashSet;
 
 use bloom_models::HttpMethod;
 use bloom_models::collection::CollectionKind;
-use bloom_models::provider::{HomeSurface, ProviderAdapter, ProviderRoute, ProviderRouteContext};
-use bloom_models::requests::{BrowseKind, DiscoveryItem, RequestBackend, RequestMediaType};
+use bloom_models::library::LibrarySort;
+use bloom_models::provider::{
+    CatalogPage, FilterFacet, HomeCard, ProviderAdapter, ProviderCollectionScope, ProviderRoute,
+    ProviderRouteContext,
+};
+use bloom_models::requests::{
+    BrowseKind, BrowseSort, DiscoveryItem, RequestBackend, RequestMediaType, RequestTitle,
+};
 use bloom_models::shuffle::ShuffleScopeKind;
 use bloom_models::subtitle_appearance::SubtitleAppearance;
 use bloom_silo::SiloProviderAdapter;
-use common::{Op, Query, request};
+use common::{Op, Query, items, request};
 use jiff::civil::date;
 use serde_json::Value;
 
@@ -62,329 +68,269 @@ fn check(operations: &[Value], method: HttpMethod, endpoint: &str) {
 #[test]
 fn catalog_requests_match_the_contract() {
     let operations = operations();
-    let item = Query {
-        item_id: "item/1".into(),
-        ..Query::default()
+    let item_id = || "item/1".to_owned();
+    let library_id = || "library-1".to_owned();
+    let shuffle_id = || "shuffle-1".to_owned();
+    let title = RequestTitle {
+        media_type: RequestMediaType::Tv,
+        tmdb_id: 1399,
+    };
+    let page = CatalogPage {
+        cursor: "next".into(),
+        limit: 20,
+        ..CatalogPage::default()
     };
     let library = Query {
-        parent_id: "library-1".into(),
+        library_id: library_id(),
         ..Query::default()
     };
-    let on = Query {
-        state_value: true,
-        ..item.clone()
+    let filters = |facet| Op::FilterOptions {
+        library_id: library_id(),
+        item_types: vec!["Movie".into()],
+        recursive: true,
+        facet,
     };
-    let title = Query {
-        request_media_type: Some(RequestMediaType::Tv),
-        tmdb_id: 1399,
-        ..Query::default()
-    };
-    let shuffle = Query {
-        shuffle_id: "shuffle-1".into(),
-        shuffle_content_id: "episode-1".into(),
-        ..Query::default()
-    };
-    let paged = Query {
-        limit: 20,
-        cursor: "next".into(),
-        ..Query::default()
-    };
-    let cases = [
-        (Op::Views, Query::default()),
-        (
-            Op::Views,
-            Query {
-                parent_id: "home".into(),
-                ..Query::default()
-            },
-        ),
-        (Op::Views, library.clone()),
-        (Op::Items, paged.clone()),
-        (
-            Op::Items,
-            Query {
-                genres: vec!["Drama".into()],
-                ..library.clone()
-            },
-        ),
-        (
-            Op::Items,
-            Query {
-                item_id: "section-1".into(),
-                ..library.clone()
-            },
-        ),
-        (
-            Op::Items,
-            Query {
-                series_id: "series-1".into(),
-                ..Query::default()
-            },
-        ),
-        (
-            Op::Items,
-            Query {
-                series_id: "series-1".into(),
-                parent_id: "2".into(),
-                ..Query::default()
-            },
-        ),
-        (
-            Op::Items,
-            Query {
-                series_id: "series-1".into(),
-                parent_id: "2".into(),
-                include_item_types: vec!["Episode".into()],
-                ..Query::default()
-            },
-        ),
-        (Op::FilterOptions, library.clone()),
-        (
-            Op::FilterOptions,
-            Query {
-                filter_facet: "genre".into(),
-                search_term: "dra".into(),
-                ..library.clone()
-            },
-        ),
-        (Op::NextUp, Query::default()),
-        (Op::LatestMedia, library.clone()),
-        (Op::Item, item.clone()),
-        (Op::Chapters, item.clone()),
-        (
-            Op::SimilarItems,
-            Query {
-                limit: 12,
-                ..item.clone()
-            },
-        ),
-        (Op::SetWatched, on.clone()),
-        (Op::SetWatched, item.clone()),
-        (Op::SetFavorite, on.clone()),
-        (Op::SetFavorite, item.clone()),
-        (
-            Op::Search,
-            Query {
-                search_term: "heat".into(),
-                limit: 20,
-                ..library.clone()
-            },
-        ),
-        (Op::Versions, item.clone()),
-        (Op::ThemeSongs, item.clone()),
-        (Op::ThemeSongsCapability, Query::default()),
-        (
-            Op::ThemeSongPlayback,
-            Query {
-                theme_id: "theme-1".into(),
-                ..item.clone()
-            },
-        ),
-        (Op::PosterBadgeSettings, Query::default()),
-        (Op::PosterBadgeDefaults, Query::default()),
-        (
-            Op::HomeSections,
-            Query {
-                limit: 10,
-                ..Query::default()
-            },
-        ),
-        (Op::HomeCapabilities, Query::default()),
-        (Op::Watchlist, paged.clone()),
-        (Op::SetWatchlist, on.clone()),
-        (Op::SetWatchlist, item.clone()),
-        (Op::NotInterestedCapability, Query::default()),
-        (Op::SetNotInterested, on.clone()),
-        (Op::SetNotInterested, item.clone()),
-        (
-            Op::UpcomingAirings,
-            Query {
-                calendar_start: Some(date(2026, 11, 1)),
-                calendar_filter: "following".into(),
-                time_zone_id: "Europe/Berlin".into(),
-                ..Query::default()
-            },
-        ),
-        (Op::MediaRequestStatus, Query::default()),
-        (
-            Op::MediaRequestSearch,
-            Query {
-                search_term: "heat".into(),
-                page: 2,
-                ..Query::default()
-            },
-        ),
-        (Op::MediaRequestDetail, title.clone()),
-        (
-            Op::CreateMediaRequest,
-            Query {
-                request_media: Some(DiscoveryItem {
-                    name: "Show".into(),
-                    ..DiscoveryItem::new(RequestBackend::Silo, RequestMediaType::Tv, 1399)
-                }),
-                ..title.clone()
-            },
-        ),
-        (Op::MediaRequestDiscover, Query::default()),
-        (
-            Op::MediaRequestDiscoverSection,
-            Query {
-                section_key: "trending_series".into(),
-                page: 3,
-                ..Query::default()
-            },
-        ),
-        (
-            Op::MediaRequestDiscoverSection,
-            Query {
-                section_key: "r_k3x9".into(),
-                page: 3,
-                ..Query::default()
-            },
-        ),
-        (Op::MediaRequestList, paged.clone()),
-        (Op::CancelMediaRequest, item.clone()),
-        (Op::SetMediaRequestFollow, title.clone()),
-        (
-            Op::SetMediaRequestFollow,
-            Query {
-                state_value: true,
-                ..title.clone()
-            },
-        ),
-        (Op::SetWatchlistTitle, title.clone()),
-        (
-            Op::SetWatchlistTitle,
-            Query {
-                state_value: true,
-                ..title
-            },
-        ),
-        (Op::Person, item.clone()),
-        (
-            Op::PersonItems,
-            Query {
-                item_id: "7".into(),
-                ..paged.clone()
-            },
-        ),
-        (
-            Op::PersonSearch,
-            Query {
-                search_term: "al pacino".into(),
-                limit: 20,
-                ..Query::default()
-            },
-        ),
-        (
-            Op::LibrarySections,
-            Query {
-                limit: 20,
-                ..library.clone()
-            },
-        ),
-        (
-            Op::LibrarySectionItems,
-            Query {
-                item_id: "section-1".into(),
-                ..library.clone()
-            },
-        ),
-        (Op::CatalogSearchCapabilities, Query::default()),
-        (
-            Op::LibraryLetters,
-            Query {
-                sort_by: bloom_models::library::LibrarySort::Title,
-                ..library.clone()
-            },
-        ),
-        (
-            Op::SetHomeDismissal,
-            Query {
-                home_surface: Some(HomeSurface::ContinueWatching),
-                progress_updated_at: "2026-10-30T20:15:00.000Z".into(),
-                ..on
-            },
-        ),
-        (
-            Op::SetHomeDismissal,
-            Query {
-                home_surface: Some(HomeSurface::NextUp),
-                ..item.clone()
-            },
-        ),
-        (Op::SubtitleAppearance, Query::default()),
-        (Op::SetSubtitleAppearance, Query::default()),
-        (
-            Op::SetSubtitleAppearance,
-            Query {
-                state_value: true,
-                subtitle_appearance: Some(SubtitleAppearance::default()),
-                ..Query::default()
-            },
-        ),
-        (Op::BecauseWatched, item.clone()),
-        (Op::SetUserRating, item.clone()),
-        (
-            Op::SetUserRating,
-            Query {
-                rating_value: 4,
-                ..item.clone()
-            },
-        ),
-        (Op::WatchHistory, paged.clone()),
-        (Op::RemoveFromWatchHistory, item.clone()),
-        (Op::WatchTonight, Query::default()),
-        (Op::ShuffleCapability, Query::default()),
-        (
-            Op::CreateShuffle,
-            Query {
-                shuffle_scope: Some(ShuffleScopeKind::Library),
-                ..library.clone()
-            },
-        ),
-        (Op::GetShuffle, shuffle.clone()),
-        (Op::AdvanceShuffle, shuffle.clone()),
-        (Op::SkipShuffleItem, shuffle.clone()),
-        (Op::DeleteShuffle, shuffle),
-        (Op::LibraryCollections, library),
-        (
-            Op::CollectionItems,
-            Query {
-                collection_kind: Some(CollectionKind::User),
-                item_id: "c1".into(),
-                ..paged.clone()
-            },
-        ),
-        (Op::ItemCollections, item),
-        (Op::ImageCapabilities, Query::default()),
-        (Op::TasteSeedFavorites, Query::default()),
-        (Op::TasteSeedItems, paged),
-        (
-            Op::SubmitTasteSeed,
-            Query {
-                item_ids: vec!["movie-1".into()],
-                ..Query::default()
-            },
-        ),
-    ];
-    for (operation, query) in cases {
-        let request = request(operation, &query);
-        check(&operations, request.method, &request.relative_endpoint);
-    }
-
-    for kind in BrowseKind::ALL {
-        let query = Query {
-            browse_kind: Some(*kind),
-            browse_id: "a24".into(),
-            request_media_type: Some(RequestMediaType::Movie),
-            page: 2,
+    let mut cases = vec![
+        Op::Views,
+        items(&Query {
+            cursor: "next".into(),
+            limit: 20,
             ..Query::default()
-        };
-        for operation in [Op::MediaRequestBrowseCategories, Op::MediaRequestBrowse] {
-            let request = request(operation, &query);
-            check(&operations, request.method, &request.relative_endpoint);
-        }
+        }),
+        items(&Query {
+            genres: vec!["Drama".into()],
+            ..library.clone()
+        }),
+        Op::Seasons {
+            series_id: "series-1".into(),
+        },
+        Op::Episodes {
+            season_id: "season-1".into(),
+        },
+        filters(FilterFacet::All),
+        filters(FilterFacet::Genres),
+        filters(FilterFacet::Studios),
+        Op::NextUp {
+            rewatching: false,
+            cutoff: None,
+        },
+        Op::LatestMedia {
+            library_id: library_id(),
+        },
+        Op::Item {
+            item_id: item_id(),
+            fields: Vec::new(),
+        },
+        Op::Chapters { item_id: item_id() },
+        Op::SimilarItems {
+            item_id: item_id(),
+            limit: 12,
+        },
+        Op::Search {
+            term: "heat".into(),
+            library_id: library_id(),
+            limit: 20,
+        },
+        Op::Versions { item_id: item_id() },
+        Op::ThemeSongs { item_id: item_id() },
+        Op::ThemeSongsCapability,
+        Op::ThemeSongPlayback {
+            owner_id: item_id(),
+            theme_id: "theme-1".into(),
+        },
+        Op::PosterBadgeSettings,
+        Op::PosterBadgeDefaults,
+        Op::HomeSections {
+            card_limit: Some(10),
+        },
+        Op::HomeCapabilities,
+        Op::Watchlist {
+            cursor: "next".into(),
+            limit: 20,
+        },
+        Op::NotInterestedCapability,
+        Op::UpcomingAirings {
+            start: date(2026, 11, 1),
+            time_zone_id: "Europe/Berlin".into(),
+            filter: "following".into(),
+            start_index: 0,
+            limit: 0,
+        },
+        Op::MediaRequestStatus,
+        Op::MediaRequestSearch {
+            term: "heat".into(),
+            page: 2,
+        },
+        Op::MediaRequestDetail(title),
+        Op::CreateMediaRequest {
+            title: Box::new(DiscoveryItem {
+                name: "Show".into(),
+                ..DiscoveryItem::new(RequestBackend::Silo, RequestMediaType::Tv, 1399)
+            }),
+            seasons: Vec::new(),
+        },
+        Op::MediaRequestDiscover,
+        Op::MediaRequestDiscoverSection {
+            key: "trending_series".into(),
+            page: 3,
+        },
+        Op::MediaRequestDiscoverSection {
+            key: "r_k3x9".into(),
+            page: 3,
+        },
+        Op::MediaRequestList {
+            cursor: "next".into(),
+            limit: 20,
+        },
+        Op::CancelMediaRequest {
+            request_id: item_id(),
+        },
+        Op::Person {
+            person_id: item_id(),
+        },
+        Op::PersonItems {
+            person_id: "7".into(),
+            page: page.clone(),
+        },
+        Op::PersonSearch {
+            term: "al pacino".into(),
+            limit: 20,
+        },
+        Op::LibrarySections {
+            library_id: library_id(),
+            card_limit: Some(20),
+        },
+        Op::LibrarySectionItems {
+            library_id: library_id(),
+            section_id: "section-1".into(),
+        },
+        Op::CatalogSearchCapabilities,
+        Op::LibraryLetters(Box::new(Query {
+            sort_by: LibrarySort::Title,
+            ..library
+        })),
+        Op::SetHomeDismissal {
+            item_id: item_id(),
+            card: HomeCard::ContinueWatching {
+                progress_updated_at: "2026-10-30T20:15:00.000Z".into(),
+            },
+            dismissed: true,
+        },
+        Op::SetHomeDismissal {
+            item_id: item_id(),
+            card: HomeCard::NextUp {
+                series_id: String::new(),
+            },
+            dismissed: false,
+        },
+        Op::SubtitleAppearance,
+        Op::ResetSubtitleAppearance,
+        Op::SetSubtitleAppearance {
+            appearance: SubtitleAppearance::default(),
+            document: String::new(),
+        },
+        Op::BecauseWatched {
+            item_id: item_id(),
+            limit: 0,
+        },
+        Op::SetUserRating {
+            item_id: item_id(),
+            rating: 0,
+        },
+        Op::SetUserRating {
+            item_id: item_id(),
+            rating: 4,
+        },
+        Op::WatchHistory {
+            library_id: String::new(),
+            page: page.clone(),
+        },
+        Op::RemoveFromWatchHistory { item_id: item_id() },
+        Op::WatchTonight { limit: 0 },
+        Op::ShuffleCapability,
+        Op::CreateShuffle {
+            scope: ShuffleScopeKind::Library,
+            scope_id: library_id(),
+        },
+        Op::GetShuffle {
+            shuffle_id: shuffle_id(),
+        },
+        Op::AdvanceShuffle {
+            shuffle_id: shuffle_id(),
+            finished_id: "episode-1".into(),
+        },
+        Op::SkipShuffleItem {
+            shuffle_id: shuffle_id(),
+            next_id: "episode-1".into(),
+        },
+        Op::DeleteShuffle {
+            shuffle_id: shuffle_id(),
+        },
+        Op::LibraryCollections {
+            scope: ProviderCollectionScope::Library(library_id()),
+            start_index: 0,
+            limit: 0,
+        },
+        Op::CollectionItems {
+            collection_id: "c1".into(),
+            kind: CollectionKind::User,
+            sort_by: LibrarySort::LibraryOrder,
+            page,
+        },
+        Op::ItemCollections {
+            item_id: item_id(),
+            limit: 0,
+        },
+        Op::ImageCapabilities,
+        Op::TasteSeedFavorites,
+        Op::TasteSeedItems {
+            cursor: "next".into(),
+            limit: 20,
+        },
+        Op::SubmitTasteSeed {
+            item_ids: vec!["movie-1".into()],
+        },
+    ];
+    for on in [true, false] {
+        cases.extend([
+            Op::SetWatched {
+                item_id: item_id(),
+                watched: on,
+            },
+            Op::SetFavorite {
+                item_id: item_id(),
+                favorite: on,
+            },
+            Op::SetWatchlist {
+                item_id: item_id(),
+                in_watchlist: on,
+            },
+            Op::SetNotInterested {
+                item_id: item_id(),
+                not_interested: on,
+            },
+            Op::SetMediaRequestFollow {
+                title,
+                following: on,
+            },
+            Op::SetWatchlistTitle { title, listed: on },
+        ]);
+    }
+    for kind in BrowseKind::ALL {
+        cases.extend([
+            Op::MediaRequestBrowseCategories(*kind),
+            Op::MediaRequestBrowse {
+                kind: *kind,
+                id: "a24".into(),
+                media_type: RequestMediaType::Movie,
+                sort: BrowseSort::default(),
+                page: 2,
+            },
+        ]);
+    }
+    for operation in cases {
+        let request = request(&operation);
+        check(&operations, request.method, &request.relative_endpoint);
     }
 }
 

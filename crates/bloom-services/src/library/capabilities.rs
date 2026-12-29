@@ -8,7 +8,7 @@ use bloom_models::provider::{CatalogMetadata, ProviderCapability, ProviderCatalo
 use bloom_models::{CollectionKind, ShuffleScopeKind};
 
 use super::Library;
-use super::request::Patience;
+use super::request::Reading;
 use crate::error::{Result, ServiceError};
 use crate::memo::Memo;
 use crate::sync::lock;
@@ -20,12 +20,28 @@ const RATING_RETRY: Duration = Duration::from_secs(10 * 60);
 /// The image capability only adds artwork, so a slow answer is not waited for.
 const IMAGE_CAPABILITY_ATTEMPT: Duration = Duration::from_secs(5);
 
-/// Capability documents by operation, read once per session.
+/// Capability documents, read once per session.
 #[derive(Default)]
-pub(super) struct Documents(Mutex<HashMap<Operation, Arc<Memo<Document>>>>);
+pub(super) struct Documents(Mutex<HashMap<Document, Arc<Memo<Answer>>>>);
+
+/// A capability document that gates more than one feature.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum Document {
+    Images,
+    CatalogSearch,
+}
+
+impl Document {
+    pub fn operation(self) -> Operation {
+        match self {
+            Self::Images => Operation::ImageCapabilities,
+            Self::CatalogSearch => Operation::CatalogSearchCapabilities,
+        }
+    }
+}
 
 #[derive(Clone)]
-pub(super) enum Document {
+enum Answer {
     /// A server without the document has none of its features.
     Known(Option<CatalogMetadata>),
     /// Could not be read, and is not asked for again before then.
@@ -57,40 +73,40 @@ pub enum RatingScale {
 
 impl Library {
     /// A capability document. Only the caller whose read failed gets the error.
-    pub(super) fn capability(&self, operation: Operation) -> Result<Capability> {
-        let slot = lock(&self.cache.capabilities.0).entry(operation).or_default().clone();
-        let fresh = |document: &Document| match document {
-            Document::Known(_) => true,
-            Document::Failed { until } => self.now() < *until,
+    pub(super) fn capability(&self, document: Document) -> Result<Capability> {
+        let slot = lock(&self.cache.capabilities.0).entry(document).or_default().clone();
+        let fresh = |answer: &Answer| match answer {
+            Answer::Known(_) => true,
+            Answer::Failed { until } => self.now() < *until,
         };
-        let patience = match operation {
-            Operation::ImageCapabilities => Patience { once: true, attempt: Some(IMAGE_CAPABILITY_ATTEMPT) },
-            _ => Patience::default(),
+        let reading = match document {
+            Document::Images => Reading { once: true, attempt: Some(IMAGE_CAPABILITY_ATTEMPT), ..Reading::default() },
+            Document::CatalogSearch => Reading::default(),
         };
         let mut failure = None;
-        let document = slot.get_or_read(fresh, || match self.read_with(operation, &self.query(), patience) {
-            Ok(response) => Ok(Document::Known(Some(response.metadata))),
-            Err(error) if error.means_missing() => Ok(Document::Known(None)),
+        let answer = slot.get_or_read(fresh, || match self.read_with(document.operation(), reading) {
+            Ok(response) => Ok(Answer::Known(Some(response.metadata))),
+            Err(error) if error.means_missing() => Ok(Answer::Known(None)),
             // The session is over, and this cache with it.
             Err(ServiceError::SessionChanged) => Err(ServiceError::SessionChanged),
             Err(error) => {
                 failure = Some(error);
-                Ok(Document::Failed { until: self.now() + DOCUMENT_RETRY })
+                Ok(Answer::Failed { until: self.now() + DOCUMENT_RETRY })
             }
         })?;
-        match (failure, document) {
+        match (failure, answer) {
             (Some(error), _) => Err(error),
-            (None, Document::Known(metadata)) => Ok(Capability::Known(metadata)),
-            (None, Document::Failed { .. }) => Ok(Capability::Unavailable),
+            (None, Answer::Known(metadata)) => Ok(Capability::Known(metadata)),
+            (None, Answer::Failed { .. }) => Ok(Capability::Unavailable),
         }
     }
 
     /// A capability document if it was read already.
-    pub(super) fn known_capability(&self, operation: Operation) -> Option<Option<CatalogMetadata>> {
-        let slot = lock(&self.cache.capabilities.0).get(&operation).cloned()?;
+    pub(super) fn known_capability(&self, document: Document) -> Option<Option<CatalogMetadata>> {
+        let slot = lock(&self.cache.capabilities.0).get(&document).cloned()?;
         match slot.get()? {
-            Document::Known(metadata) => Some(metadata),
-            Document::Failed { .. } => None,
+            Answer::Known(metadata) => Some(metadata),
+            Answer::Failed { .. } => None,
         }
     }
 
@@ -109,7 +125,7 @@ impl Library {
         let known = gate.get().is_some();
         let allowed = gate.get_or_read(
             |_| true,
-            || match self.read(Operation::NotInterestedCapability, &self.query()) {
+            || match self.read(Operation::NotInterestedCapability) {
                 Ok(response) => Ok(response.metadata == CatalogMetadata::Allowed(true)),
                 Err(error) if error.means_missing() => Ok(false),
                 Err(error) => Err(error),
@@ -164,7 +180,7 @@ impl Library {
         let known = gate.get().is_some();
         gate.get_or_read(
             |_| true,
-            || match self.read(Operation::ShuffleCapability, &self.query()) {
+            || match self.read(Operation::ShuffleCapability) {
                 Ok(response) => Ok(match response.metadata {
                     CatalogMetadata::ShuffleCapability { allowed: true, scope_kinds } => scope_kinds,
                     _ => Vec::new(),

@@ -78,9 +78,7 @@ impl Controller {
             can_seek: play.duration > 0.0,
             is_paused: event == Event::Pause || (event != Event::Resume && self.state() == PlaybackState::Paused),
             is_muted: self.volume.is_muted,
-            playback_method: part.descriptor.stream.method.as_str().to_owned(),
-            repeat_mode: "RepeatNone".to_owned(),
-            playback_order: "Default".to_owned(),
+            method: part.descriptor.stream.method,
         };
         // A slow server gets the latest position rather than all of them.
         if event == Event::Progress && let Some(waiting) = self.reports.queue.back_mut()

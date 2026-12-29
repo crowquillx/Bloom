@@ -4,8 +4,7 @@
 use std::sync::Mutex;
 
 use bloom_models::provider::{
-    CatalogMetadata, ProviderCapability, ProviderCatalogOperation as Operation, ProviderCatalogQuery,
-    ProviderCatalogResponse,
+    CatalogMetadata, ProviderCapability, ProviderCatalogOperation as Operation, ProviderCatalogResponse,
 };
 use bloom_models::{PosterBadgeLayout, SubtitleAppearance};
 use bloom_rt::parallel;
@@ -32,23 +31,19 @@ impl Library {
 
     /// The appearance that applies to the profile on this device, or `None` when nobody chose one.
     pub fn subtitle_appearance(&self) -> Result<Option<SubtitleAppearance>> {
-        self.adopt(self.read(Operation::SubtitleAppearance, &self.query())?)
+        self.adopt(self.read(Operation::SubtitleAppearance)?)
     }
 
     /// Overrides the appearance on this device.
     pub fn set_subtitle_appearance(&self, appearance: &SubtitleAppearance) -> Result<()> {
-        let query = ProviderCatalogQuery {
-            state_value: true,
-            subtitle_appearance: Some(appearance.clone()),
-            subtitle_appearance_document: lock(&self.account.appearance.0).clone().unwrap_or_default(),
-            ..self.query()
-        };
-        self.adopt(self.read(Operation::SetSubtitleAppearance, &query)?).map(drop)
+        let document = lock(&self.account.appearance.0).clone().unwrap_or_default();
+        let write = Operation::SetSubtitleAppearance { appearance: appearance.clone(), document };
+        self.adopt(self.read(write)?).map(drop)
     }
 
     /// Removes this device's override, so the profile's own appearance applies again.
     pub fn reset_subtitle_appearance(&self) -> Result<()> {
-        self.read(Operation::SetSubtitleAppearance, &self.query())?;
+        self.read(Operation::ResetSubtitleAppearance)?;
         // The next read brings the profile's document.
         *lock(&self.account.appearance.0) = None;
         Ok(())
@@ -65,8 +60,7 @@ impl Library {
     /// The badges the profile chose for posters, or `None` where the server knows none. Without
     /// the server-wide defaults the shipped ones apply.
     pub fn poster_badge_layout(&self) -> Result<Option<PosterBadgeLayout>> {
-        let query = self.query();
-        let read = |operation| self.read(operation, &query).map(|response| response.raw_item.into());
+        let read = |operation| self.read(operation).map(|response| response.raw_item.into());
         let (settings, defaults) =
             parallel::both(|| read(Operation::PosterBadgeSettings), || read(Operation::PosterBadgeDefaults));
         Ok(self.session.adapter().map_poster_badge_layout(&settings?, &defaults.unwrap_or_default()))

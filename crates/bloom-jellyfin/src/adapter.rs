@@ -22,6 +22,37 @@ use crate::{
 #[derive(Clone, Copy, Debug, Default)]
 pub struct JellyfinAdapter;
 
+/// Mappings only Jellyfin's own reads need.
+impl JellyfinAdapter {
+    pub fn map_playback_info(&self, wire: &Value) -> PlaybackInfo {
+        mapper::playback_info(wire)
+    }
+
+    pub fn map_intro_skipper_segments(&self, item_id: &str, wire: &Value) -> Vec<MediaSegment> {
+        mapper::intro_skipper(item_id, wire)
+    }
+
+    pub fn map_filter_options(&self, wire: &Value) -> FilterOptions {
+        let (genres, tags) = (
+            unique_names(wire.list("Genres")),
+            unique_names(wire.list("Tags")),
+        );
+        FilterOptions {
+            genres,
+            tags,
+            ..Default::default()
+        }
+    }
+
+    pub fn map_named_items(&self, wire: &Value) -> Vec<String> {
+        unique_names(wire.list("Items"))
+    }
+
+    pub fn map_server_identity(&self, wire: &Value) -> Option<ProviderServerIdentity> {
+        mapper::server_identity(wire)
+    }
+}
+
 impl ProviderAdapter for JellyfinAdapter {
     fn provider_kind(&self) -> ProviderKind {
         ProviderKind::Jellyfin
@@ -42,9 +73,6 @@ impl ProviderAdapter for JellyfinAdapter {
         &JellyfinCatalog
     }
 
-    fn map_playback_info(&self, wire: &Value) -> PlaybackInfo {
-        mapper::playback_info(wire)
-    }
     fn parse_items_response(&self, body: &[u8]) -> Option<ParsedItems> {
         let root = parse_object(body)?;
         let items = root.list("Items").to_vec();
@@ -57,9 +85,6 @@ impl ProviderAdapter for JellyfinAdapter {
     fn map_trickplay_info(&self, wire_item: &Value) -> TrickplayInfo {
         mapper::trickplay(wire_item)
     }
-    fn map_intro_skipper_segments(&self, item_id: &str, wire: &Value) -> Vec<MediaSegment> {
-        mapper::intro_skipper(item_id, wire)
-    }
     fn map_media_segments(&self, item_id: &str, wire: &Value) -> Option<Vec<MediaSegment>> {
         Some(mapper::media_segments(item_id, wire))
     }
@@ -68,20 +93,6 @@ impl ProviderAdapter for JellyfinAdapter {
     }
     fn map_library_id_from_ancestors(&self, wire: &[Value]) -> Option<String> {
         mapper::library_id_from_ancestors(wire)
-    }
-    fn map_filter_options(&self, wire: &Value) -> FilterOptions {
-        let (genres, tags) = (
-            unique_names(wire.list("Genres")),
-            unique_names(wire.list("Tags")),
-        );
-        FilterOptions {
-            genres,
-            tags,
-            ..Default::default()
-        }
-    }
-    fn map_named_items(&self, wire: &Value) -> Vec<String> {
-        unique_names(wire.list("Items"))
     }
 
     fn map_libraries(&self, wire: &[Value], connection_id: &str) -> Vec<LibraryView> {
@@ -141,8 +152,5 @@ impl ProviderAdapter for JellyfinAdapter {
             ProviderRoute::CallerLogout => Some("/Sessions/Logout".into()),
             _ => None,
         }
-    }
-    fn map_server_identity(&self, wire: &Value) -> Option<ProviderServerIdentity> {
-        mapper::server_identity(wire)
     }
 }

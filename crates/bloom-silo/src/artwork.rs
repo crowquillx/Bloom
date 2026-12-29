@@ -1,6 +1,8 @@
 //! Fetching Silo artwork: signed URLs that arrive with metadata and run out.
 
-use bloom_models::artwork::{ArtworkKind, ArtworkOwnerKind, ArtworkRef};
+use std::sync::Arc;
+
+use bloom_models::artwork::{ArtworkKind, ArtworkOwnerKind, ArtworkRef, ArtworkSources};
 use bloom_models::http::ProviderHttpRequest;
 use bloom_models::provider::{ArtworkProvider, ProviderRequestContext, ProviderRequestFactory};
 use serde_json::{Map, Value};
@@ -24,13 +26,15 @@ pub trait SiloArtworkSessions: Send + Sync {
     fn read(&self, connection_id: &str, request: ProviderHttpRequest) -> Option<Vec<u8>>;
 }
 
+/// Finds the URL of an image that lost its own in `sources`, which the adapter fills.
 pub struct SiloArtworkProvider<S> {
     sessions: S,
+    sources: Arc<ArtworkSources>,
 }
 
 impl<S: SiloArtworkSessions> SiloArtworkProvider<S> {
-    pub fn new(sessions: S) -> Self {
-        Self { sessions }
+    pub fn new(sessions: S, sources: Arc<ArtworkSources>) -> Self {
+        Self { sessions, sources }
     }
 
     fn request_for(&self, artwork: &ArtworkRef, source: &str) -> Option<ProviderHttpRequest> {
@@ -47,7 +51,7 @@ impl<S: SiloArtworkSessions> SiloArtworkProvider<S> {
 
 impl<S: SiloArtworkSessions> ArtworkProvider for SiloArtworkProvider<S> {
     fn resolve_artwork(&self, artwork: &ArtworkRef) -> Option<ProviderHttpRequest> {
-        self.request_for(artwork, &artwork.source_url()?)
+        self.request_for(artwork, &self.sources.url_of(artwork)?)
     }
 
     /// Reads the owner again for a newly signed URL of the same image.
@@ -60,8 +64,9 @@ impl<S: SiloArtworkSessions> ArtworkProvider for SiloArtworkProvider<S> {
         let request = SiloRequestFactory.create_request(&context, &endpoint)?;
         let body = self.sessions.read(&artwork.connection_id, request)?;
         let source = refreshed_source(&body, artwork).filter(|source| !source.is_empty())?;
-        let refreshed = artwork.clone().with_source_url(source.as_str());
-        self.request_for(&refreshed, &source)
+        self.sources
+            .remember([&artwork.clone().with_source_url(source.as_str())]);
+        self.request_for(artwork, &source)
     }
 }
 

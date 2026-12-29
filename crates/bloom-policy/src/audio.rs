@@ -1,6 +1,7 @@
 //! How audio leaves the machine: PCM or passthrough, which device, and what to do when mpv could
 //! not open what was planned. See `docs/audio.md`.
 
+use bloom_models::codecs::LOCAL_DECODE_CODECS;
 use bloom_models::{
     AudioDeviceResolution, AudioOutputCapabilities, AudioOutputPath, AudioOutputPlan,
     AudioPassthroughMode, AudioPreferences, AudioSourceMetadata, MediaSource, MediaStreamKind,
@@ -10,19 +11,6 @@ use crate::properties::{Properties, flag, number, object, text};
 
 /// mpv resolves this name itself.
 const AUTO: &str = "auto";
-
-/// Codecs the bundled mpv decodes, as providers are told.
-#[rustfmt::skip]
-pub const LOCAL_DECODE_CODECS: [&str; 46] = [
-    "aac", "aac_latm", "ac3", "eac3", "dts", "dts-hd", "truehd", "mlp",
-    "flac", "alac", "ape", "wavpack", "tta", "tak", "shorten",
-    "opus", "vorbis", "speex", "mp1", "mp2", "mp3", "wmav1", "wmav2",
-    "wmapro", "wmalossless", "wmavoice", "atrac3", "atrac3plus",
-    "pcm_alaw", "pcm_mulaw", "pcm_bluray", "pcm_dvd", "pcm_s8", "pcm_u8",
-    "pcm_s16le", "pcm_s16be", "pcm_s24le", "pcm_s24be", "pcm_s32le",
-    "pcm_s32be", "pcm_s64le", "pcm_s64be", "pcm_f32le", "pcm_f32be",
-    "pcm_f64le", "pcm_f64be",
-];
 
 /// The name mpv's `audio-spdif` knows a source by, when it can be sent undecoded.
 pub fn transport_codec(source: &AudioSourceMetadata) -> Option<&'static str> {

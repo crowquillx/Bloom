@@ -3,7 +3,7 @@ use url::Url;
 
 use crate::http::HttpMethod;
 use crate::media::MediaRef;
-use crate::playback::PlaybackDescriptor;
+use crate::playback::{PlaybackDescriptor, PlaybackMethod};
 use crate::secret::Secret;
 use crate::streams::{MediaSource, MediaStream, PlaybackInfo, TrickplayInfo};
 use crate::subtitle_search::{DownloadedSubtitle, SubtitleSearchResult};
@@ -98,9 +98,7 @@ pub struct PlaybackReport {
     pub can_seek: bool,
     pub is_paused: bool,
     pub is_muted: bool,
-    pub playback_method: String,
-    pub repeat_mode: String,
-    pub playback_order: String,
+    pub method: PlaybackMethod,
 }
 
 impl Default for PlaybackReport {
@@ -116,9 +114,7 @@ impl Default for PlaybackReport {
             can_seek: true,
             is_paused: false,
             is_muted: false,
-            playback_method: String::new(),
-            repeat_mode: String::new(),
-            playback_order: String::new(),
+            method: PlaybackMethod::Unknown,
         }
     }
 }
@@ -252,11 +248,12 @@ pub trait PlaybackProvider: Send + Sync {
         playback_session_id: &str,
     ) -> Option<PlaybackDescriptor>;
 
+    /// `None` for a file without previews, and where the server does not offer them.
     fn create_trickplay_info_request(
         &self,
         _context: &PlaybackProviderContext,
         _media: &MediaRef,
-        _file_id: &str,
+        _source: &MediaSource,
     ) -> Option<PlaybackRequest> {
         None
     }

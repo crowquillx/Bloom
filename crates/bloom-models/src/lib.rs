@@ -18,6 +18,7 @@ mod names;
 pub mod airing;
 pub mod artwork;
 pub mod audio;
+pub mod codecs;
 pub mod collection;
 pub mod combined_library;
 pub mod continue_watching;
@@ -53,7 +54,8 @@ mod keys;
 
 pub use airing::{Airing, AiringBadge, AiringType};
 pub use artwork::{
-    ArtworkExpiry, ArtworkKind, ArtworkOwnerKind, ArtworkRef, ArtworkSet, Thumbhashes,
+    ArtworkExpiry, ArtworkKind, ArtworkOwnerKind, ArtworkRef, ArtworkSet, ArtworkSources,
+    Thumbhashes,
 };
 pub use audio::{
     AudioDeviceResolution, AudioFidelity, AudioOutputCapabilities, AudioOutputPath,
@@ -70,7 +72,7 @@ pub use library::{
     SortOrder,
 };
 pub use media::{
-    MediaItem, MediaRef, MediaSummary, MediaType, NativeState, ProviderIds, Ratings, ServerRating,
+    MediaItem, MediaRef, MediaSummary, MediaType, ProviderIds, Ratings, ServerRating,
     UserMediaState,
 };
 pub use person::Person;

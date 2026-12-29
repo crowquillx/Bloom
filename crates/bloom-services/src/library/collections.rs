@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bloom_models::provider::{
-    ProviderCapability, ProviderCatalogOperation as Operation, ProviderCatalogQuery, ProviderCollectionScope as Scope,
-    ProviderKind,
+    CatalogPage, ProviderCapability, ProviderCatalogOperation as Operation, ProviderCatalogResponse,
+    ProviderCollectionScope as Scope, ProviderKind,
 };
 use bloom_models::{CollectionKind, LibrarySort, MediaCollection};
 
@@ -63,11 +63,11 @@ impl Library {
         let (start, limit) = (start_index.max(0), limit.max(1));
         if self.kind() != ProviderKind::Jellyfin || self.jellyfin_major().is_some_and(|major| major >= JELLYFIN_SCOPED)
         {
-            return self.read_collections(library_id, Scope::Library, start, limit);
+            return self.read_collections(Scope::Library(library_id.to_owned()), start, limit);
         }
         // 10.11 ignores the library in a box set query.
         let Some(collections) = self.scanned_collections(library_id)? else {
-            return self.read_collections(library_id, Scope::Server, start, limit);
+            return self.read_collections(Scope::Server, start, limit);
         };
         let items: Vec<_> = collections.iter().skip(start as usize).take(limit as usize).cloned().collect();
         let total = count(&collections);
@@ -75,15 +75,19 @@ impl Library {
         Ok(CollectionPage { items, total, has_more, server_wide: false })
     }
 
-    fn read_collections(&self, library_id: &str, scope: Scope, start_index: i32, limit: i32) -> Result<CollectionPage> {
-        let query = ProviderCatalogQuery { collection_scope: scope, start_index, limit, ..self.within(library_id) };
-        let response = self.read(Operation::LibraryCollections, &query)?;
+    fn read_collections(&self, scope: Scope, start_index: i32, limit: i32) -> Result<CollectionPage> {
+        let server_wide = scope == Scope::Server;
+        let response = self.read(Operation::LibraryCollections { scope, start_index, limit })?;
         Ok(CollectionPage {
-            items: self.session.adapter().map_collections(&response.raw_items, self.connection_id()),
+            items: self.map_collections(&response),
             total: response.total,
             has_more: response.has_more,
-            server_wide: scope == Scope::Server,
+            server_wide,
         })
+    }
+
+    fn map_collections(&self, response: &ProviderCatalogResponse) -> Vec<MediaCollection> {
+        self.session.adapter().map_collections(&response.raw_items, self.connection_id())
     }
 
     /// `None` when the version could not be read or makes no sense.
@@ -111,17 +115,12 @@ impl Library {
         let mut start_index = 0;
         loop {
             // Titles in a box set come back as that box set.
-            let query = ProviderCatalogQuery {
-                collection_scope: Scope::LibraryScan,
-                start_index,
-                limit: SCAN_PAGE_SIZE,
-                ..self.within(library_id)
-            };
-            let response = self.read(Operation::LibraryCollections, &query)?;
+            let scope = Scope::LibraryScan(library_id.to_owned());
+            let response = self.read(Operation::LibraryCollections { scope, start_index, limit: SCAN_PAGE_SIZE })?;
             if response.total > SCAN_MAX_TITLES {
                 return Ok(None);
             }
-            for found in self.session.adapter().map_collections(&response.raw_items, self.connection_id()) {
+            for found in self.map_collections(&response) {
                 if !ids.iter().any(|id| id == found.collection_id()) {
                     ids.push(found.collection_id().to_owned());
                 }
@@ -137,9 +136,8 @@ impl Library {
         }
         let mut collections = Vec::new();
         for ids in ids.chunks(ID_BATCH) {
-            let query = ProviderCatalogQuery { collection_scope: Scope::Ids, item_ids: ids.to_vec(), ..self.query() };
-            let response = self.read(Operation::LibraryCollections, &query)?;
-            collections.extend(self.session.adapter().map_collections(&response.raw_items, self.connection_id()));
+            let batch = Operation::LibraryCollections { scope: Scope::Ids(ids.to_vec()), start_index: 0, limit: 0 };
+            collections.extend(self.map_collections(&self.read(batch)?));
         }
         // Each batch came sorted by itself.
         collections.sort_by(|a, b| by_name(&a.name, &b.name));
@@ -160,15 +158,12 @@ impl Library {
         if !self.supports_collections() || collection_id.is_empty() {
             return Err(ServiceError::refused("This collection could not be found."));
         }
-        let query = ProviderCatalogQuery {
-            collection_kind: Some(kind),
+        self.read_page(Operation::CollectionItems {
+            collection_id: collection_id.to_owned(),
+            kind,
             sort_by: sort,
-            start_index: start_index.max(0),
-            cursor: cursor.to_owned(),
-            limit: limit.max(1),
-            ..self.item(collection_id)
-        };
-        self.read_page(Operation::CollectionItems, &query)
+            page: CatalogPage { start_index: start_index.max(0), cursor: cursor.to_owned(), limit: limit.max(1) },
+        })
     }
 
     /// The collections a title is part of; empty where the server cannot tell.
@@ -182,8 +177,8 @@ impl Library {
         if self.kind() == ProviderKind::Jellyfin && self.jellyfin_major().is_some_and(|major| major < JELLYFIN_SCOPED) {
             return Ok(Vec::new());
         }
-        match self.read(Operation::ItemCollections, &self.item(item_id)) {
-            Ok(response) => Ok(self.session.adapter().map_collections(&response.raw_items, self.connection_id())),
+        match self.read(Operation::ItemCollections { item_id: item_id.to_owned(), limit: 0 }) {
+            Ok(response) => Ok(self.map_collections(&response)),
             // This title is in none.
             Err(error) if error.http_status() == Some(404) => Ok(Vec::new()),
             // The route or its parameter is unknown to this server (Silo before `contains_item`).

@@ -299,6 +299,13 @@ pub(crate) fn playback_info(wire: &Value) -> PlaybackInfo {
         .find_map(|holder| subtitle_preferences(*holder))
         .unwrap_or_default();
 
+    // Only this list says which files have seek previews.
+    let has_previews = |id: &str| {
+        wire.list("versions")
+            .iter()
+            .any(|version| version.flag("trickplay_available") && version.owned("file_id") == id)
+    };
+
     let series_id = wire.owned("series_id");
     PlaybackInfo {
         // Silo keys track preferences by the series of an episode and by the movie itself; extras
@@ -320,6 +327,7 @@ pub(crate) fn playback_info(wire: &Value) -> PlaybackInfo {
                     resolved_audio_stream_index: audio.resolved_audio_stream_index,
                     ..subtitles.clone()
                 };
+                source.trickplay_available = has_previews(&source.id);
                 source
             })
             .collect(),

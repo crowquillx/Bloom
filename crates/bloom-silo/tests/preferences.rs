@@ -14,7 +14,7 @@ use bloom_models::subtitle_appearance::{
     SubtitleOutline, SubtitleShadow,
 };
 use bloom_silo::SiloProviderAdapter;
-use common::{Op, Query, body, item, metadata, parse, parsed, request};
+use common::{Op, body, item, metadata, parse, parsed, request};
 use serde_json::{Map, Value, json};
 
 // siloItemCarriesBadgeInputs
@@ -180,7 +180,7 @@ fn badge_legacy_and_admin_default_documents() {
 // siloCatalogRequestsPreferences
 #[test]
 fn badge_preference_requests() {
-    let settings = request(Op::PosterBadgeSettings, &Query::default());
+    let settings = request(&Op::PosterBadgeSettings);
     assert_eq!(settings.method, HttpMethod::Get);
     assert_eq!(settings.retry_safety, RetrySafety::Idempotent);
     let (path, query) = settings.relative_endpoint.split_once('?').unwrap();
@@ -194,14 +194,14 @@ fn badge_preference_requests() {
             .map(|key| ("keys".to_owned(), key.to_owned()))
     );
     assert_eq!(
-        request(Op::PosterBadgeDefaults, &Query::default()).relative_endpoint,
+        request(&Op::PosterBadgeDefaults).relative_endpoint,
         "/api/v2/settings/overlay-config"
     );
 
-    parsed(Op::PosterBadgeSettings, r#"{"revision":15,"items":[]}"#);
-    assert!(parse(Op::PosterBadgeSettings, r#"{"revision":15}"#).is_none());
+    parsed(&Op::PosterBadgeSettings, r#"{"revision":15,"items":[]}"#);
+    assert!(parse(&Op::PosterBadgeSettings, r#"{"revision":15}"#).is_none());
     let config = parsed(
-        Op::PosterBadgeDefaults,
+        &Op::PosterBadgeDefaults,
         r#"{"enabled":false,"quick_actions_enabled":false,"quick_actions_default":"both"}"#,
     );
     assert_eq!(config.raw_item["enabled"], false);
@@ -236,7 +236,7 @@ fn with(mut document: Value, values: &Value) -> Value {
 /// The fields and the document of an effective value.
 fn read_appearance(effective_value: &str) -> (SubtitleAppearancePatch, bool, bool, String) {
     match metadata(
-        Op::SubtitleAppearance,
+        &Op::SubtitleAppearance,
         &effective_body(effective_value, true),
     ) {
         CatalogMetadata::SubtitleAppearance {
@@ -289,15 +289,10 @@ fn subtitle_document_maps_shared_fields() {
 
 /// The document a write sends, over the one the server has.
 fn written(appearance: SubtitleAppearance, base: &str) -> Map<String, Value> {
-    let write = request(
-        Op::SetSubtitleAppearance,
-        &Query {
-            state_value: true,
-            subtitle_appearance: Some(appearance),
-            subtitle_appearance_document: base.into(),
-            ..Query::default()
-        },
-    );
+    let write = request(&Op::SetSubtitleAppearance {
+        appearance,
+        document: base.into(),
+    });
     assert_eq!(write.method, HttpMethod::Put);
     assert_eq!(
         write.relative_endpoint,
@@ -357,9 +352,9 @@ fn subtitle_responses_parse() {
 
     assert!(!read_appearance("").1);
     assert!(!read_appearance("not json").1);
-    assert!(parse(Op::SubtitleAppearance, r#"{"key":1}"#).is_none());
+    assert!(parse(&Op::SubtitleAppearance, r#"{"key":1}"#).is_none());
     // DELETE answers 204 with no body.
-    parsed(Op::SetSubtitleAppearance, "");
+    parsed(&Op::ResetSubtitleAppearance, "");
     // A value encoded into a JSON string once more still reads.
     assert_eq!(
         read_appearance(&Value::from(wire).to_string()).0,
@@ -370,7 +365,7 @@ fn subtitle_responses_parse() {
 // siloRequestsFollowTheContract
 #[test]
 fn subtitle_requests_follow_the_contract() {
-    let read = request(Op::SubtitleAppearance, &Query::default());
+    let read = request(&Op::SubtitleAppearance);
     assert_eq!(read.method, HttpMethod::Get);
     assert_eq!(
         read.relative_endpoint,
@@ -386,7 +381,7 @@ fn subtitle_requests_follow_the_contract() {
     assert_eq!(document["fontSize"], "xxlarge");
     assert_eq!(document["textOpacity"], 40);
 
-    let remove = request(Op::SetSubtitleAppearance, &Query::default());
+    let remove = request(&Op::ResetSubtitleAppearance);
     assert_eq!(remove.method, HttpMethod::Delete);
     assert!(remove.body.is_empty());
     assert_eq!(remove.retry_safety, RetrySafety::Idempotent);

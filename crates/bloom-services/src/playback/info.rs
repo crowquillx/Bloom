@@ -5,7 +5,7 @@ use bloom_http::{CancelToken, UnauthorizedPolicy};
 use bloom_jellyfin::requests;
 use bloom_models::RetryPolicy;
 use bloom_models::provider::{
-    PlaybackProviderContext, PlaybackRequest, ProviderCatalogOperation, ProviderCatalogQuery, ProviderKind, StoredTrackPreference,
+    PlaybackProviderContext, PlaybackRequest, ProviderCatalogContext, ProviderCatalogOperation, ProviderKind, StoredTrackPreference,
 };
 use bloom_models::{MediaItem, MediaRef, PlaybackInfo};
 
@@ -86,17 +86,14 @@ impl Playback {
                 self.send(&requests::mark_played(item_id, &self.account_id()), options, &CancelToken::new())
             }
             ProviderKind::Silo => {
-                let query = ProviderCatalogQuery {
-                    user_id: self.account_id(),
-                    item_id: item_id.to_owned(),
-                    state_value: true,
-                    ..ProviderCatalogQuery::default()
-                };
+                let context =
+                    ProviderCatalogContext { user_id: self.account_id(), ..ProviderCatalogContext::default() };
+                let watched = ProviderCatalogOperation::SetWatched { item_id: item_id.to_owned(), watched: true };
                 let request = self
                     .session
                     .adapter()
                     .catalog_provider()
-                    .create_request(ProviderCatalogOperation::SetWatched, &query)
+                    .create_request(watched, &context)
                     .map_err(|unsupported| ServiceError::Unsupported(unsupported.0))?;
                 let options = options().unauthorized(UnauthorizedPolicy::ExpireSession);
                 self.session.send(&options, &api_request(request))

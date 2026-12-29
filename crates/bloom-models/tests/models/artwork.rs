@@ -1,5 +1,7 @@
 use bloom_models::hero_backdrops::{MAX_BACKDROPS, refs};
-use bloom_models::{ArtworkKind, ArtworkOwnerKind, ArtworkRef, ArtworkSet, Thumbhashes};
+use bloom_models::{
+    ArtworkKind, ArtworkOwnerKind, ArtworkRef, ArtworkSet, ArtworkSources, Thumbhashes,
+};
 
 /// Keys printed by the C++ `ArtworkRef::cacheKey` under Qt 6.12. Existing image caches use them.
 #[test]
@@ -67,10 +69,10 @@ fn cache_key_is_token_free_and_round_trips() {
     }
 }
 
-// One test, because clearing the process-wide sources would disturb another.
 #[test]
-fn transient_sources_follow_the_image_until_cleared() {
-    let artwork = |index: i32| {
+fn sources_follow_the_image_until_cleared() {
+    let sources = ArtworkSources::default();
+    let artwork = |index: usize| {
         ArtworkRef::new(
             "sources",
             format!("item-{index}"),
@@ -78,25 +80,48 @@ fn transient_sources_follow_the_image_until_cleared() {
             "t",
         )
     };
-    let url = |index: i32| {
+    let url = |index: usize| {
         format!("https://images.example.test/item-{index}.webp?X-Amz-Signature=transient")
     };
     let first = artwork(0)
         .with_owner(ArtworkOwnerKind::Person)
         .with_source_url(url(0));
-    for index in 1..1024 {
-        let _ = artwork(index).with_source_url(url(index));
+    sources.remember([&first]);
+    for index in 1..ArtworkSources::REMEMBERED {
+        sources.remember([&artwork(index).with_source_url(url(index))]);
     }
     // Read back from a cache key at another width, the reference still finds its URL.
     let adjusted = ArtworkRef::from_cache_key(&first.clone().with_width(640).cache_key()).unwrap();
     assert_eq!(adjusted.requested_width, 640);
     assert_eq!(adjusted.owner_kind, ArtworkOwnerKind::Person);
-    assert_eq!(adjusted.source_url(), Some(url(0)));
+    assert_eq!(sources.url_of(&adjusted), Some(url(0)));
     // Another owner or tag is another image.
-    assert_eq!(artwork(0).source_url(), None);
+    assert_eq!(sources.url_of(&artwork(0)), None);
+    // Its own URL comes first, and a later one replaces the remembered one.
+    assert_eq!(
+        sources.url_of(&first.clone().with_source_url("own")),
+        Some("own".into())
+    );
+    sources.remember([&artwork(1).with_source_url("later")]);
+    assert_eq!(sources.url_of(&artwork(1)), Some("later".into()));
+    assert!(!format!("{sources:?}").contains("Signature"));
 
-    ArtworkRef::clear_transient_source_urls();
-    assert_eq!(adjusted.source_url(), None);
+    // The oldest go when many more follow.
+    for index in 0..2 * ArtworkSources::REMEMBERED {
+        sources.remember([&artwork(10_000 + index).with_source_url(url(index))]);
+    }
+    assert_eq!(sources.url_of(&adjusted), None);
+    assert!(
+        sources
+            .url_of(&artwork(10_000 + ArtworkSources::REMEMBERED))
+            .is_some()
+    );
+
+    sources.clear();
+    assert_eq!(
+        sources.url_of(&artwork(10_000 + ArtworkSources::REMEMBERED)),
+        None
+    );
 }
 
 fn backdrop(item: &str, index: i32, tag: &str) -> ArtworkRef {

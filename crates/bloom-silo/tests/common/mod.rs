@@ -5,26 +5,32 @@
 use bloom_models::http::Headers;
 use bloom_models::media::MediaItem;
 use bloom_models::provider::{
-    CatalogMetadata, CatalogProvider, ProviderAdapter, ProviderCatalogOperation,
-    ProviderCatalogQuery, ProviderCatalogRequest, ProviderCatalogResponse,
+    CatalogMetadata, CatalogProvider, LibraryQuery, ProviderAdapter, ProviderCatalogContext,
+    ProviderCatalogOperation, ProviderCatalogRequest, ProviderCatalogResponse,
 };
 use bloom_silo::{SiloCatalogProvider, SiloProviderAdapter};
 use serde_json::Value;
 
 pub type Op = ProviderCatalogOperation;
-pub type Query = ProviderCatalogQuery;
+pub type Query = LibraryQuery;
+
+pub fn items(query: &Query) -> Op {
+    Op::Items(Box::new(query.clone()))
+}
 
 /// The request of a supported operation.
-pub fn request(operation: Op, query: &Query) -> ProviderCatalogRequest {
+#[track_caller]
+pub fn request(operation: &Op) -> ProviderCatalogRequest {
     SiloCatalogProvider::new()
-        .create_request(operation, query)
+        .create_request(operation.clone(), &ProviderCatalogContext::default())
         .unwrap_or_else(|reason| panic!("{operation:?}: {reason}"))
 }
 
 /// Asserts that an operation is refused, with a reason.
 #[track_caller]
-pub fn refused(operation: Op, query: &Query) {
-    match SiloCatalogProvider::new().create_request(operation, query) {
+pub fn refused(operation: &Op) {
+    let context = ProviderCatalogContext::default();
+    match SiloCatalogProvider::new().create_request(operation.clone(), &context) {
         Ok(request) => panic!("{operation:?} is supported: {}", request.relative_endpoint),
         Err(reason) => assert!(!reason.0.trim().is_empty()),
     }
@@ -59,20 +65,20 @@ pub fn parameter(request: &ProviderCatalogRequest, name: &str) -> Option<String>
         .map(|(_, value)| value.into_owned())
 }
 
-pub fn parse(operation: Op, wire: &str) -> Option<ProviderCatalogResponse> {
+pub fn parse(operation: &Op, wire: &str) -> Option<ProviderCatalogResponse> {
     SiloCatalogProvider::new()
-        .parse_response(operation, wire.as_bytes(), &Headers::default())
+        .parse_response(operation.clone(), wire.as_bytes(), &Headers::default())
         .ok()
 }
 
 /// The response of a body the operation accepts.
 #[track_caller]
-pub fn parsed(operation: Op, wire: &str) -> ProviderCatalogResponse {
+pub fn parsed(operation: &Op, wire: &str) -> ProviderCatalogResponse {
     parse(operation, wire).unwrap_or_else(|| panic!("{operation:?} refuses the body"))
 }
 
 #[track_caller]
-pub fn metadata(operation: Op, wire: &str) -> CatalogMetadata {
+pub fn metadata(operation: &Op, wire: &str) -> CatalogMetadata {
     parsed(operation, wire).metadata
 }
 

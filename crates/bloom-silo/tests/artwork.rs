@@ -3,7 +3,7 @@
 
 mod common;
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use bloom_models::artwork::{ArtworkKind, ArtworkOwnerKind, ArtworkRef};
 use bloom_models::hero_backdrops::{self, MAX_BACKDROPS};
@@ -48,7 +48,7 @@ fn refreshed(reference: &ArtworkRef, route: &str, answer: Value) -> Option<Strin
         answer,
         ..Session::default()
     };
-    let request = SiloArtworkProvider::new(&session).refresh_artwork(reference);
+    let request = SiloArtworkProvider::new(&session, Arc::default()).refresh_artwork(reference);
     assert_eq!(*session.reads.lock().unwrap(), [route]);
     request.map(|request| request.url.to_string())
 }
@@ -192,7 +192,7 @@ fn each_owner_refreshes_from_its_own_read() {
     // No route reads one collection.
     let session = Session::default();
     let collection = reference("c1", ArtworkKind::Primary, ArtworkOwnerKind::Collection);
-    let provider = SiloArtworkProvider::new(&session);
+    let provider = SiloArtworkProvider::new(&session, Arc::default());
     assert_eq!(provider.refresh_artwork(&collection), None);
     assert!(session.reads.lock().unwrap().is_empty());
 }
@@ -201,7 +201,7 @@ fn each_owner_refreshes_from_its_own_read() {
 #[test]
 fn artwork_without_a_session_resolves_nothing() {
     let session = Session::default();
-    let provider = SiloArtworkProvider::new(&session);
+    let provider = SiloArtworkProvider::new(&session, Arc::default());
     let elsewhere = ArtworkRef::new("other", "movie-1", ArtworkKind::Primary, "")
         .with_source_url("https://silo.example.test/p.webp");
     assert_eq!(provider.resolve_artwork(&elsewhere), None);
@@ -217,7 +217,7 @@ fn artwork_without_a_session_resolves_nothing() {
 #[test]
 fn authorization_stays_on_the_server() {
     let session = Session::default();
-    let provider = SiloArtworkProvider::new(&session);
+    let provider = SiloArtworkProvider::new(&session, Arc::default());
     let resolve = |source: &str| {
         let reference =
             ArtworkRef::new("silo", "movie-1", ArtworkKind::Primary, "").with_source_url(source);
@@ -239,4 +239,63 @@ fn authorization_stays_on_the_server() {
     for refused in ["file:///etc/passwd", "https://user:pw@s3.example/p.jpg"] {
         assert!(resolve(refused).is_none(), "{refused}");
     }
+}
+
+/// A reference read back from a disk cache has no address of its own. The one a fresh read of the same
+/// image supplied is found, until the session that signed it ends.
+#[test]
+fn a_stored_reference_finds_the_address_of_a_fresh_read() {
+    let session = Session::default();
+    let adapter = SiloProviderAdapter::new();
+    let provider = SiloArtworkProvider::new(&session, adapter.artwork_sources().unwrap().clone());
+    let card = json!({
+        "content_id": "movie-1", "type": "movie", "title": "Movie",
+        "poster_url": "https://silo.example.test/img/p.webp?sig=a",
+        "cast": [{"person_id": "person-1", "name": "Someone", "photo_url": "/img/face.webp?sig=b"}],
+        "versions": [{"file_id": "file-1", "chapters": [
+            {"start_seconds": 0.0, "thumbnail_url": "/img/chapter.webp?sig=c"},
+        ]}],
+    });
+    let item = adapter.map_media_item(&card, "silo").unwrap();
+    let images = [
+        item.artwork.primary.clone().unwrap(),
+        item.people[0].artwork.clone().unwrap(),
+        item.versions[0].chapters[0].artwork.clone().unwrap(),
+    ];
+    let stored =
+        images.map(|image| ArtworkRef::from_cache_key(&image.with_width(640).cache_key()).unwrap());
+    let queries = stored.each_ref().map(|image| {
+        assert_eq!(image.source_url(), None);
+        provider
+            .resolve_artwork(image)
+            .unwrap()
+            .url
+            .query()
+            .unwrap()
+            .to_owned()
+    });
+    assert_eq!(queries, ["sig=a", "sig=b", "sig=c"]);
+    assert!(!format!("{adapter:?}").contains("sig="));
+
+    adapter.artwork_sources().unwrap().clear();
+    assert!(
+        stored
+            .iter()
+            .all(|image| provider.resolve_artwork(image).is_none())
+    );
+}
+
+/// Renewed once, the next request for the image does not read its owner again.
+#[test]
+fn a_renewed_address_is_remembered() {
+    let session = Session {
+        answer: json!({"content_id": "movie-1", "poster_url": "https://silo.example.test/img/p.webp?sig=new"}),
+        ..Session::default()
+    };
+    let provider = SiloArtworkProvider::new(&session, Arc::default());
+    let poster = ArtworkRef::new("silo", "movie-1", ArtworkKind::Primary, "t");
+    assert_eq!(provider.resolve_artwork(&poster), None);
+    let renewed = provider.refresh_artwork(&poster);
+    assert!(renewed.is_some());
+    assert_eq!(provider.resolve_artwork(&poster.with_width(320)), renewed);
 }

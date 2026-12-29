@@ -10,175 +10,415 @@ use crate::letter_index::LetterIndex;
 use crate::library::{FilterOptions, LibraryFilter, LibrarySort, SortOrder};
 use crate::requests::{
     BrowseCategory, BrowseKind, BrowseSort, DiscoverRow, DiscoveryItem, LayoutRow, RequestDetail,
-    RequestFeatures, RequestItem, RequestMediaType,
+    RequestFeatures, RequestItem, RequestMediaType, RequestTitle,
 };
 use crate::secret::Secret;
 use crate::shuffle::ShuffleScopeKind;
 use crate::subtitle_appearance::{SubtitleAppearance, SubtitleAppearancePatch};
 
-/// Every catalog read and write. A provider that lacks one answers [`UnsupportedOperation`].
+/// Every catalog read and write, with what it needs. A provider that lacks one answers
+/// [`UnsupportedOperation`].
 ///
 /// "Holds" below says what `raw_items` or `raw_item` of the response carries; "answers" names the
-/// [`CatalogMetadata`] variant.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// [`CatalogMetadata`] variant. A `limit` of 0 asks for the provider's default.
+#[derive(Clone, Debug, PartialEq)]
 pub enum ProviderCatalogOperation {
     Views,
-    Items,
+    /// One page of a library.
+    Items(Box<LibraryQuery>),
+    Seasons {
+        series_id: String,
+    },
+    Episodes {
+        season_id: String,
+    },
     /// Answers in `filters`.
-    FilterOptions,
-    NextUp,
+    FilterOptions {
+        library_id: String,
+        /// Canonical type names, as in [`LibraryQuery::include_item_types`].
+        item_types: Vec<String>,
+        recursive: bool,
+        facet: FilterFacet,
+    },
+    /// The next episodes to watch.
+    NextUp {
+        /// Also offer series the viewer finished, and leave out series last watched before the
+        /// cutoff ([`super::ProviderCapability::NextUpOptions`]).
+        rewatching: bool,
+        cutoff: Option<Date>,
+    },
     /// Movies and episodes stopped part-way, most recently played first (Jellyfin). Providers that
     /// fold them into Next Up, such as Silo's Home layout, do not support it.
-    ResumeItems,
-    LatestMedia,
-    HomeBackdrops,
-    ScreensaverItems,
-    Item,
-    Chapters,
-    ResolveLibrary,
-    SimilarItems,
-    NextUnplayedEpisode,
-    /// `state_value` sets or clears.
-    SetWatched,
-    SetFavorite,
-    Search,
-    RandomItems,
-    HeroItems,
-    HeroOverviews,
-    Versions,
+    ResumeItems {
+        limit: i32,
+    },
+    /// What a library got last.
+    LatestMedia {
+        library_id: String,
+    },
+    HomeBackdrops(BackdropPage),
+    ScreensaverItems {
+        limit: i32,
+    },
+    Item {
+        item_id: String,
+        /// Jellyfin's `Fields`; empty for what a detail page shows.
+        fields: Vec<String>,
+    },
+    Chapters {
+        item_id: String,
+    },
+    /// Holds the ancestors of an item, its library among them.
+    ResolveLibrary {
+        item_id: String,
+    },
+    SimilarItems {
+        item_id: String,
+        limit: i32,
+    },
+    NextUnplayedEpisode {
+        series_id: String,
+    },
+    SetWatched {
+        item_id: String,
+        watched: bool,
+    },
+    SetFavorite {
+        item_id: String,
+        favorite: bool,
+    },
+    /// Movies and series by name.
+    Search {
+        term: String,
+        /// Empty for every library.
+        library_id: String,
+        limit: i32,
+    },
+    RandomItems {
+        limit: i32,
+    },
+    /// Random movies and series for the Home hero.
+    HeroItems {
+        /// Empty for every library.
+        library_id: String,
+        limit: i32,
+        unwatched_only: bool,
+    },
+    HeroOverviews {
+        series_id: String,
+    },
+    Versions {
+        item_id: String,
+    },
     /// Answers `ThemeSongs`.
-    ThemeSongs,
+    ThemeSongs {
+        item_id: String,
+    },
     /// Answers `Allowed`.
     ThemeSongsCapability,
     /// Answers `ThemeSongPlayback`.
-    ThemeSongPlayback,
+    ThemeSongPlayback {
+        /// The title that owns the song, as `ThemeSongs` answered it.
+        owner_id: String,
+        theme_id: String,
+    },
     /// The viewer's poster badge preferences, and the server-wide defaults.
     PosterBadgeSettings,
     PosterBadgeDefaults,
-    /// The profile's Home rows (Silo). Holds one object per row with `id`, `title`, `section_type`
-    /// and wire `items`, in layout order. Answers `HomeSections`.
-    HomeSections,
+    /// The profile's Home rows (Silo). Answers `HomeSections`.
+    HomeSections {
+        /// The most cards per row. Only servers whose `HomeCapabilities` name a maximum take one.
+        card_limit: Option<i32>,
+    },
     /// The Home layout's capability document (Silo). Answers `HomeCapabilities`.
     HomeCapabilities,
-    Watchlist,
-    SetWatchlist,
+    Watchlist {
+        cursor: String,
+        limit: i32,
+    },
+    SetWatchlist {
+        item_id: String,
+        in_watchlist: bool,
+    },
     /// Whether the profile may mark titles "Not interested" (Silo). Answers `Allowed`.
     NotInterestedCapability,
-    SetNotInterested,
-    /// Episodes to air. Silo: the viewer's local days from `calendar_start` through 30 days later,
-    /// narrowed by `calendar_filter`. Jellyfin: one page of episodes premiering from yesterday on.
-    /// Holds one wire airing per entry. Answers `UpcomingAirings`.
-    UpcomingAirings,
+    SetNotInterested {
+        item_id: String,
+        not_interested: bool,
+    },
+    /// Episodes to air. Silo: the viewer's local days from `start` through 30 days later, narrowed
+    /// by `filter`. Jellyfin: one page of episodes premiering from yesterday on. Holds one wire
+    /// airing per entry. Answers `UpcomingAirings`.
+    UpcomingAirings {
+        /// The first local day.
+        start: Date,
+        /// The viewer's IANA zone, which the days are reckoned in.
+        time_zone_id: String,
+        /// The provider's preset (Silo: `following`, `trending`, `everything`); empty for its
+        /// default.
+        filter: String,
+        start_index: i32,
+        limit: i32,
+    },
     /// The viewer's request capability (Silo). Answers `RequestFeatures`.
     MediaRequestStatus,
-    /// Answers `RequestSearch`.
-    MediaRequestSearch,
+    /// Answers `RequestSearch`. Pages count from 1.
+    MediaRequestSearch {
+        term: String,
+        page: i32,
+    },
     /// Answers `RequestDetail`.
-    MediaRequestDetail,
+    MediaRequestDetail(RequestTitle),
     /// Answers `RequestCreated`.
-    CreateMediaRequest,
+    CreateMediaRequest {
+        title: Box<DiscoveryItem>,
+        /// Empty for the provider's default.
+        seasons: Vec<i32>,
+    },
     /// Answers `Discover`.
     MediaRequestDiscover,
-    /// Answers `DiscoverRow`.
-    MediaRequestDiscoverSection,
+    /// A page of the row `key`. Answers `DiscoverRow`.
+    MediaRequestDiscoverSection {
+        key: String,
+        page: i32,
+    },
     /// The viewer's own requests. Answers `RequestList`.
-    MediaRequestList,
-    /// Cancels `item_id`. Answers `RequestCancelled`.
-    CancelMediaRequest,
-    SetMediaRequestFollow,
+    MediaRequestList {
+        cursor: String,
+        limit: i32,
+    },
+    /// Answers `RequestCancelled`.
+    CancelMediaRequest {
+        request_id: String,
+    },
+    SetMediaRequestFollow {
+        title: RequestTitle,
+        following: bool,
+    },
     /// Keeps a title the library lacks on the watchlist.
-    SetWatchlistTitle,
-    /// The genres, studios or networks to browse (`browse_kind`). Answers `BrowseCategories`.
-    MediaRequestBrowseCategories,
+    SetWatchlistTitle {
+        title: RequestTitle,
+        listed: bool,
+    },
+    /// The genres, studios or networks to browse. Answers `BrowseCategories`.
+    MediaRequestBrowseCategories(BrowseKind),
     /// One page of a browsed category. Answers `DiscoverRow`.
-    MediaRequestBrowse,
+    MediaRequestBrowse {
+        kind: BrowseKind,
+        id: String,
+        media_type: RequestMediaType,
+        sort: BrowseSort,
+        page: i32,
+    },
     /// A title's local extras and trailers (Jellyfin). Silo returns extras in the item detail and
     /// supports neither.
-    SpecialFeatures,
-    LocalTrailers,
-    /// One person (`item_id`).
-    Person,
-    /// Their movies and series, newest first, paged by `start_index` or `cursor`.
-    PersonItems,
-    /// People whose name matches `search_term`.
-    PersonSearch,
-    /// The rows a profile curates for the library `parent_id` (Silo); `limit` caps each row's
-    /// cards. Holds one object per row with `id`, `title`, `section_type`, `featured`,
-    /// `total_count`, `has_more` and movie and series `items`. Empty rows are gone.
-    LibrarySections,
-    /// Every card of one row (`parent_id` library, `item_id` section).
-    LibrarySectionItems,
+    SpecialFeatures {
+        item_id: String,
+    },
+    LocalTrailers {
+        item_id: String,
+    },
+    Person {
+        person_id: String,
+    },
+    /// Their movies and series, newest first.
+    PersonItems {
+        person_id: String,
+        page: CatalogPage,
+    },
+    /// People whose name matches.
+    PersonSearch {
+        term: String,
+        limit: i32,
+    },
+    /// The rows a profile curates for a library (Silo). Answers `LibrarySections`.
+    LibrarySections {
+        library_id: String,
+        /// As in `HomeSections`.
+        card_limit: Option<i32>,
+    },
+    /// Every card of one of those rows.
+    LibrarySectionItems {
+        library_id: String,
+        section_id: String,
+    },
     /// The search capability document (Silo). Answers `SearchCapabilities`. Providers that need no
     /// capability for these features do not support it.
     CatalogSearchCapabilities,
     /// Where each letter starts in a title-ordered library query with the query's filters.
     /// Answers `Letters`. Unsupported for other sorts, and on Silo with a search term.
-    LibraryLetters,
+    LibraryLetters(Box<LibraryQuery>),
     /// How many titles `LibraryLetters` would index (`total`), read first by providers that build
     /// the index from the whole list (Jellyfin), so a large library is never downloaded.
-    LibraryLetterCount,
-    /// Personalised movie rows of the library `parent_id`: at most `limit` rows of
-    /// `recommendation_item_limit` cards (Jellyfin). Holds one object per row with
-    /// `recommendationType`, `baselineItemName`, `categoryId` and wire `items`.
-    MovieRecommendations,
-    /// Which of `item_ids` lie in the library `parent_id` (Jellyfin). Holds `{"itemId"}` objects.
-    LibraryMembership,
+    LibraryLetterCount(Box<LibraryQuery>),
+    /// Personalised movie rows of a library (Jellyfin). Answers `MovieRecommendations`.
+    MovieRecommendations {
+        library_id: String,
+        rows: i32,
+        cards_per_row: i32,
+    },
+    /// Which of the items lie in the library (Jellyfin). Answers `LibraryMembership`.
+    LibraryMembership {
+        library_id: String,
+        item_ids: Vec<String>,
+    },
     /// The server's public identity (Jellyfin). Answers `ServerInfo`.
     ServerInfo,
-    /// Hides one Home card (`state_value` true) or shows it again on `home_surface`: Continue
-    /// Watching needs `progress_updated_at`, Next Up needs `series_id` (Silo).
-    SetHomeDismissal,
-    /// Zeroes the resume position of `item_id` without changing its played state (Jellyfin).
-    ClearResumePosition,
+    /// Hides one Home card or shows it again (Silo).
+    SetHomeDismissal {
+        item_id: String,
+        card: HomeCard,
+        dismissed: bool,
+    },
+    /// Zeroes the resume position without changing the played state (Jellyfin).
+    ClearResumePosition {
+        item_id: String,
+    },
     /// The subtitle look that applies to the profile on this device (Silo). Answers
     /// `SubtitleAppearance`.
     SubtitleAppearance,
-    /// Writes (`state_value` true) or removes this device's override.
-    SetSubtitleAppearance,
-    /// Titles recommended because the viewer watched `item_id`, without what they watched or rated
+    /// Writes this device's override. Answers `SubtitleAppearance`.
+    SetSubtitleAppearance {
+        appearance: SubtitleAppearance,
+        /// The document the last read answered, so fields Bloom does not map survive a write.
+        document: String,
+    },
+    /// Removes this device's override.
+    ResetSubtitleAppearance,
+    /// Titles recommended because the viewer watched one, without what they watched or rated
     /// since (Silo). Elsewhere callers read `SimilarItems`.
-    BecauseWatched,
-    /// Sets the viewer's rating of `item_id` to `rating_value`, or clears it with 0: 1 to 5 stars,
-    /// or 1 and -1 for like and dislike.
-    SetUserRating,
+    BecauseWatched {
+        item_id: String,
+        limit: i32,
+    },
+    /// Sets the viewer's rating, or clears it with 0: 1 to 5 stars, or 1 and -1 for like and
+    /// dislike.
+    SetUserRating {
+        item_id: String,
+        rating: i32,
+    },
     /// One page of what the viewer watched, most recent first. Silo pages its own history by
     /// cursor (a page may be short or empty while more remain) and rolls episodes up into series.
     /// Jellyfin reads one library by last play. Holds movie, series and episode cards.
-    WatchHistory,
-    /// Hides `item_id`, and a series' episodes with it, from the history (Silo). Never replayed.
-    RemoveFromWatchHistory,
-    /// Up to `limit` taste picks (Silo). Answers `WatchTonight`.
-    WatchTonight,
+    WatchHistory {
+        /// Empty on Silo, whose history has no libraries.
+        library_id: String,
+        page: CatalogPage,
+    },
+    /// Hides a title, and a series' episodes with it, from the history (Silo). Never replayed.
+    RemoveFromWatchHistory {
+        item_id: String,
+    },
+    /// Taste picks (Silo). Answers `WatchTonight`.
+    WatchTonight {
+        limit: i32,
+    },
     /// Whether the profile may keep server shuffles, and over what (Silo). Answers
     /// `ShuffleCapability`.
     ShuffleCapability,
-    /// Server shuffles: start one over `shuffle_scope` and `parent_id`, read one (`shuffle_id`),
-    /// move it on after the item that finished or replace its announced next item (both
-    /// `shuffle_content_id`), and stop it. Holds the wire shuffle with `current` and `next` cards.
-    CreateShuffle,
-    GetShuffle,
-    AdvanceShuffle,
-    SkipShuffleItem,
-    DeleteShuffle,
-    /// A random page of the movies and episodes under `parent_id` and `shuffle_scope`, for a
-    /// shuffle Bloom keeps itself (Jellyfin). `total` is the scope's size.
-    ShuffleItems,
-    /// The collections `collection_scope` covers, paged by `start_index` and `limit`. A provider
-    /// that answers the whole list sets no `has_more`.
-    LibraryCollections,
-    /// One collection's titles (`item_id`, `collection_kind`) in `sort_by` order.
-    CollectionItems,
-    /// The collections that hold the title `item_id`.
-    ItemCollections,
+    /// The server shuffle operations hold the wire shuffle with `current` and `next` cards.
+    CreateShuffle {
+        scope: ShuffleScopeKind,
+        scope_id: String,
+    },
+    GetShuffle {
+        shuffle_id: String,
+    },
+    /// Moves on after the item that finished.
+    AdvanceShuffle {
+        shuffle_id: String,
+        finished_id: String,
+    },
+    /// Replaces the announced next item.
+    SkipShuffleItem {
+        shuffle_id: String,
+        next_id: String,
+    },
+    DeleteShuffle {
+        shuffle_id: String,
+    },
+    /// A random page of the movies and episodes of a scope, for a shuffle Bloom keeps itself
+    /// (Jellyfin). `total` is the scope's size.
+    ShuffleItems {
+        scope: ShuffleScopeKind,
+        scope_id: String,
+        limit: i32,
+    },
+    /// Collections. A provider that answers the whole list at once ignores the page and sets no
+    /// `has_more`.
+    LibraryCollections {
+        scope: ProviderCollectionScope,
+        start_index: i32,
+        limit: i32,
+    },
+    /// One collection's titles.
+    CollectionItems {
+        collection_id: String,
+        kind: CollectionKind,
+        /// Library order, title or release date.
+        sort_by: LibrarySort,
+        page: CatalogPage,
+    },
+    /// The collections that hold a title.
+    ItemCollections {
+        item_id: String,
+        limit: i32,
+    },
     /// The image capability document (Silo). Answers `ImageCapabilities`.
     ImageCapabilities,
     /// Whether the profile has favorited anything (Silo). Answers `TasteSeedFavorites`.
     TasteSeedFavorites,
-    /// One page of titles to pick from, most recognizable first, by cursor (`limit` at most 60).
-    TasteSeedItems,
-    /// Records `item_ids` (1 to 200) as favorites and queues a taste refresh. Never replayed.
-    /// Answers `TasteSeedSubmitted`.
-    SubmitTasteSeed,
+    /// One page of titles to pick from, most recognizable first (`limit` at most 60).
+    TasteSeedItems {
+        cursor: String,
+        limit: i32,
+    },
+    /// Records 1 to 200 titles as favorites and queues a taste refresh. Never replayed. Answers
+    /// `TasteSeedSubmitted`.
+    SubmitTasteSeed {
+        item_ids: Vec<String>,
+    },
+}
+
+impl ProviderCatalogOperation {
+    /// The operation without what it carries, for logs: titles, search terms and IDs say what the
+    /// viewer watches.
+    pub fn name(&self) -> String {
+        let whole = format!("{self:?}");
+        let end = whole.find(|letter: char| !letter.is_ascii_alphanumeric());
+        whole[..end.unwrap_or(whole.len())].to_owned()
+    }
+}
+
+/// Where a page of a list starts. Each provider pages by the one it knows: Jellyfin by index, Silo
+/// by the cursor the page before it answered.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CatalogPage {
+    pub start_index: i32,
+    pub cursor: String,
+    pub limit: i32,
+}
+
+/// A Home card as a dismissal names it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HomeCard {
+    ContinueWatching {
+        /// The card's stamp exactly as the server sent it. Only hiding needs it.
+        progress_updated_at: String,
+    },
+    NextUp {
+        /// Only hiding needs it.
+        series_id: String,
+    },
+}
+
+impl HomeCard {
+    pub fn surface(&self) -> HomeSurface {
+        match self {
+            Self::ContinueWatching { .. } => HomeSurface::ContinueWatching,
+            Self::NextUp { .. } => HomeSurface::NextUp,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -189,20 +429,41 @@ pub enum ProviderCatalogRetrySafety {
 }
 
 /// What a `LibraryCollections` read covers.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProviderCollectionScope {
-    /// Collections with titles of `parent_id`, as the server scopes them (Silo; Jellyfin 12+).
-    #[default]
-    Library,
-    /// One page of the library's titles collapsed into their box sets, which the caller filters to
-    /// box sets (Jellyfin before 12, whose box set query ignores the library).
-    LibraryScan,
-    /// The collections in `item_ids`.
-    Ids,
+    /// Collections with titles of this library, as the server scopes them (Silo; Jellyfin 12+).
+    Library(String),
+    /// This library's titles collapsed into their box sets, which the caller filters to box sets
+    /// (Jellyfin before 12, whose box set query ignores the library).
+    LibraryScan(String),
+    /// The collections with these IDs.
+    Ids(Vec<String>),
     /// Every collection on the server.
     Server,
 }
 
+/// Which titles with backdrops a `HomeBackdrops` read answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BackdropPage {
+    Random {
+        limit: i32,
+    },
+    /// All of them by name, a page from this index.
+    From {
+        start_index: i32,
+    },
+}
+
+/// Which names a `FilterOptions` read answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FilterFacet {
+    /// Everything the provider lists in one answer.
+    All,
+    Genres,
+    Studios,
+}
+
+/// A filter that is off, or asks for one of two states.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ProviderCatalogTriState {
     #[default]
@@ -230,26 +491,16 @@ named_enum! {
     }
 }
 
-/// The parameters of every operation; each reads the ones its documentation names.
+/// The titles of a library that match every filter.
 #[derive(Clone, Debug, PartialEq)]
-pub struct ProviderCatalogQuery {
-    pub user_id: String,
-    pub item_id: String,
-    pub parent_id: String,
-    pub series_id: String,
-    pub exclude_item_id: String,
-    pub theme_id: String,
-    pub item_ids: Vec<String>,
-    pub parent_ids: Vec<String>,
-    pub series_ids: Vec<String>,
-
+pub struct LibraryQuery {
+    /// Empty for every library.
+    pub library_id: String,
     pub start_index: i32,
-    /// 0 for the provider's default.
     pub limit: i32,
-    /// `MovieRecommendations`: cards per row.
-    pub recommendation_item_limit: i32,
-    pub snapshot: Option<String>,
+    /// Continues a page the server answered with one; wins over `start_index`.
     pub cursor: String,
+    /// The window `start_index` counts in, for servers that name one.
     pub window_cursor: String,
     pub search_term: String,
     pub genres: Vec<String>,
@@ -262,87 +513,25 @@ pub struct ProviderCatalogQuery {
     pub years: Vec<i32>,
     pub series_status: Option<SeriesStatusFilter>,
     pub resolution: Option<ResolutionFilter>,
-    pub sort_by: LibrarySort,
-    pub sort_order: SortOrder,
-    /// Canonical type names (`Movie`, `Series`, `Episode`, ...).
-    pub include_item_types: Vec<String>,
-    pub fields: Vec<String>,
-    pub filter_facet: String,
-
-    /// Next Up: also offer series the viewer finished, and leave out series last watched before
-    /// the cutoff ([`super::ProviderCapability::NextUpOptions`]).
-    pub next_up_rewatching: bool,
-    pub next_up_cutoff: Option<Date>,
-
-    // Media requests.
-    pub request_media_type: Option<RequestMediaType>,
-    pub tmdb_id: i64,
-    /// A 1-based provider page.
-    pub page: i32,
-    /// A Discover row.
-    pub section_key: String,
-    /// Empty for the provider's default.
-    pub request_seasons: Vec<i32>,
-    /// The title a request body describes.
-    pub request_media: Option<DiscoveryItem>,
-    pub browse_kind: Option<BrowseKind>,
-    pub browse_id: String,
-    pub browse_sort: BrowseSort,
-
-    /// The first local day of the calendar window.
-    pub calendar_start: Option<Date>,
-    /// The viewer's IANA zone, which the days are reckoned in.
-    pub time_zone_id: String,
-    /// The provider's preset (Silo: `following`, `trending`, `everything`); empty for its default.
-    pub calendar_filter: String,
-
-    pub home_surface: Option<HomeSurface>,
-    /// The card's stamp exactly as the server sent it.
-    pub progress_updated_at: String,
-
-    pub subtitle_appearance: Option<SubtitleAppearance>,
-    /// The document the last read answered, so fields Bloom does not map survive a write.
-    pub subtitle_appearance_document: String,
-
-    pub shuffle_scope: Option<ShuffleScopeKind>,
-    pub shuffle_id: String,
-    /// The card an advance or a skip is anchored on.
-    pub shuffle_content_id: String,
-
-    pub collection_kind: Option<CollectionKind>,
-    pub collection_scope: ProviderCollectionScope,
-
     pub watched: ProviderCatalogTriState,
     pub favorite: ProviderCatalogTriState,
+    pub sort_by: LibrarySort,
+    pub sort_order: SortOrder,
+    /// Canonical type names (`Movie`, `Series`, ...).
+    pub include_item_types: Vec<String>,
     pub recursive: bool,
+    /// Jellyfin's `Fields`; empty for what a grid shows.
+    pub fields: Vec<String>,
+    /// Ask for media sources and paths as well.
     pub include_heavy_fields: bool,
-    pub unwatched_only: bool,
-    /// What a `Set...` operation sets.
-    pub state_value: bool,
-    pub rating_value: i32,
-
-    /// Send `etag` and `last_modified` as validators.
-    pub use_cache_validation: bool,
-    pub etag: String,
-    pub last_modified: String,
 }
 
-impl Default for ProviderCatalogQuery {
+impl Default for LibraryQuery {
     fn default() -> Self {
         Self {
-            user_id: String::new(),
-            item_id: String::new(),
-            parent_id: String::new(),
-            series_id: String::new(),
-            exclude_item_id: String::new(),
-            theme_id: String::new(),
-            item_ids: Vec::new(),
-            parent_ids: Vec::new(),
-            series_ids: Vec::new(),
+            library_id: String::new(),
             start_index: 0,
             limit: 0,
-            recommendation_item_limit: 0,
-            snapshot: None,
             cursor: String::new(),
             window_cursor: String::new(),
             search_term: String::new(),
@@ -356,46 +545,26 @@ impl Default for ProviderCatalogQuery {
             years: Vec::new(),
             series_status: None,
             resolution: None,
+            watched: ProviderCatalogTriState::Any,
+            favorite: ProviderCatalogTriState::Any,
             sort_by: LibrarySort::LibraryOrder,
             sort_order: SortOrder::Unspecified,
             include_item_types: Vec::new(),
-            fields: Vec::new(),
-            filter_facet: String::new(),
-            next_up_rewatching: false,
-            next_up_cutoff: None,
-            request_media_type: None,
-            tmdb_id: 0,
-            page: 0,
-            section_key: String::new(),
-            request_seasons: Vec::new(),
-            request_media: None,
-            browse_kind: None,
-            browse_id: String::new(),
-            browse_sort: BrowseSort::Popularity,
-            calendar_start: None,
-            time_zone_id: String::new(),
-            calendar_filter: String::new(),
-            home_surface: None,
-            progress_updated_at: String::new(),
-            subtitle_appearance: None,
-            subtitle_appearance_document: String::new(),
-            shuffle_scope: None,
-            shuffle_id: String::new(),
-            shuffle_content_id: String::new(),
-            collection_kind: None,
-            collection_scope: ProviderCollectionScope::Library,
-            watched: ProviderCatalogTriState::Any,
-            favorite: ProviderCatalogTriState::Any,
             recursive: false,
+            fields: Vec::new(),
             include_heavy_fields: true,
-            unwatched_only: false,
-            state_value: false,
-            rating_value: 0,
-            use_cache_validation: false,
-            etag: String::new(),
-            last_modified: String::new(),
         }
     }
+}
+
+/// Who asks. What for is in the [`ProviderCatalogOperation`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProviderCatalogContext {
+    /// The account. Jellyfin names it in every request; Silo knows it from the token.
+    pub user_id: String,
+    /// Validators of the answer the caller still holds; empty for none.
+    pub etag: String,
+    pub last_modified: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -407,7 +576,7 @@ pub struct ProviderCatalogRequest {
     pub extra_headers: Headers,
 }
 
-/// The provider cannot serve this operation with this query; nothing is sent.
+/// The provider cannot serve this operation as asked; nothing is sent.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UnsupportedOperation(pub String);
 
@@ -460,6 +629,33 @@ pub struct ProviderCatalogResponse {
     pub filters: Option<FilterOptions>,
 }
 
+/// A row of cards a profile curated.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CatalogRow {
+    pub id: String,
+    pub title: String,
+    pub section_type: String,
+    pub featured: bool,
+    /// Titles in the whole section, past its own item limit too, so it alone never means that
+    /// there are more cards to read.
+    pub total_count: i32,
+    /// The row was cut at the `card_limit` asked for, so reading the section answers more.
+    pub has_more: bool,
+    /// Wire cards, for [`super::ProviderAdapter::map_media_items`].
+    pub items: Vec<Value>,
+}
+
+/// Movies recommended for one reason.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RecommendationRow {
+    /// The provider's name of the reason, such as `SimilarToRecentlyPlayed`.
+    pub recommendation_type: String,
+    /// The title or person the reason names.
+    pub baseline_item_name: String,
+    /// Wire cards.
+    pub items: Vec<Value>,
+}
+
 /// What an operation answers besides items.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum CatalogMetadata {
@@ -468,9 +664,16 @@ pub enum CatalogMetadata {
     /// A profile capability that is only on or off.
     Allowed(bool),
     HomeSections {
+        /// In layout order, without empty ones and without those Bloom's Home already shows.
+        rows: Vec<CatalogRow>,
         /// The layout has a watchlist row of its own.
         layout_has_watchlist: bool,
     },
+    /// In layout order, without empty ones.
+    LibrarySections(Vec<CatalogRow>),
+    MovieRecommendations(Vec<RecommendationRow>),
+    /// The IDs that lie in the library.
+    LibraryMembership(Vec<String>),
     HomeCapabilities {
         /// The largest per-row card cap a Home read accepts; `None` when the server takes none.
         section_item_limit_max: Option<i32>,
@@ -586,7 +789,7 @@ pub trait CatalogProvider: Send + Sync {
     fn create_request(
         &self,
         operation: ProviderCatalogOperation,
-        query: &ProviderCatalogQuery,
+        context: &ProviderCatalogContext,
     ) -> Result<ProviderCatalogRequest, UnsupportedOperation>;
 
     fn parse_response(

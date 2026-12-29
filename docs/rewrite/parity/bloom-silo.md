@@ -31,13 +31,13 @@ a small mock server.
 | Library sorts and filters, `GET /catalog` or the read-only `POST /catalog/query`, cursors and snapshots | done | `catalog/request.rs`, `catalog/rules.rs` |
 | Artwork widths, only on routes that declare them | done | `catalog/request.rs` |
 | Retry safety per operation | done | `catalog/request.rs` |
-| Seasons and episodes, collections, "Part of", people, extras, themes, letter index, shuffle | done | `catalog/request.rs`, `catalog/response.rs`, `rows.rs` |
+| Seasons and episodes, collections, "Part of", people, extras, themes, letter index, shuffle | done | `catalog/request.rs`, `catalog/response.rs` |
 | Home rows, library rows, watchlist, history, Watch Tonight, dismissals, not interested, star ratings, taste seeding, airing calendar | done | `catalog/request.rs`, `catalog/response.rs` |
 | Answers: paging, totals, snapshots, capability documents, errors | done | `catalog/response.rs` |
 | Media requests and Discover | done | `media_requests.rs` |
 | Items, viewer state, people, collections, libraries, airings | done | `mapper/` |
 | Artwork references and tags, byte for byte | done (21 tags compared with Qt output) | `mapper/artwork.rs` |
-| Fetching artwork by reference, new signed URLs | done | `artwork.rs` |
+| Fetching artwork by reference, new signed URLs, the signed URL of a reference read from a cache | done | `artwork.rs`, `adapter.rs` |
 | Poster badge preferences, both versions, and server defaults | done | `mapper/badges.rs` |
 | Subtitle appearance document, keeping fields Bloom does not know | done | `subtitle_appearance.rs` |
 
@@ -64,7 +64,7 @@ a small mock server.
 | Refresh after a 401, one refresh for all callers, sign-out after a refresh | `bloom-services` |
 | Choosing a profile and keeping its token | `bloom-services` |
 | Reading Home or library rows again without `item_limit` after a 400 or 422, the Home card cap, remembered capability answers | `bloom-services` |
-| Retrying the calendar with an offset zone (`offset_time_zone_id`, `rejects_time_zone` decide) | `bloom-services` |
+| Retrying the calendar with an offset zone (`rejects_time_zone` decides) | `bloom-services` |
 | Stopping "Part of" reads after a 422, theme song grant order, next airing cache | `bloom-services` |
 | Finding a season's next unplayed episode | `bloom-services` |
 | Silo or Seerr for requests, prepared titles, paging of Discover rows | `bloom-services` |
@@ -88,6 +88,13 @@ a small mock server.
 - A refused start gives no descriptor. Its session is `started_session_id`; the C++ returned a
   half-filled descriptor.
 - Session and scope keys are typed values instead of hashes.
+- An operation carries exactly what it needs, so the refusals of fields that do not belong together
+  are gone, and so are the routes only a stray field could reach: seasons by number, a section's
+  items through `Items`, and the "home" parent.
+- Whether a file has seek previews is `MediaSource::trickplay_available`. The C++ provider kept a list
+  of such files between two calls.
+- The state document (`mapNativeState`) is not read; nothing in the app asked for it. The item detail
+  carries the same state.
 
 ## Tests
 

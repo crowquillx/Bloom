@@ -9,9 +9,7 @@ use bloom_models::Airing;
 use bloom_models::jiff::civil::Date;
 use bloom_models::jiff::tz::TimeZone;
 use bloom_models::jiff::{Timestamp, ToSpan, Zoned};
-use bloom_models::provider::{
-    CatalogMetadata, ProviderCapability, ProviderCatalogOperation as Operation, ProviderCatalogQuery,
-};
+use bloom_models::provider::{CatalogMetadata, ProviderCapability, ProviderCatalogOperation as Operation};
 
 use super::{Library, LibraryService};
 use crate::error::{Result, ServiceError};
@@ -147,20 +145,24 @@ impl Library {
         let mut found = UpcomingAirings::default();
         let mut start_index = 0;
         for page in 1.. {
-            let query = ProviderCatalogQuery {
-                calendar_start: Some(window.start),
-                time_zone_id: zone.clone(),
-                calendar_filter: window.filter.to_owned(),
-                start_index,
-                limit: window.page_size,
-                ..self.query()
+            let read_page = |time_zone_id: &str| {
+                self.read(Operation::UpcomingAirings {
+                    start: window.start,
+                    time_zone_id: time_zone_id.to_owned(),
+                    filter: window.filter.to_owned(),
+                    start_index,
+                    limit: window.page_size,
+                })
             };
-            let response = match self.read(Operation::UpcomingAirings, &query) {
-                Err(error) if may_fall_back && error.network().is_some_and(bloom_silo::rejects_time_zone) => {
+            let response = match read_page(&zone) {
+                Err(error)
+                    if may_fall_back
+                        && error.network().is_some_and(|error| self.session.adapter().rejects_time_zone(error)) =>
+                {
                     // The server's zone list is older than the viewer's: name their offset.
                     may_fall_back = false;
-                    zone = bloom_silo::offset_time_zone_id(&now).ok_or(error)?;
-                    self.read(Operation::UpcomingAirings, &ProviderCatalogQuery { time_zone_id: zone.clone(), ..query })
+                    zone = offset_time_zone_id(&now).ok_or(error)?;
+                    read_page(&zone)
                 }
                 answer => answer,
             }?;
@@ -228,7 +230,20 @@ impl Window<'_> {
 fn viewer_zone(now: &Zoned) -> (String, bool) {
     match now.time_zone().iana_name().filter(|name| is_iana_name(name)) {
         Some(name) => (name.to_owned(), true),
-        None => (bloom_silo::offset_time_zone_id(now).unwrap_or_default(), false),
+        None => (offset_time_zone_id(now).unwrap_or_default(), false),
+    }
+}
+
+/// The Etc zone of the viewer's whole-hour offset now. The names invert the sign: UTC-5 is
+/// `Etc/GMT+5`. `None` for an offset off the hour, which no Etc zone names.
+fn offset_time_zone_id(now: &Zoned) -> Option<String> {
+    let offset = now.offset().seconds();
+    let hours = offset / 3600;
+    match hours {
+        _ if offset % 3600 != 0 => None,
+        0 => Some("Etc/UTC".to_owned()),
+        -12..=14 => Some(format!("Etc/GMT{:+}", -hours)),
+        _ => None,
     }
 }
 
@@ -282,4 +297,20 @@ pub fn next_airing_for<'a>(
         })
         .min_by_key(|(at, _)| *at)
         .map(|(_, airing)| airing)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn offsets_have_etc_names_on_the_hour() {
+        let at = |zone: &str| offset_time_zone_id(&format!("2026-11-05T12:00[{zone}]").parse().unwrap());
+        // Etc names invert the sign.
+        assert_eq!(at("America/New_York").as_deref(), Some("Etc/GMT+5"));
+        assert_eq!(at("Europe/Berlin").as_deref(), Some("Etc/GMT-1"));
+        assert_eq!(at("UTC").as_deref(), Some("Etc/UTC"));
+        assert_eq!(at("Pacific/Kiritimati").as_deref(), Some("Etc/GMT-14"));
+        assert_eq!(at("Asia/Kolkata"), None);
+    }
 }

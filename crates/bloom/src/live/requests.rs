@@ -12,7 +12,7 @@ use crate::ui::page::Reading;
 use bloom_config::Config;
 use bloom_http::{CancelToken, HttpTransport, RequestOptions, RetrySafety, UnauthorizedPolicy};
 use bloom_images::ImageSource;
-use bloom_models::provider::{CatalogParseError, CatalogProvider, ProviderAdapter, ProviderCapability, ProviderCatalogOperation, ProviderCatalogQuery, ProviderCatalogRequest, ProviderCatalogResponse, ProviderCatalogRetrySafety, UnsupportedOperation};
+use bloom_models::provider::{CatalogParseError, CatalogProvider, ProviderAdapter, ProviderCapability, ProviderCatalogContext, ProviderCatalogOperation, ProviderCatalogRequest, ProviderCatalogResponse, ProviderCatalogRetrySafety, UnsupportedOperation};
 use bloom_models::requests::{DiscoverRow, DiscoveryItem, LayoutRow, RequestBackend, RequestItem, RequestMediaType};
 use bloom_models::{Headers, NetworkError, NetworkErrorKind};
 use bloom_requests::{ActiveConnection, BrowseEntry, BrowseGroup, MediaRequests, NewRequest, Preparation, ProviderAnswer, RequestError, Seasons, SeerrChoice, ServerOptions, Viewer, not_requestable_text, status_label};
@@ -32,7 +32,7 @@ const LOGO: (u32, u32) = (500, 200);
 struct Catalog(Arc<dyn ProviderAdapter>);
 
 impl CatalogProvider for Catalog {
-    fn create_request(&self, operation: ProviderCatalogOperation, query: &ProviderCatalogQuery) -> Result<ProviderCatalogRequest, UnsupportedOperation> { self.0.catalog_provider().create_request(operation, query) }
+    fn create_request(&self, operation: ProviderCatalogOperation, context: &ProviderCatalogContext) -> Result<ProviderCatalogRequest, UnsupportedOperation> { self.0.catalog_provider().create_request(operation, context) }
     fn parse_response(&self, operation: ProviderCatalogOperation, body: &[u8], headers: &Headers) -> Result<ProviderCatalogResponse, CatalogParseError> { self.0.catalog_provider().parse_response(operation, body, headers) }
 }
 

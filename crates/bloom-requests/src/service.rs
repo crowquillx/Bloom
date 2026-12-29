@@ -7,9 +7,9 @@ use bloom_config::logging::category::NETWORK as LOG;
 use bloom_config::{Config, Setting};
 use bloom_http::{CancelToken, HttpTransport};
 use bloom_models::jiff::Zoned;
-use bloom_models::provider::{CatalogMetadata, ProviderCatalogOperation as Op, ProviderCatalogQuery as Query};
+use bloom_models::provider::{CatalogMetadata, ProviderCatalogContext, ProviderCatalogOperation as Op};
 use bloom_models::requests::{
-    BrowseCategory, BrowseKind, BrowseSort, DiscoverRow, DiscoveryItem, LayoutRow, RequestBackend, RequestDetail, RequestFeatures, RequestItem, RequestMediaType,
+    BrowseCategory, BrowseKind, BrowseSort, DiscoverRow, DiscoveryItem, LayoutRow, RequestBackend, RequestDetail, RequestFeatures, RequestItem, RequestMediaType, RequestTitle,
 };
 use bloom_rt::{Executor, Signal, Subscription};
 use log::{debug, warn};
@@ -127,7 +127,7 @@ impl MediaRequests {
         if term.is_empty() { return Ok(Vec::new()); }
         self.route(
             |seerr| seerr.search(term, 1),
-            |silo| match self.ask(silo, Op::MediaRequestSearch, Query { search_term: term.into(), ..Query::default() })? {
+            |silo| match self.ask(silo, Op::MediaRequestSearch { term: term.into(), page: 1 })? {
                 CatalogMetadata::RequestSearch { items, .. } => Ok(without_library_titles(items)),
                 _ => Err(mismatch()),
             },
@@ -158,7 +158,8 @@ impl MediaRequests {
             let mut state = self.inner.state();
             if silo.token.is_canceled() { return Err(RequestError::Abandoned); }
             if state.prepared.len() >= MAX_PREPARED { state.prepared.clear(); }
-            state.prepared.insert((media_type, tmdb_id), detail.item.clone());
+            // Under the ID that was asked for, which a request must name.
+            state.prepared.insert((media_type, tmdb_id), DiscoveryItem { request_media_type: media_type, tmdb_id, ..detail.item.clone() });
             Ok(Preparation::Silo(SiloOptions { detail, features: silo.features.clone() }))
         })
     }
@@ -173,8 +174,8 @@ impl MediaRequests {
             let choosable = request.media_type == RequestMediaType::Tv && silo.features.season_requests_supported;
             let seasons = request.seasons.chosen().filter(|_| choosable);
             if seasons.as_ref().is_some_and(Vec::is_empty) { return Err(RequestError::NoSeasonsChosen); }
-            let query = Query { request_media: Some(media), request_seasons: seasons.unwrap_or_default(), ..title_query(title.0, title.1) };
-            let CatalogMetadata::RequestCreated { request_id, request_state } = self.ask(silo, Op::CreateMediaRequest, query)? else { return Err(mismatch()) };
+            let create = Op::CreateMediaRequest { title: Box::new(media), seasons: seasons.unwrap_or_default() };
+            let CatalogMetadata::RequestCreated { request_id, request_state } = self.ask(silo, create)? else { return Err(mismatch()) };
             // The title's request state changed, so it has to be read again before another request.
             self.inner.state().prepared.remove(&title);
             Ok(Created { backend: RequestBackend::Silo, request_id, state: request_state })
@@ -184,7 +185,7 @@ impl MediaRequests {
     /// Discover's shelves in order. Without an administrator's layout, rows for each kind of browse
     /// category follow the titles.
     pub fn discover(&self) -> Result<Vec<LayoutRow>> {
-        self.route(|seerr| seerr.discover().map(with_browse_rows), |silo| match self.ask(silo, Op::MediaRequestDiscover, Query::default())? {
+        self.route(|seerr| seerr.discover().map(with_browse_rows), |silo| match self.ask(silo, Op::MediaRequestDiscover)? {
             CatalogMetadata::Discover { layout_rows: Some(rows), .. } if silo.features.discover_rows_supported => Ok(rows),
             CatalogMetadata::Discover { rows, .. } => Ok(with_browse_rows(rows)),
             _ => Err(mismatch()),
@@ -195,14 +196,14 @@ impl MediaRequests {
     pub fn discover_row(&self, key: &str, page: i32) -> Result<DiscoverRow> {
         if page < 1 { return Err(RequestError::InvalidTarget); }
         self.route(|seerr| seerr.discover_row(key, page), |silo| {
-            row(self.ask(silo, Op::MediaRequestDiscoverSection, Query { section_key: key.into(), page, ..Query::default() })?)
+            row(self.ask(silo, Op::MediaRequestDiscoverSection { key: key.into(), page })?)
         })
     }
 
     /// Genres, studios and networks, without the kinds that have none.
     pub fn browse_categories(&self) -> Result<Vec<BrowseGroup>> {
         let groups = self.route(|seerr| Ok(vec![(BrowseKind::Genre, seerr.genres()?)]), |silo| {
-            let read = |kind| match self.ask(silo, Op::MediaRequestBrowseCategories, Query { browse_kind: Some(kind), ..Query::default() })? {
+            let read = |kind| match self.ask(silo, Op::MediaRequestBrowseCategories(kind))? {
                 CatalogMetadata::BrowseCategories(items) => Ok(items.into_iter().map(|item| entry(kind, item)).collect::<Vec<_>>()),
                 _ => Err(mismatch()),
             };
@@ -227,14 +228,12 @@ impl MediaRequests {
         self.route(|seerr| match id.parse() {
             Ok(genre) if kind == BrowseKind::Genre && genre >= 0 => seerr.browse_genre(genre, media_type, sort, page, Zoned::now().date()),
             _ => Err(RequestError::GenresOnly),
-        }, |silo| row(self.ask(silo, Op::MediaRequestBrowse, Query {
-            browse_kind: Some(kind), browse_id: id.into(), browse_sort: sort, request_media_type: Some(media_type), page, ..Query::default()
-        })?))
+        }, |silo| row(self.ask(silo, Op::MediaRequestBrowse { kind, id: id.into(), media_type, sort, page })?))
     }
 
     /// The profile's requests on Silo; the newest by anyone on Seerr.
     pub fn my_requests(&self) -> Result<Vec<RequestItem>> {
-        self.route(|seerr| seerr.requests(SEERR_REQUESTS), |silo| match self.ask(silo, Op::MediaRequestList, Query::default())? {
+        self.route(|seerr| seerr.requests(SEERR_REQUESTS), |silo| match self.ask(silo, Op::MediaRequestList { cursor: String::new(), limit: 0 })? {
             CatalogMetadata::RequestList { items, .. } => Ok(items),
             _ => Err(mismatch()),
         })
@@ -245,7 +244,7 @@ impl MediaRequests {
         let id = request_id.trim();
         if id.is_empty() { return Err(RequestError::InvalidTarget); }
         self.route(|seerr| seerr.cancel(id.parse().map_err(|_| RequestError::InvalidTarget)?), |silo| {
-            self.ask(silo, Op::CancelMediaRequest, Query { item_id: id.into(), ..Query::default() })?;
+            self.ask(silo, Op::CancelMediaRequest { request_id: id.into() })?;
             self.inner.state().prepared.remove(&(media_type, tmdb_id));
             Ok(())
         })
@@ -253,19 +252,21 @@ impl MediaRequests {
 
     /// Whether to tell the viewer when someone else's request arrives.
     pub fn set_following(&self, media_type: RequestMediaType, tmdb_id: i64, following: bool) -> Result<()> {
-        self.set_title_state(Op::SetMediaRequestFollow, |features| features.follow_supported, RequestError::FollowUnsupported, media_type, tmdb_id, following)
+        let title = RequestTitle { media_type, tmdb_id };
+        self.set_title_state(title, Op::SetMediaRequestFollow { title, following }, |features| features.follow_supported, RequestError::FollowUnsupported)
     }
 
     /// Whether a title the library lacks is on the watchlist. May request it as well, see
     /// [`SiloOptions::watchlisting_requests`].
     pub fn set_watchlisted(&self, media_type: RequestMediaType, tmdb_id: i64, listed: bool) -> Result<()> {
-        self.set_title_state(Op::SetWatchlistTitle, |features| features.watchlist_titles_supported, RequestError::WatchlistUnsupported, media_type, tmdb_id, listed)
+        let title = RequestTitle { media_type, tmdb_id };
+        self.set_title_state(title, Op::SetWatchlistTitle { title, listed }, |features| features.watchlist_titles_supported, RequestError::WatchlistUnsupported)
     }
 
-    fn set_title_state(&self, op: Op, supported: fn(&RequestFeatures) -> bool, refusal: RequestError, media_type: RequestMediaType, tmdb_id: i64, on: bool) -> Result<()> {
+    fn set_title_state(&self, title: RequestTitle, op: Op, supported: fn(&RequestFeatures) -> bool, refusal: RequestError) -> Result<()> {
         if !supported(&self.inner.state().features()) { return Err(refusal); }
-        valid(tmdb_id)?;
-        self.route(|_| Err(refusal.clone()), |silo| self.ask(silo, op, Query { state_value: on, ..title_query(media_type, tmdb_id) }).map(drop))
+        valid(title.tmdb_id)?;
+        self.route(|_| Err(refusal.clone()), |silo| self.ask(silo, op).map(drop))
     }
 
     /// Runs work on the current backend, and drops its result if the account or backend changed.
@@ -294,13 +295,13 @@ impl MediaRequests {
     }
 
     fn detail(&self, work: &SiloWork, media_type: RequestMediaType, tmdb_id: i64) -> Result<RequestDetail> {
-        match self.ask(work, Op::MediaRequestDetail, title_query(media_type, tmdb_id))? {
+        match self.ask(work, Op::MediaRequestDetail(RequestTitle { media_type, tmdb_id }))? {
             CatalogMetadata::RequestDetail(detail) => Ok(*detail),
             _ => Err(mismatch()),
         }
     }
 
-    fn ask(&self, work: &SiloWork, op: Op, query: Query) -> Result<CatalogMetadata> { self.inner.ask(&work.viewer, &work.token, op, &query) }
+    fn ask(&self, work: &SiloWork, op: Op) -> Result<CatalogMetadata> { self.inner.ask(&work.viewer, &work.token, op) }
 }
 
 impl State {
@@ -366,7 +367,7 @@ impl Inner {
         let weak = Arc::downgrade(self);
         self.executor.spawn(move || {
             let Some(inner) = weak.upgrade() else { return };
-            let answer = inner.ask(&viewer, &token, Op::MediaRequestStatus, &Query::default());
+            let answer = inner.ask(&viewer, &token, Op::MediaRequestStatus);
             inner.change(|state| {
                 // Someone else signed in; their own read decides.
                 if token.is_canceled() { return; }
@@ -377,11 +378,12 @@ impl Inner {
         });
     }
 
-    fn ask(&self, viewer: &Viewer, token: &CancelToken, op: Op, query: &Query) -> Result<CatalogMetadata> {
-        let request = viewer.catalog.create_request(op, query).map_err(|error| RequestError::Unsupported(error.0))?;
+    fn ask(&self, viewer: &Viewer, token: &CancelToken, op: Op) -> Result<CatalogMetadata> {
+        // Requests go by the profile in the headers, not by a user ID.
+        let request = viewer.catalog.create_request(op.clone(), &ProviderCatalogContext::default()).map_err(|error| RequestError::Unsupported(error.0))?;
         // Reads end when nobody waits for them. A change is seen through: giving up on it would
         // leave open whether it happened.
-        let changes = matches!(op, Op::CreateMediaRequest | Op::CancelMediaRequest | Op::SetMediaRequestFollow | Op::SetWatchlistTitle);
+        let changes = matches!(op, Op::CreateMediaRequest { .. } | Op::CancelMediaRequest { .. } | Op::SetMediaRequestFollow { .. } | Op::SetWatchlistTitle { .. });
         let answer = self.connection.send(viewer, &request, &if changes { CancelToken::new() } else { token.clone() })?;
         let answer = viewer.catalog.parse_response(op, &answer.body, &answer.headers).map_err(|error| RequestError::InvalidResponse(error.0))?;
         Ok(answer.metadata)
@@ -389,8 +391,6 @@ impl Inner {
 }
 
 fn valid(tmdb_id: i64) -> Result<()> { if tmdb_id > 0 { Ok(()) } else { Err(RequestError::InvalidTarget) } }
-
-fn title_query(media_type: RequestMediaType, tmdb_id: i64) -> Query { Query { request_media_type: Some(media_type), tmdb_id, ..Query::default() } }
 
 fn mismatch() -> RequestError { RequestError::InvalidResponse("the provider answered another operation".into()) }
 

@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::hash::{Hash, Hasher};
-use std::sync::{LazyLock, Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use base64::Engine;
 use base64::alphabet;
@@ -56,9 +56,8 @@ const KEY_ENCODING: GeneralPurpose = GeneralPurpose::new(
 /// Identifies one image without credentials. Token rotation or a new signed URL never changes it.
 ///
 /// Silo images are fetched from a signed URL that expires. That URL is transient: it is not part
-/// of equality, hashing, the cache key, `Serialize` or `Debug`. [`ArtworkRef::with_source_url`]
-/// remembers it for this process, so a reference read back from a disk cache finds the URL a fresh
-/// read supplied ([`ArtworkRef::source_url`]).
+/// of equality, hashing, the cache key, `Serialize` or `Debug`. A reference read back from a disk
+/// cache has none; [`ArtworkSources`] finds the one a fresh read supplied.
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ArtworkRef {
@@ -106,28 +105,15 @@ impl ArtworkRef {
         self
     }
 
-    /// Attaches the signed fetch URL and remembers it for equal references of any width. Set the
-    /// identity fields first.
+    /// Attaches the signed fetch URL.
     pub fn with_source_url(mut self, url: impl Into<String>) -> Self {
         self.source_url = url.into();
-        if !self.source_url.is_empty() {
-            sources().insert(self.any_width(), self.source_url.clone());
-        }
         self
     }
 
-    /// The signed fetch URL: this reference's own, else the one remembered for its image.
-    pub fn source_url(&self) -> Option<String> {
-        if self.source_url.is_empty() {
-            sources().get(&self.any_width()).cloned()
-        } else {
-            Some(self.source_url.clone())
-        }
-    }
-
-    /// Forgets every remembered URL. Call when the authenticated account changes.
-    pub fn clear_transient_source_urls() {
-        sources().clear();
+    /// This reference's own signed fetch URL. Never log or store it.
+    pub fn source_url(&self) -> Option<&str> {
+        Some(self.source_url.as_str()).filter(|url| !url.is_empty())
     }
 
     pub fn is_valid(&self) -> bool {
@@ -173,11 +159,68 @@ impl ArtworkRef {
     }
 }
 
-fn sources() -> MutexGuard<'static, HashMap<ArtworkRef, String>> {
-    static SOURCES: LazyLock<Mutex<HashMap<ArtworkRef, String>>> = LazyLock::new(Mutex::default);
-    SOURCES
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+/// The signed URLs of recently mapped artwork, for equal references that lost theirs. In memory only
+/// and bounded: the oldest are forgotten first, and such an image is simply read again.
+#[derive(Default)]
+pub struct ArtworkSources(Mutex<Generations>);
+
+/// Two generations: a full `recent` becomes `older`, and the `older` before it goes.
+#[derive(Default)]
+struct Generations {
+    recent: HashMap<ArtworkRef, String>,
+    older: HashMap<ArtworkRef, String>,
+}
+
+impl ArtworkSources {
+    /// At least this many of the latest images are remembered, and at most twice as many.
+    pub const REMEMBERED: usize = 4096;
+
+    /// Remembers the URLs of the references that carry one, for equal references of any width.
+    pub fn remember<'a>(&self, artwork: impl IntoIterator<Item = &'a ArtworkRef>) {
+        let mut sources = self.lock();
+        for reference in artwork {
+            let Some(url) = reference.source_url() else {
+                continue;
+            };
+            if sources.recent.len() >= Self::REMEMBERED {
+                sources.older = std::mem::take(&mut sources.recent);
+            }
+            sources.recent.insert(reference.any_width(), url.to_owned());
+        }
+    }
+
+    /// The reference's own URL, else the latest one remembered for its image.
+    pub fn url_of(&self, artwork: &ArtworkRef) -> Option<String> {
+        if let Some(own) = artwork.source_url() {
+            return Some(own.to_owned());
+        }
+        let (sources, image) = (self.lock(), artwork.any_width());
+        let known = sources
+            .recent
+            .get(&image)
+            .or_else(|| sources.older.get(&image));
+        known.cloned()
+    }
+
+    /// Forgets every URL. For the end of a session, so that no other account finds them.
+    pub fn clear(&self) {
+        *self.lock() = Generations::default();
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Generations> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// The URLs are signed, so only their number shows.
+impl fmt::Debug for ArtworkSources {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let sources = self.lock();
+        let count = sources.recent.len() + sources.older.len();
+        f.debug_struct("ArtworkSources")
+            .field("count", &count)
+            .finish()
+    }
 }
 
 impl PartialEq for ArtworkRef {

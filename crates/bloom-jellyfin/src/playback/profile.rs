@@ -1,5 +1,6 @@
 //! The device profile sent with playback info requests.
 
+use bloom_models::codecs::LOCAL_DECODE_CODECS;
 use serde_json::{Value, json};
 
 /// The server's default is 8 Mbps, which would transcode most local files. Remote viewers stay
@@ -19,13 +20,6 @@ const EMBEDDED_FORMATS: [&str; 8] = [
 const TRANSCODE_AUDIO_CODECS: &str = "flac,aac,ac3,eac3,dts,truehd,opus,mp3";
 const _: () = assert!(TRANSCODE_AUDIO_CODECS.len() <= 40);
 
-/// What mpv decodes itself, so the server need not convert it, whatever the audio output takes.
-/// The same list as `Bloom::AudioPolicy::localDecodeCodecs`.
-const LOCAL_AUDIO_CODECS: &str = "aac,aac_latm,ac3,eac3,dts,dts-hd,truehd,mlp,flac,alac,ape,wavpack,tta,tak,shorten,\
-    opus,vorbis,speex,mp1,mp2,mp3,wmav1,wmav2,wmapro,wmalossless,wmavoice,atrac3,atrac3plus,\
-    pcm_alaw,pcm_mulaw,pcm_bluray,pcm_dvd,pcm_s8,pcm_u8,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_s32be,\
-    pcm_s64le,pcm_s64be,pcm_f32le,pcm_f32be,pcm_f64le,pcm_f64be";
-
 pub(super) fn device_profile() -> Value {
     // Embedded streams match the `Embed` profiles first, so `External` applies only to files beside
     // the video. It gives each a `DeliveryUrl`; without it the server plans to burn an external
@@ -43,7 +37,7 @@ pub(super) fn device_profile() -> Value {
     json!({
         "Name": "Bloom",
         "MaxStreamingBitrate": MAX_STREAMING_BITRATE,
-        "DirectPlayProfiles": [{"Type": "Video", "AudioCodec": LOCAL_AUDIO_CODECS}],
+        "DirectPlayProfiles": [{"Type": "Video", "AudioCodec": LOCAL_DECODE_CODECS.join(",")}],
         "TranscodingProfiles": [{
             "Type": "Video",
             "Context": "Streaming",

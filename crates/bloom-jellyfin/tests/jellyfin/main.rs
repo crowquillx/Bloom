@@ -8,7 +8,7 @@ mod playback;
 mod sign_in;
 
 use bloom_models::provider::{
-    CatalogProvider, ProviderCatalogOperation, ProviderCatalogQuery, ProviderCatalogRequest,
+    CatalogProvider, ProviderCatalogContext, ProviderCatalogOperation, ProviderCatalogRequest,
     ProviderCatalogResponse, ProviderCatalogRetrySafety,
 };
 use url::Url;
@@ -54,26 +54,23 @@ impl Endpoint {
     }
 }
 
-fn for_user() -> ProviderCatalogQuery {
-    ProviderCatalogQuery {
+fn for_user() -> ProviderCatalogContext {
+    ProviderCatalogContext {
         user_id: "user-1".into(),
         ..Default::default()
     }
 }
 
 #[track_caller]
-fn request(
-    operation: ProviderCatalogOperation,
-    query: &ProviderCatalogQuery,
-) -> ProviderCatalogRequest {
-    let request = bloom_jellyfin::JellyfinCatalog.create_request(operation, query);
+fn request(operation: &ProviderCatalogOperation) -> ProviderCatalogRequest {
+    let request = bloom_jellyfin::JellyfinCatalog.create_request(operation.clone(), &for_user());
     request.unwrap_or_else(|error| panic!("{operation:?}: {error}"))
 }
 
 /// A read, which is safe to retry.
 #[track_caller]
-fn read(operation: ProviderCatalogOperation, query: &ProviderCatalogQuery) -> Endpoint {
-    let request = request(operation, query);
+fn read(operation: &ProviderCatalogOperation) -> Endpoint {
+    let request = request(operation);
     assert_eq!(request.method, bloom_models::http::HttpMethod::Get);
     assert_eq!(request.retry_safety, ProviderCatalogRetrySafety::Idempotent);
     assert!(request.body.is_empty());
@@ -81,21 +78,30 @@ fn read(operation: ProviderCatalogOperation, query: &ProviderCatalogQuery) -> En
 }
 
 #[track_caller]
-fn unsupported(operation: ProviderCatalogOperation, query: &ProviderCatalogQuery) {
+fn unsupported(operation: &ProviderCatalogOperation) {
+    unsupported_for(operation, &for_user());
+}
+
+#[track_caller]
+fn unsupported_for(operation: &ProviderCatalogOperation, context: &ProviderCatalogContext) {
     let error = bloom_jellyfin::JellyfinCatalog
-        .create_request(operation, query)
+        .create_request(operation.clone(), context)
         .unwrap_err();
     assert!(!error.0.is_empty());
 }
 
 fn try_parse(
-    operation: ProviderCatalogOperation,
+    operation: &ProviderCatalogOperation,
     body: &str,
 ) -> Result<ProviderCatalogResponse, bloom_models::provider::CatalogParseError> {
-    bloom_jellyfin::JellyfinCatalog.parse_response(operation, body.as_bytes(), &Default::default())
+    bloom_jellyfin::JellyfinCatalog.parse_response(
+        operation.clone(),
+        body.as_bytes(),
+        &Default::default(),
+    )
 }
 
 #[track_caller]
-fn parse(operation: ProviderCatalogOperation, body: serde_json::Value) -> ProviderCatalogResponse {
+fn parse(operation: &ProviderCatalogOperation, body: serde_json::Value) -> ProviderCatalogResponse {
     try_parse(operation, &body.to_string()).unwrap()
 }

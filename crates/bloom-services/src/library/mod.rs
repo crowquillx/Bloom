@@ -25,9 +25,7 @@ use std::time::Duration;
 
 use bloom_config::Config;
 use bloom_models::MediaRef;
-use bloom_models::provider::{
-    CatalogProvider, ProviderCapability, ProviderCatalogOperation, ProviderCatalogQuery, ProviderKind,
-};
+use bloom_models::provider::{CatalogProvider, ProviderCapability, ProviderKind};
 use bloom_rt::{Signal, TimerHandle};
 
 pub use airings::{UpcomingAirings, next_airing_for};
@@ -239,19 +237,6 @@ impl Library {
 
     fn now(&self) -> Duration {
         self.service.0.auth.timers().now()
-    }
-
-    fn query(&self) -> ProviderCatalogQuery {
-        ProviderCatalogQuery { user_id: self.account_id.clone(), ..ProviderCatalogQuery::default() }
-    }
-
-    fn item(&self, item_id: &str) -> ProviderCatalogQuery {
-        ProviderCatalogQuery { item_id: item_id.to_owned(), ..self.query() }
-    }
-
-    /// Whether the provider has an operation for this query.
-    fn serves(&self, operation: ProviderCatalogOperation, query: &ProviderCatalogQuery) -> bool {
-        self.catalog().create_request(operation, query).is_ok()
     }
 
     fn media(&self, item_id: &str) -> MediaRef {

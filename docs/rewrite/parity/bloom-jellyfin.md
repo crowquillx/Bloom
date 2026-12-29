@@ -89,6 +89,11 @@ No real Jellyfin server was read. `tests/live.rs` does that on request.
 - `+` in the library search box and in genre, tag and studio filters is encoded. Sent raw, the server
   reads it as a space.
 
+- Nothing repeats and nothing is shuffled by the server, so a report cannot say so. The recorded calls
+  that did are compared without those two fields.
+- Two recorded calls ask for something the typed operations cannot express: an unknown filter facet,
+  and hero items of several libraries. The C++ refused both.
+
 ## Tests
 
 | C++ test | Status | Rust |

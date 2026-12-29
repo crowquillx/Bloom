@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 use serde_json::{Map, Number, Value};
 
 static NULL: Value = Value::Null;
-static EMPTY_MAP: LazyLock<Map<String, Value>> = LazyLock::new(Map::new);
+pub(crate) static EMPTY_MAP: LazyLock<Map<String, Value>> = LazyLock::new(Map::new);
 
 /// Largest integer a double, and so JSON from any sender, holds exactly.
 const MAX_EXACT_INTEGER: f64 = 9_007_199_254_740_991.0;

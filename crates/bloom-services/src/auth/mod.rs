@@ -19,7 +19,7 @@ use bloom_config::Config;
 use bloom_config::logging::category::AUTH;
 use bloom_config::security::CredentialStore;
 use bloom_http::{CancelToken, HttpTransport, Request, RequestOptions, Response, SessionRejected};
-use bloom_models::artwork::ArtworkRef;
+use bloom_models::artwork::ArtworkSources;
 use bloom_models::provider::{
     ProviderAdapter, ProviderAuthSession, ProviderDetectionResult, ProviderKind, ProviderProfile, ServerConnection,
 };
@@ -375,6 +375,11 @@ impl Auth {
         self.0.adapters.iter().find(|adapter| adapter.provider_kind() == kind).cloned()
     }
 
+    /// The signed artwork addresses the adapter of `kind` met, forgotten when a session ends.
+    pub(crate) fn artwork_sources(&self, kind: ProviderKind) -> Arc<ArtworkSources> {
+        self.adapter(kind).and_then(|adapter| adapter.artwork_sources().cloned()).unwrap_or_default()
+    }
+
     fn emit(&self, event: AuthEvent) {
         self.0.events.emit(event);
     }
@@ -524,7 +529,8 @@ impl Auth {
     /// [`AuthEvent::SignedOut`].
     fn leave(&self, leaving: Leaving) {
         self.cancel_device_sign_in();
-        ArtworkRef::clear_transient_source_urls();
+        // Signed for the account that leaves.
+        self.0.adapters.iter().filter_map(|adapter| adapter.artwork_sources()).for_each(|sources| sources.clear());
         let (session, unfinished, had, dropped) = {
             let mut state = lock(&self.0.state);
             std::mem::take(&mut state.attempt).0.cancel();

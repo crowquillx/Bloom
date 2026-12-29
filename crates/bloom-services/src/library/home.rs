@@ -10,12 +10,11 @@ use std::time::Duration;
 use bloom_config::logging::category::LIBRARY;
 use bloom_models::home_recommendations::{self as recommendations, Category, Filter};
 use bloom_models::provider::{
-    CatalogMetadata, ProviderCapability, ProviderCatalogOperation as Operation, ProviderCatalogQuery,
-    ProviderCatalogResponse, ProviderCatalogTriState,
+    CatalogMetadata, CatalogRow, LibraryQuery, ProviderCapability, ProviderCatalogOperation as Operation,
+    ProviderCatalogTriState,
 };
 use bloom_models::{LibrarySort, MediaItem, MediaRow, SortOrder};
 use bloom_rt::parallel;
-use serde_json::Value;
 
 use super::AT_ONCE;
 use super::Library;
@@ -148,8 +147,7 @@ impl Library {
 
     fn read_watch_tonight(&self, reload: bool) {
         let read = || {
-            let response =
-                self.read(Operation::WatchTonight, &ProviderCatalogQuery { limit: ROW_CARDS, ..self.query() })?;
+            let response = self.read(Operation::WatchTonight { limit: ROW_CARDS })?;
             // A cold answer is the server's generic fallback, not picks for this profile.
             let cold = response.metadata == CatalogMetadata::WatchTonight { is_cold: true };
             let items = if cold { Vec::new() } else { self.map_items(&response.raw_items) };
@@ -163,41 +161,35 @@ impl Library {
     }
 
     fn home_layout(&self) -> Result<Vec<MediaRow>> {
-        let (response, _) = self.read_capped(Operation::HomeSections, self.query())?;
-        let mut rows: Vec<MediaRow> = response
-            .raw_items
-            .iter()
-            .filter_map(|wire| row(text(wire, "id"), text(wire, "title"), self.row_items(wire)))
-            .collect();
-        let has_watchlist = response.metadata == CatalogMetadata::HomeSections { layout_has_watchlist: true };
-        if !has_watchlist && self.supports(ProviderCapability::Watchlist) {
-            let query = ProviderCatalogQuery { limit: ROW_CARDS, ..self.query() };
+        let sections = self.read_capped(|card_limit| Operation::HomeSections { card_limit })?;
+        let CatalogMetadata::HomeSections { rows, layout_has_watchlist } = sections else {
+            return Err(ServiceError::InvalidResponse(String::new()));
+        };
+        let rows = rows.iter().filter_map(|wire| row(&wire.id, &wire.title, self.map_items(&wire.items)));
+        let mut rows: Vec<MediaRow> = rows.collect();
+        if !layout_has_watchlist && self.supports(ProviderCapability::Watchlist) {
             // The profile's rows still show without it.
-            let items = self.read_items(Operation::Watchlist, &query).unwrap_or_default();
+            let watchlist = Operation::Watchlist { cursor: String::new(), limit: ROW_CARDS };
+            let items = self.read_items(watchlist).unwrap_or_default();
             rows.splice(0..0, row(WATCHLIST_ROW_ID, "Watchlist", items));
         }
         Ok(rows)
     }
 
-    fn row_items(&self, wire: &Value) -> Vec<MediaItem> {
-        self.map_items(wire["items"].as_array().map_or(&[], Vec::as_slice))
-    }
-
-    /// Reads rows with as many cards as Bloom shows, where the server lets it ask. Also answers
-    /// the cap it sent, 0 for none.
-    fn read_capped(&self, operation: Operation, query: ProviderCatalogQuery) -> Result<(ProviderCatalogResponse, i32)> {
-        let limit = self.row_cap()?.map_or(0, |cap| cap.min(ROW_CARDS));
-        let answer = self.read(operation, &ProviderCatalogQuery { limit, ..query.clone() });
-        if limit > 0 && answer.as_ref().is_err_and(|error| matches!(error.http_status(), Some(400 | 422))) {
+    /// Reads rows with as many cards as Bloom shows, where the server lets it ask.
+    fn read_capped(&self, rows: impl Fn(Option<i32>) -> Operation) -> Result<CatalogMetadata> {
+        let limit = self.row_cap()?.map(|cap| cap.min(ROW_CARDS)).filter(|limit| *limit > 0);
+        let answer = self.read(rows(limit));
+        if limit.is_some() && answer.as_ref().is_err_and(|error| matches!(error.http_status(), Some(400 | 422))) {
             // The server that reported the cap was rolled back or reconfigured.
             self.account.home.row_cap.set(None);
-            return Ok((self.read(operation, &query)?, 0));
+            return Ok(self.read(rows(None))?.metadata);
         }
-        Ok((answer?, limit))
+        Ok(answer?.metadata)
     }
 
     fn row_cap(&self) -> Result<Option<i32>> {
-        let read = || match self.read(Operation::HomeCapabilities, &self.query()) {
+        let read = || match self.read(Operation::HomeCapabilities) {
             Ok(response) => Ok(match response.metadata {
                 CatalogMetadata::HomeCapabilities { section_item_limit_max } => section_item_limit_max,
                 _ => None,
@@ -236,7 +228,7 @@ impl Library {
 
     /// Favorite movies and series, last played first and never played ones by name.
     fn favorites_row(&self) -> Result<Option<MediaRow>> {
-        let query = ProviderCatalogQuery {
+        let favorites = LibraryQuery {
             favorite: ProviderCatalogTriState::Yes,
             include_item_types: titles(),
             recursive: true,
@@ -244,9 +236,9 @@ impl Library {
             sort_order: SortOrder::Descending,
             limit: ROW_CARDS,
             include_heavy_fields: false,
-            ..self.query()
+            ..LibraryQuery::default()
         };
-        Ok(row(FAVORITES_ROW_ID, "Favorites", self.read_items(Operation::Items, &query)?))
+        Ok(row(FAVORITES_ROW_ID, "Favorites", self.read_items(Operation::Items(Box::new(favorites)))?))
     }
 
     /// Fails only when no library answered. What one answered last stands in for a failure.
@@ -298,12 +290,14 @@ impl Library {
             .flat_map(|library| ids.chunks(recommendations::MEMBERSHIP_BATCH_SIZE).map(move |ids| (library, ids)))
             .collect();
         let members = parallel::each(&batches, AT_ONCE, |(library, ids)| {
-            let query = ProviderCatalogQuery { item_ids: ids.to_vec(), ..self.within(library) };
-            Ok::<_, ServiceError>(self.read(Operation::LibraryMembership, &query)?.raw_items)
+            let library_id = (*library).clone();
+            match self.read(Operation::LibraryMembership { library_id, item_ids: ids.to_vec() })?.metadata {
+                CatalogMetadata::LibraryMembership(members) => Ok(members),
+                _ => Err(ServiceError::InvalidResponse(String::new())),
+            }
         });
         complete &= members.iter().all(Result::is_ok);
-        let mut allowed: HashSet<String> =
-            members.into_iter().flatten().flatten().map(|item| text(&item, "itemId").to_owned()).collect();
+        let mut allowed: HashSet<String> = members.into_iter().flatten().flatten().collect();
         if !self.session.is_current() {
             return Err(ServiceError::SessionChanged);
         }
@@ -320,28 +314,27 @@ impl Library {
     }
 
     fn read_categories(&self, library_id: &str) -> Result<Vec<Category>> {
-        let query = ProviderCatalogQuery {
-            limit: recommendations::CATEGORIES_PER_LIBRARY as i32,
-            recommendation_item_limit: recommendations::MAX_ITEMS as i32,
-            ..self.within(library_id)
+        let answer = self.read(Operation::MovieRecommendations {
+            library_id: library_id.to_owned(),
+            rows: recommendations::CATEGORIES_PER_LIBRARY as i32,
+            cards_per_row: recommendations::MAX_ITEMS as i32,
+        })?;
+        let CatalogMetadata::MovieRecommendations(rows) = answer.metadata else {
+            return Err(ServiceError::InvalidResponse(String::new()));
         };
-        let response = self.read(Operation::MovieRecommendations, &query)?;
-        Ok(response
-            .raw_items
-            .iter()
-            .map(|wire| Category {
-                recommendation_type: text(wire, "recommendationType").into(),
-                baseline_item_name: text(wire, "baselineItemName").to_owned(),
-                items: self.row_items(wire),
-            })
-            .collect())
+        let categories = rows.into_iter().map(|row| Category {
+            recommendation_type: row.recommendation_type.as_str().into(),
+            items: self.map_items(&row.items),
+            baseline_item_name: row.baseline_item_name,
+        });
+        Ok(categories.collect())
     }
 
     /// The server's version, asked once per session.
     pub(super) fn server_version(&self) -> Result<String> {
         self.cache.server_version.get_or_read(
             |_| true,
-            || match self.read(Operation::ServerInfo, &self.query())?.metadata {
+            || match self.read(Operation::ServerInfo)?.metadata {
                 CatalogMetadata::ServerInfo { version, .. } if !version.is_empty() => Ok(version),
                 _ => Err(ServiceError::InvalidResponse(String::new())),
             },
@@ -357,17 +350,22 @@ impl Library {
         if !self.supports_library_rows() || library_id.trim().is_empty() {
             return Ok(Vec::new());
         }
-        let (response, limit) = self.read_capped(Operation::LibrarySections, self.within(library_id))?;
-        let rows = response.raw_items.iter().filter_map(|wire| {
-            Some(MediaRow {
-                section_type: text(wire, "section_type").to_owned(),
-                featured: wire["featured"].as_bool().unwrap_or(false),
-                total_count: wire["total_count"].as_i64().and_then(|count| count.try_into().ok()).unwrap_or(0),
-                has_more: bloom_silo::library_row_has_more(wire, limit),
-                ..row(text(wire, "id"), text(wire, "title"), self.row_items(wire))?
-            })
-        });
-        Ok(rows.collect())
+        let library_id = library_id.to_owned();
+        let sections = |card_limit| Operation::LibrarySections { library_id: library_id.clone(), card_limit };
+        match self.read_capped(sections)? {
+            CatalogMetadata::LibrarySections(rows) => Ok(rows.iter().filter_map(|row| self.library_row(row)).collect()),
+            _ => Err(ServiceError::InvalidResponse(String::new())),
+        }
+    }
+
+    fn library_row(&self, wire: &CatalogRow) -> Option<MediaRow> {
+        Some(MediaRow {
+            section_type: wire.section_type.clone(),
+            featured: wire.featured,
+            total_count: wire.total_count,
+            has_more: wire.has_more,
+            ..row(&wire.id, &wire.title, self.map_items(&wire.items))?
+        })
     }
 
     /// Every title of one of [`Self::library_rows`].
@@ -375,8 +373,10 @@ impl Library {
         if !self.supports_library_rows() {
             return Err(ServiceError::Unsupported("The active provider has no library rows.".into()));
         }
-        let query = ProviderCatalogQuery { item_id: section_id.to_owned(), ..self.within(library_id) };
-        self.read_items(Operation::LibrarySectionItems, &query)
+        self.read_items(Operation::LibrarySectionItems {
+            library_id: library_id.to_owned(),
+            section_id: section_id.to_owned(),
+        })
     }
 }
 
@@ -394,8 +394,4 @@ fn row(id: &str, title: &str, items: Vec<MediaItem>) -> Option<MediaRow> {
         return None;
     }
     Some(MediaRow { section_id: id.to_owned(), title: title.to_owned(), items, ..MediaRow::default() })
-}
-
-fn text<'a>(wire: &'a Value, key: &str) -> &'a str {
-    wire[key].as_str().unwrap_or_default()
 }

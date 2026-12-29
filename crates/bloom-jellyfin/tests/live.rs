@@ -75,14 +75,14 @@ impl Server {
         )
     }
 
-    fn catalog(&self, operation: Op, query: ProviderCatalogQuery) -> ProviderCatalogResponse {
-        let step = format!("{operation:?}");
-        let query = ProviderCatalogQuery {
+    fn catalog(&self, operation: Op) -> ProviderCatalogResponse {
+        let step = operation.name();
+        let context = ProviderCatalogContext {
             user_id: self.user_id.clone(),
-            ..query
+            ..Default::default()
         };
         let catalog = JellyfinAdapter.catalog_provider();
-        let request = catalog.create_request(operation, &query).unwrap();
+        let request = catalog.create_request(operation.clone(), &context).unwrap();
         assert_eq!(request.method, HttpMethod::Get, "{step} must only read");
         let answer = self.endpoint(
             &step,
@@ -96,8 +96,9 @@ impl Server {
             .unwrap_or_else(|_| panic!("{step}: unexpected answer of {} bytes", answer.body.len()))
     }
 
-    fn items(&self, operation: Op, query: ProviderCatalogQuery) -> Vec<MediaItem> {
-        let answer = self.catalog(operation, query);
+    fn items(&self, operation: Op) -> Vec<MediaItem> {
+        let step = operation.name();
+        let answer = self.catalog(operation);
         let items: Vec<_> = answer
             .raw_items
             .iter()
@@ -106,9 +107,9 @@ impl Server {
         assert_eq!(
             items.len(),
             answer.raw_items.len(),
-            "{operation:?}: an item was dropped"
+            "{step}: an item was dropped"
         );
-        eprintln!("{operation:?}: {} items", items.len());
+        eprintln!("{step}: {} items", items.len());
         items
     }
 }
@@ -168,28 +169,24 @@ fn read_library(server: &Server) {
         "validation: another account"
     );
 
-    let views = server.catalog(Op::Views, ProviderCatalogQuery::default());
+    let views = server.catalog(Op::Views);
     let views = JellyfinAdapter.map_libraries(&views.raw_items, CONNECTION);
     assert!(!views.is_empty(), "no libraries");
-    server.items(
-        Op::ResumeItems,
-        ProviderCatalogQuery {
-            limit: 20,
-            ..Default::default()
-        },
-    );
+    server.items(Op::ResumeItems { limit: 20 });
 
-    let page = |parent_id: &str, kind: &str, recursive| ProviderCatalogQuery {
-        parent_id: parent_id.into(),
-        include_item_types: vec![kind.into()],
-        recursive,
-        limit: 20,
-        sort_by: LibrarySort::Title,
-        ..Default::default()
+    let series_of = |library_id: &str| {
+        Op::Items(Box::new(LibraryQuery {
+            library_id: library_id.into(),
+            include_item_types: vec!["Series".into()],
+            recursive: true,
+            limit: 20,
+            sort_by: LibrarySort::Title,
+            ..Default::default()
+        }))
     };
     let shelves: Vec<_> = views
         .iter()
-        .map(|view| server.items(Op::Items, page(&view.media.item_id, "Series", true)))
+        .map(|view| server.items(series_of(&view.media.item_id)))
         .collect();
     let series = shelves
         .iter()
@@ -197,9 +194,13 @@ fn read_library(server: &Server) {
         .find(|item| item.child_count != Some(0))
         .expect("no series");
     assert_eq!(series.media_type, MediaType::Series);
-    let seasons = server.items(Op::Items, page(&series.media.item_id, "Season", false));
+    let seasons = server.items(Op::Seasons {
+        series_id: series.media.item_id.clone(),
+    });
     let season = seasons.first().expect("a series without seasons");
-    let episodes = server.items(Op::Items, page(&season.media.item_id, "Episode", false));
+    let episodes = server.items(Op::Episodes {
+        season_id: season.media.item_id.clone(),
+    });
     assert!(
         episodes
             .iter()

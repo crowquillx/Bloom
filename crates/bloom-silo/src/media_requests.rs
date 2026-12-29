@@ -4,19 +4,19 @@ use std::collections::{HashMap, HashSet};
 
 use bloom_models::http::HttpMethod;
 use bloom_models::provider::{
-    CatalogMetadata, CatalogParseError, ProviderCatalogOperation as Op, ProviderCatalogQuery,
-    ProviderCatalogRequest, ProviderCatalogResponse, ProviderCatalogRetrySafety,
-    UnsupportedOperation,
+    CatalogMetadata, CatalogParseError, ProviderCatalogOperation as Op, ProviderCatalogRequest,
+    ProviderCatalogResponse, UnsupportedOperation,
 };
 use bloom_models::requests::{
     BrowseCategory, BrowseKind, DiscoverRow, DiscoveryItem, LayoutRow, RequestBackend,
     RequestDetail, RequestFeatures, RequestItem, RequestMediaType, RequestSeason, RequestStatus,
+    RequestTitle,
 };
 use serde_json::{Map, Value, json};
 
 use crate::catalog::{Params, answers, get, idempotent, invalid, mutation, post};
 use crate::encoding::percent_encoded;
-use crate::json::{Wire, int32, int64, parse_object};
+use crate::json::{Wire, int32, int64};
 
 type Request = Result<ProviderCatalogRequest, UnsupportedOperation>;
 
@@ -74,40 +74,49 @@ fn is_row(key: &str) -> bool {
         && !matches!(key, "genres" | "studios" | "networks")
 }
 
+/// `movie/{id}` or `series/{id}`.
+fn title_path(title: &RequestTitle) -> Result<String, UnsupportedOperation> {
+    if title.tmdb_id <= 0 {
+        return Err(UnsupportedOperation(
+            "Silo needs a movie or series TMDB id for this title".into(),
+        ));
+    }
+    Ok(format!(
+        "{}/{}",
+        wire_media_type(title.media_type),
+        title.tmdb_id
+    ))
+}
+
 /// Request routes are profile scoped: the request factory adds the profile, whose permissions and
 /// limits apply.
-pub(crate) fn create_request(operation: Op, query: &ProviderCatalogQuery) -> Request {
-    let title = query
-        .request_media_type
-        .filter(|_| query.tmdb_id > 0)
-        .map(|kind| format!("{}/{}", wire_media_type(kind), query.tmdb_id));
-    let page = |parameters: Params| {
-        parameters.positive("page", if query.page > 1 { query.page } else { 0 })
+pub(crate) fn create_request(operation: &Op) -> Request {
+    let paged = |parameters: Params, page: i32| {
+        parameters.positive("page", if page > 1 { page } else { 0 })
     };
     match operation {
         Op::MediaRequestStatus => Ok(get("/api/v2/requests/status")),
-        Op::MediaRequestSearch => {
-            let term = query.search_term.trim();
+        Op::MediaRequestSearch { term, page } => {
+            let term = term.trim();
             if term.is_empty() {
                 return refuse("Silo request search requires a non-empty search term");
             }
             Ok(get(
-                page(Params::new().text("q", term)).on("/api/v2/requests/search")
+                paged(Params::new().text("q", term), *page).on("/api/v2/requests/search")
             ))
         }
-        Op::MediaRequestDetail => match title {
-            Some(title) => Ok(get(format!("/api/v2/requests/detail/{title}"))),
-            None => refuse("Silo request details need a movie or series TMDB id"),
-        },
+        Op::MediaRequestDetail(title) => Ok(get(format!(
+            "/api/v2/requests/detail/{}",
+            title_path(title)?
+        ))),
         // Never replayed: after a lost response it could file a second request.
-        Op::CreateMediaRequest => match create_body(query) {
+        Op::CreateMediaRequest { title, seasons } => match create_body(title, seasons) {
             Some(body) => Ok(post("/api/v2/requests", &body)),
             None => refuse("A Silo request needs a movie or series with a TMDB id and a title"),
         },
         Op::MediaRequestDiscover => Ok(get("/api/v2/requests/discover")),
         // Built-in rows have their own route; a row an administrator added pages elsewhere.
-        Op::MediaRequestDiscoverSection => {
-            let key = &query.section_key;
+        Op::MediaRequestDiscoverSection { key, page } => {
             let route = if is_built_in_row(key) {
                 format!("/api/v2/requests/discover/{key}")
             } else if is_row(key) {
@@ -115,94 +124,83 @@ pub(crate) fn create_request(operation: Op, query: &ProviderCatalogQuery) -> Req
             } else {
                 return refuse("Unknown Silo discovery row");
             };
-            Ok(get(page(Params::new()).on(&route)))
+            Ok(get(paged(Params::new(), *page).on(&route)))
         }
-        Op::MediaRequestList => {
-            let limit = if query.limit > 0 {
-                query.limit.min(REQUEST_PAGE_MAX)
+        Op::MediaRequestList { cursor, limit } => {
+            let limit = if *limit > 0 {
+                (*limit).min(REQUEST_PAGE_MAX)
             } else {
                 REQUEST_PAGE_MAX
             };
             Ok(get(Params::new()
                 .positive("limit", limit)
-                .text("cursor", &query.cursor)
+                .text("cursor", cursor)
                 .on("/api/v2/requests/mine")))
         }
         // The reason is optional.
-        Op::CancelMediaRequest => {
-            let mut request = mutation(
-                HttpMethod::Post,
-                "/api/v2/requests/{}/cancel",
-                &query.item_id,
-            )?;
+        Op::CancelMediaRequest { request_id } => {
+            let mut request = mutation(HttpMethod::Post, "/api/v2/requests/{}/cancel", request_id)?;
             request.body = b"{}".to_vec();
             Ok(request)
         }
-        Op::SetMediaRequestFollow | Op::SetWatchlistTitle => {
-            let Some(title) = title else {
-                return refuse("Silo needs a movie or series TMDB id for this title");
-            };
-            let follow = operation == Op::SetMediaRequestFollow;
-            let route = if follow {
-                "/api/v2/requests/follows"
-            } else {
-                "/api/v2/watchlist/titles"
-            };
-            let request = ProviderCatalogRequest {
-                method: if query.state_value {
-                    HttpMethod::Put
-                } else {
-                    HttpMethod::Delete
-                },
-                relative_endpoint: format!("{route}/{title}"),
-                retry_safety: ProviderCatalogRetrySafety::Never,
-                ..ProviderCatalogRequest::default()
-            };
-            // A watchlist title may request the title too, so it is never replayed.
-            Ok(if follow { idempotent(request) } else { request })
+        Op::SetMediaRequestFollow { title, following } => {
+            title_state("/api/v2/requests/follows", title, *following).map(idempotent)
         }
-        Op::MediaRequestBrowseCategories => match query.browse_kind {
-            Some(kind) => Ok(get(format!(
-                "/api/v2/requests/discover/{}",
-                browse_list(kind)
-            ))),
-            None => refuse("Silo browses genres, studios, and networks only"),
-        },
-        Op::MediaRequestBrowse => {
-            let id = query.browse_id.trim();
-            let Some(kind) = query.browse_kind.filter(|_| !id.is_empty()) else {
+        // A watchlist title may request the title too, so it is never replayed.
+        Op::SetWatchlistTitle { title, listed } => {
+            title_state("/api/v2/watchlist/titles", title, *listed)
+        }
+        Op::MediaRequestBrowseCategories(kind) => Ok(get(format!(
+            "/api/v2/requests/discover/{}",
+            browse_list(*kind)
+        ))),
+        Op::MediaRequestBrowse {
+            kind,
+            id,
+            media_type,
+            sort,
+            page,
+        } => {
+            let id = id.trim();
+            if id.is_empty() {
                 return refuse("Silo browsing needs a genre, studio, or network");
-            };
+            }
             let mut parameters = Params::new();
             // Genres browse movies or series; studios are movies and networks are series.
-            if kind == BrowseKind::Genre {
-                let Some(media_type) = query.request_media_type else {
-                    return refuse("Silo genre browsing needs a media type");
-                };
-                parameters = parameters.text("media_type", wire_media_type(media_type));
+            if *kind == BrowseKind::Genre {
+                parameters = parameters.text("media_type", wire_media_type(*media_type));
             }
-            Ok(get(page(
-                parameters.text("sort", query.browse_sort.as_str()),
-            )
-            .on(&format!(
-                "/api/v2/requests/discover/browse/{kind}/{}",
-                percent_encoded(id)
-            ))))
+            Ok(get(paged(parameters.text("sort", sort.as_str()), *page)
+                .on(&format!(
+                    "/api/v2/requests/discover/browse/{kind}/{}",
+                    percent_encoded(id)
+                ))))
         }
         _ => refuse("Not a Silo request operation"),
     }
 }
 
-fn create_body(query: &ProviderCatalogQuery) -> Option<Value> {
-    let kind = query.request_media_type?;
-    let media = query.request_media.as_ref()?;
+fn title_state(route: &str, title: &RequestTitle, on: bool) -> Request {
+    Ok(ProviderCatalogRequest {
+        method: if on {
+            HttpMethod::Put
+        } else {
+            HttpMethod::Delete
+        },
+        relative_endpoint: format!("{route}/{}", title_path(title)?),
+        ..ProviderCatalogRequest::default()
+    })
+}
+
+fn create_body(media: &DiscoveryItem, seasons: &[i32]) -> Option<Value> {
+    let kind = media.request_media_type;
     let title = media.name.trim();
-    if query.tmdb_id <= 0 || title.is_empty() {
+    if media.tmdb_id <= 0 || title.is_empty() {
         return None;
     }
     let mut body = json!({
         "media_type": wire_media_type(kind),
-        "tmdb_id": query.tmdb_id,
+        "tmdb_id": media.tmdb_id,
         "title": title,
     });
     if media.production_year > 0 {
@@ -220,8 +218,7 @@ fn create_body(query: &ProviderCatalogQuery) -> Option<Value> {
     if kind == RequestMediaType::Tv {
         // Silo refuses season 0 and caps the list.
         let mut seen = HashSet::new();
-        let seasons: Vec<i32> = query
-            .request_seasons
+        let seasons: Vec<i32> = seasons
             .iter()
             .copied()
             .filter(|season| *season >= 1 && seen.insert(*season))
@@ -470,21 +467,24 @@ fn layout_rows(row_order: &[Value], sections: &[Value]) -> Vec<LayoutRow> {
 }
 
 pub(crate) fn parse_response(
-    operation: Op,
-    body: &[u8],
+    operation: &Op,
+    document: Option<&Map<String, Value>>,
 ) -> Result<ProviderCatalogResponse, CatalogParseError> {
     // Follow and watchlist writes answer 204, or a state document Bloom does not need.
-    if matches!(operation, Op::SetMediaRequestFollow | Op::SetWatchlistTitle) {
+    if matches!(
+        operation,
+        Op::SetMediaRequestFollow { .. } | Op::SetWatchlistTitle { .. }
+    ) {
         return Ok(ProviderCatalogResponse::default());
     }
-    match parse_object(body).and_then(|object| metadata(operation, &object)) {
+    match document.and_then(|object| metadata(operation, object)) {
         Some(metadata) => Ok(answers(metadata)),
         None => invalid("Invalid Silo request response"),
     }
 }
 
 /// What the answer holds; `None` when it is not the operation's.
-fn metadata(operation: Op, object: &Map<String, Value>) -> Option<CatalogMetadata> {
+fn metadata(operation: &Op, object: &Map<String, Value>) -> Option<CatalogMetadata> {
     Some(match operation {
         Op::MediaRequestStatus => {
             object.at("requests_enabled").as_bool()?;
@@ -492,13 +492,13 @@ fn metadata(operation: Op, object: &Map<String, Value>) -> Option<CatalogMetadat
             object.at("state").as_str()?;
             CatalogMetadata::RequestFeatures(features(object))
         }
-        Op::MediaRequestSearch => CatalogMetadata::RequestSearch {
+        Op::MediaRequestSearch { .. } => CatalogMetadata::RequestSearch {
             items: results(object.at("results").as_array()?),
             page: object.int("page").unwrap_or(1),
             total_pages: object.int("total_pages").unwrap_or_default(),
         },
-        Op::MediaRequestDetail => CatalogMetadata::RequestDetail(Box::new(detail(object)?)),
-        Op::CreateMediaRequest => {
+        Op::MediaRequestDetail(_) => CatalogMetadata::RequestDetail(Box::new(detail(object)?)),
+        Op::CreateMediaRequest { .. } => {
             let request_id = object.owned("id");
             if request_id.is_empty() {
                 return None;
@@ -523,14 +523,14 @@ fn metadata(operation: Op, object: &Map<String, Value>) -> Option<CatalogMetadat
                     .map(|row_order| layout_rows(row_order, sections)),
             }
         }
-        Op::MediaRequestDiscoverSection => {
+        Op::MediaRequestDiscoverSection { .. } => {
             object.at("results").as_array()?;
             if object.text("key").is_empty() {
                 return None;
             }
             CatalogMetadata::DiscoverRow(discover_row(object, RowSource::Page))
         }
-        Op::MediaRequestList => {
+        Op::MediaRequestList { .. } => {
             let page = object.at("page");
             CatalogMetadata::RequestList {
                 items: object
@@ -543,10 +543,10 @@ fn metadata(operation: Op, object: &Map<String, Value>) -> Option<CatalogMetadat
                 next_cursor: page.owned("next_cursor"),
             }
         }
-        Op::CancelMediaRequest => {
+        Op::CancelMediaRequest { .. } => {
             CatalogMetadata::RequestCancelled(Box::new(request_item(object)?))
         }
-        Op::MediaRequestBrowseCategories => CatalogMetadata::BrowseCategories(
+        Op::MediaRequestBrowseCategories(_) => CatalogMetadata::BrowseCategories(
             object
                 .at("items")
                 .as_array()?
@@ -554,7 +554,7 @@ fn metadata(operation: Op, object: &Map<String, Value>) -> Option<CatalogMetadat
                 .filter_map(browse_category)
                 .collect(),
         ),
-        Op::MediaRequestBrowse => {
+        Op::MediaRequestBrowse { .. } => {
             object.at("results").as_array()?;
             // Browse pages say nothing about a next page beyond `total_pages`.
             let mut section = object.clone();

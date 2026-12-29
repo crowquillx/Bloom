@@ -302,17 +302,3 @@ impl MediaItem {
         (self.is_movie() || self.is_series()) && !self.item_id().is_empty()
     }
 }
-
-/// The viewer's state as a provider's own state document reports it.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct NativeState {
-    pub connection_id: String,
-    pub item_id: String,
-    #[serde(flatten, with = "keys::user_state")]
-    pub user_state: UserMediaState,
-    pub duration_ms: i64,
-    pub watched_count: i32,
-    pub is_in_progress: bool,
-    pub last_file_id: String,
-}

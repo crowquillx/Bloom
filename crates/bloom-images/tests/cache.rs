@@ -124,9 +124,9 @@ fn a_cache_miss_passes_the_signed_address_on_without_storing_it() {
     let signed = format!("{SERVER}/poster.jpg?X-Amz-Signature=transient");
     let reference = artwork().with_source_url(&signed);
     assert!(!reference.cache_key().contains("X-Amz-Signature"));
-    let request = ImageRequest::new(ArtworkRef::from_cache_key(&reference.cache_key()).unwrap());
+    let request = ImageRequest::new(reference);
     assert_eq!(get(&s.cache, &request), Err(ImageError::Http(500)));
-    assert_eq!(s.artwork.resolved.lock().unwrap()[0].source_url(), Some(signed));
+    assert_eq!(s.artwork.resolved.lock().unwrap()[0].source_url(), Some(signed.as_str()));
 }
 
 #[test]

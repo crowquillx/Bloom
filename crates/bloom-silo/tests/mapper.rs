@@ -11,11 +11,11 @@ use bloom_models::media::{MediaItem, MediaType};
 use bloom_models::provider::{ProviderAdapter, ProviderCapability, ProviderDetailMapping};
 use bloom_models::segments::MediaSegmentType;
 use bloom_silo::SiloProviderAdapter;
-use common::{Op, Query, item, parsed, refused, request};
+use common::{Op, item, parsed, refused, request};
 use serde_json::{Value, json};
 
 fn source_url(artwork: &Option<ArtworkRef>) -> String {
-    artwork.as_ref().unwrap().source_url().unwrap()
+    artwork.as_ref().unwrap().source_url().unwrap().to_owned()
 }
 
 /// The tag of an image, read back from an item that carries it as its poster.
@@ -142,15 +142,6 @@ fn sparse_native_mappings_preserve_fallbacks_and_state() {
     assert_eq!(mapped.versions.len(), 1);
     assert_eq!(mapped.versions[0].chapters.len(), 1);
     assert_eq!(mapped.versions[0].chapters[0].end_ms, None);
-
-    let native = SiloProviderAdapter::new()
-        .map_native_state(
-            &json!({"content_id": "content-1", "state": {"position_seconds": 4.0, "played": false}}),
-            "silo",
-        )
-        .unwrap();
-    assert_eq!(native.item_id, "content-1");
-    assert!(native.is_in_progress);
 }
 
 // episodeCardsMapParentArtwork
@@ -273,7 +264,7 @@ fn detail(wire: &Value, extended_artwork: bool) -> MediaItem {
 fn backdrop_urls(item: &MediaItem) -> Vec<String> {
     hero_backdrops::refs(&item.artwork, MAX_BACKDROPS)
         .iter()
-        .map(|image| image.source_url().unwrap())
+        .map(|image| image.source_url().unwrap().to_owned())
         .collect()
 }
 
@@ -462,21 +453,6 @@ fn canonical_identity_versions_multipart_and_state_use_milliseconds() {
     assert_eq!(part.default_file_id, "file-99");
     assert_eq!(part.versions.len(), 1);
     assert_eq!(part.versions[0].file_id, "file-99");
-
-    let state = SiloProviderAdapter::new()
-        .map_native_state(
-            &json!({"content_id": "content-42", "user_state": {
-                "played": true, "position_seconds": 98.765, "duration_seconds": 123.456,
-                "last_file_id": "file-99",
-            }}),
-            "silo",
-        )
-        .unwrap();
-    assert_eq!(state.item_id, "content-42");
-    assert_eq!(state.last_file_id, "file-99");
-    assert_eq!(state.user_state.position_ms, 98_765);
-    assert_eq!(state.duration_ms, 123_456);
-    assert!(state.user_state.watched);
 }
 
 // siloTrackIndicesAndMultipartFallbackStayContiguous
@@ -788,7 +764,13 @@ fn server_ratings_follow_server_order() {
 #[test]
 fn airings_map_from_the_calendar_and_cards() {
     let calendar = parsed(
-        Op::UpcomingAirings,
+        &Op::UpcomingAirings {
+            start: jiff::civil::date(2026, 11, 5),
+            time_zone_id: String::new(),
+            filter: String::new(),
+            start_index: 0,
+            limit: 0,
+        },
         &json!({"events": [
             {"date": "2026-11-05", "items": [
                 {"content_id": "movie:dune-3", "type": "movie", "title": "Dune",
@@ -862,15 +844,15 @@ fn airings_map_from_the_calendar_and_cards() {
 // siloExtrasMapFromCatalogItemDetail
 #[test]
 fn extras_map_from_catalog_item_detail() {
-    let query = Query {
-        item_id: "movie-1".into(),
-        ..Query::default()
-    };
+    let item_id = || "movie-1".to_owned();
     // Extras arrive with the detail; there is no separate extras read.
-    refused(Op::SpecialFeatures, &query);
-    refused(Op::LocalTrailers, &query);
+    refused(&Op::SpecialFeatures { item_id: item_id() });
+    refused(&Op::LocalTrailers { item_id: item_id() });
     assert!(
-        request(Op::Item, &query)
+        request(&Op::Item {
+            item_id: item_id(),
+            fields: Vec::new(),
+        })
             .relative_endpoint
             .contains("still_width=1280")
     );

@@ -114,3 +114,20 @@ fn an_extended_backdrop_refreshes_to_the_same_image() {
     replaced["backdrop_url"] = renewed("fresh-0").into();
     assert_eq!(after(&backdrops[0], &replaced), Some(renewed("fresh-0")));
 }
+
+/// Home rows kept across restarts hold references without addresses. The live rows supply those, for as
+/// long as the session that signed them.
+#[test]
+fn signed_addresses_end_with_the_session() {
+    let (_queue, app) = silo_app();
+    let session = app.auth.active().unwrap();
+    let card = json!({"content_id": "movie-1", "type": "movie", "title": "Movie",
+        "poster_url": "https://silo.example.test/img/p.webp?sig=a"});
+    let poster = session.adapter().map_media_item(&card, session.id()).unwrap().artwork.primary.unwrap();
+    let stored: ArtworkRef = serde_json::from_value(serde_json::to_value(&poster).unwrap()).unwrap();
+    let request = artwork_provider(&app.auth).resolve_artwork(&stored).unwrap();
+    assert_eq!(request.url.query(), Some("sig=a"));
+
+    app.auth.discard();
+    assert_eq!(session.adapter().artwork_sources().unwrap().url_of(&stored), None);
+}

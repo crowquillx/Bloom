@@ -116,7 +116,11 @@ An airing map describes an episode to air: `type` (`episode`, or `season_premier
 
 `ArtworkRef::cacheKey()` serializes only token-free canonical fields. Token rotation or a refreshed provider representation does not change the cache key. `ImageCacheProvider` delegates cache misses to `IArtworkProvider`; `JellyfinArtworkProvider` resolves the current authenticated request with an authorization header and no query token. The resolved request URL is never persisted or logged.
 
+In Rust a Silo reference carries its signed URL in memory only: it is not in JSON, `Debug`, equality or the cache key. `ArtworkSources` finds it again for a reference that was read back from a disk cache. The Silo adapter owns that store and fills it with everything it maps, `Auth` clears it whenever a session ends, and it holds at most 8,192 images, the oldest going first.
+
 ## Playback boundary
+
+A playback source from Silo has `trickplayAvailable: true` when the server has seek previews of that file; the key is absent otherwise. The preview request is made from the source, so no call order matters. Jellyfin lists previews with the item instead and never sets it.
 
 A `PlaybackDescriptor` is valid when it has a valid `MediaRef` and finalized `StreamRequest`. `PlaybackService` parses the response and delegates `PlaybackInfo` mapping through `AuthenticationService::mapPlaybackInfo`; `AuthenticationService` forwards it to the selected `IProviderAdapter`. `PlaybackService` then obtains the adapter's `IPlaybackProvider` to finalize the stream. `JellyfinPlaybackProvider` resolves relative stream and trickplay-tile URLs, adds current request authentication and track hints, and identifies the canonical playback method. Additional-part item DTOs are mapped before `PlayerController` receives them, so multipart identity uses canonical `itemId`. Autoplay and compatibility fallbacks also request a provider-finalized descriptor instead of constructing or selecting authenticated Jellyfin URLs. Playback positions and multipart durations remain milliseconds through the controller and service façade. The provider serializes report endpoints and payloads, including Jellyfin's final millisecond-to-tick conversion. Provider endpoints, query authentication, provider time units, and reporting DTOs stay outside the controller.
 
