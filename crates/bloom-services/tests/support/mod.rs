@@ -4,6 +4,7 @@
 pub mod servers;
 
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -40,10 +41,23 @@ pub fn eventually(what: &str, mut done: impl FnMut() -> bool) {
 }
 
 #[derive(Default)]
-pub struct Keyring(Mutex<BTreeMap<(String, String), Secret>>);
+pub struct Keyring(Mutex<BTreeMap<(String, String), Secret>>, AtomicUsize);
+
+impl Keyring {
+    /// Takes none of the next `count` changes.
+    pub fn refuse(&self, count: usize) {
+        self.1.store(count, Ordering::SeqCst);
+    }
+
+    fn check(&self) -> Result<(), String> {
+        let refused = self.1.try_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(1)).is_ok();
+        if refused { Err("the keyring is locked".into()) } else { Ok(()) }
+    }
+}
 
 impl SecretStore for Keyring {
     fn set(&self, service: &str, account: &str, secret: &Secret) -> Result<(), String> {
+        self.check()?;
         lock(&self.0).insert((service.into(), account.into()), secret.clone());
         Ok(())
     }
@@ -53,6 +67,7 @@ impl SecretStore for Keyring {
     }
 
     fn delete(&self, service: &str, account: &str) -> Result<(), String> {
+        self.check()?;
         lock(&self.0).remove(&(service.into(), account.into()));
         Ok(())
     }

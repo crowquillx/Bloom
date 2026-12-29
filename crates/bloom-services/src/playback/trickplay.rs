@@ -34,13 +34,12 @@ impl Playback {
         if !self.may_play(&context, &CancelToken::new())? {
             return Ok(TrickplayInfo::new());
         }
-        let Some(watch) = provider.create_playback_info_request(&context, &media, None) else {
+        // The item's files, as they are now. The provider also notes in them which have previews, and
+        // describes no request below for one without.
+        let info = self.read_info(&context, &media)?;
+        if !info.media_sources.iter().any(|file| file.id == file_id) {
             return Ok(TrickplayInfo::new());
-        };
-        let answer = json(&self.read(watch)?);
-        // The provider keeps what it needs from this for the next request; the info itself is not
-        // of interest here.
-        let _ = provider.parse_playback_info_response(&context, &media, &answer, None);
+        }
         let Some(request) = provider.create_trickplay_info_request(&context, &media, file_id) else {
             return Ok(TrickplayInfo::new());
         };

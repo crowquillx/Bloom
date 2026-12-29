@@ -14,13 +14,14 @@ use bloom_models::provider::{
     ProviderCatalogResponse, ProviderCatalogTriState,
 };
 use bloom_models::{LibrarySort, MediaItem, MediaRow, SortOrder};
+use bloom_rt::parallel;
 use serde_json::Value;
 
+use super::AT_ONCE;
 use super::Library;
 use super::items::{distinct, titles};
 use crate::error::{Result, ServiceError};
 use crate::memo::Memo;
-use crate::parallel;
 use crate::sync::lock;
 
 /// Cards of a row Bloom adds, and of a server's row where it accepts a cap: Silo's own rows hold
@@ -273,7 +274,7 @@ impl Library {
     fn read_recommendations(&self, libraries: &[String], sorted: Vec<String>) -> Result<()> {
         let (version, answers) = parallel::both(
             || self.server_version(),
-            || parallel::each(libraries, |library| self.read_categories(library)),
+            || parallel::each(libraries, AT_ONCE, |library| self.read_categories(library)),
         );
         let mut complete = version.is_ok() && answers.iter().all(Result::is_ok);
         let result = match answers.iter().rev().find_map(|answer| answer.as_ref().err()) {
@@ -296,7 +297,7 @@ impl Library {
             .iter()
             .flat_map(|library| ids.chunks(recommendations::MEMBERSHIP_BATCH_SIZE).map(move |ids| (library, ids)))
             .collect();
-        let members = parallel::each(&batches, |(library, ids)| {
+        let members = parallel::each(&batches, AT_ONCE, |(library, ids)| {
             let query = ProviderCatalogQuery { item_ids: ids.to_vec(), ..self.within(library) };
             Ok::<_, ServiceError>(self.read(Operation::LibraryMembership, &query)?.raw_items)
         });

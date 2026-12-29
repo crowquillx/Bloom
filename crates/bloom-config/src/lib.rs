@@ -10,7 +10,6 @@ mod text_enum;
 pub mod audio_device;
 pub mod cache_migration;
 pub mod config;
-pub mod detail_cache;
 pub mod input;
 pub mod language;
 pub mod library_cache;

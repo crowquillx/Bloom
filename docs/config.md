@@ -20,7 +20,7 @@ Persistence lifecycle
 - Pending changes flush on `QCoreApplication::aboutToQuit`, `ConfigManager` destruction, explicit `save()`, and `flushPendingSave()`.
 - Write/open/commit failures keep the document dirty for a later retry, populate `lastPersistenceError`, and emit `persistenceFailed(message)`. Successful persistence clears the error and emits `configurationPersisted()`.
 - ConfigManager starts with a valid current default document so isolated consumers remain safe before `load()`. Schema migrations and repair run only from `load()`; persistence never invokes migration code and refuses to overwrite the last known-good file with an invalid in-memory document.
-- Invalid JSON and failed-schema/migration input is moved to a recovery filename using a Windows-safe UTC timestamp such as `app.json.corrupt-20260810T142233123Z` before defaults are atomically written. If the backup cannot be created, Bloom uses defaults in memory without overwriting the original.
+- Invalid JSON and failed-schema/migration input is moved to a recovery filename using a Windows-safe UTC timestamp such as `app.json.corrupt-20260810T142233123Z` before defaults are atomically written. If the backup cannot be created, Bloom uses defaults in memory without overwriting the original. The Rust app keeps this up, also for a file it cannot read: until a load succeeds no change is written, and `last_persistence_error` says so. It treats `track_preferences.json` the same way.
 
 Best practices
 - Add Q_PROPERTY for each new setting to enable reactive QML bindings.

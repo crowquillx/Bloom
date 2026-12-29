@@ -6,9 +6,9 @@ use super::mpv::{ART_PROFILES, default_profiles, legacy_profiles, v22_profiles};
 use super::schema::{VERSION, no_bloom_profiles, no_input_bindings};
 use super::settings::{PlayerBackend, ScreensaverMode, StartupBufferingMode};
 use bloom_models::provider::{ProviderKind, ServerConnection};
+use bloom_models::space_ids::{deterministic_member_id, deterministic_space_id};
 use crate::json::{at, empty, int, map, object_mut, put, text};
 use serde_json::{Value, json};
-use uuid::Uuid;
 
 /// `None` for a version this Bloom does not know.
 pub(super) fn migrate(doc: Value) -> Option<Value> {
@@ -200,15 +200,14 @@ fn scope_assignments(settings: &mut Value) {
 
 /// The first space holds the connection in use, or the only one.
 fn first_bloom_profile(connections: &Value) -> Value {
-    const NAMESPACE: Uuid = Uuid::from_u128(0xa3f7c2e1_9b4d_5e8a_b1c6_2d4f8a0e7b93);
     let mut ids: Vec<&str> = at(connections, &["items"]).as_array().into_iter().flatten().map(|item| text(at(item, &["id"])).trim()).collect();
     ids.retain(|id| !id.is_empty());
     ids.sort_unstable();
     ids.dedup();
     let active = text(at(connections, &["active"])).trim();
     let Some(connection) = ids.iter().copied().find(|id| *id == active).or(if ids.len() == 1 { Some(ids[0]) } else { None }) else { return no_bloom_profiles() };
-    let id = Uuid::new_v5(&NAMESPACE, format!("bloom-profile\n{connection}").as_bytes()).to_string();
-    let member = Uuid::new_v5(&NAMESPACE, format!("bloom-member\n{id}\n{connection}").as_bytes()).to_string();
+    let id = deterministic_space_id(connection);
+    let member = deterministic_member_id(&id, connection);
     let now = bloom_models::jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%SZ").to_string();
     json!({
         "version": 1,

@@ -42,13 +42,46 @@ fn a_missing_file_loads_as_empty() {
 }
 
 #[test]
-fn unusable_files_are_removed() {
-    let fixture = Fixture::new();
-    for text in [r#"{"season-1": {"audio": 2, "subtitle": -1}}"#, "{ invalid json", "[]", r#"{"version": 5, "scopes": {}}"#] {
+fn unusable_files_are_kept_aside() {
+    for (text, reason) in [(r#"{"season-1": {"audio": 2, "subtitle": -1}}"#, "corrupt"), ("{ invalid json", "corrupt"), ("[]", "corrupt"),
+        (r#"{"version": 5, "scopes": {}}"#, "migratefail")] {
+        let fixture = Fixture::new();
         fixture.write(text);
-        assert!(fixture.open().get(SEASON, "season-1").is_empty());
+        let preferences = fixture.open();
+        assert!(preferences.get(SEASON, "season-1").is_empty());
         assert!(!fixture.path().exists(), "{text}");
+        let kept: Vec<_> = std::fs::read_dir(fixture.path().parent().unwrap()).unwrap().map(|entry| entry.unwrap().path())
+            .filter(|path| path.to_string_lossy().contains(&format!("track_preferences.json.{reason}-"))).collect();
+        assert_eq!(kept.len(), 1, "{text}");
+        assert_eq!(std::fs::read_to_string(&kept[0]).unwrap(), text);
+        // New picks are saved as usual.
+        preferences.set(MOVIE, "movie-1", audio(1));
+        preferences.flush();
+        assert_eq!(fixture.open().get(MOVIE, "movie-1"), audio(1));
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_file_is_left_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = Fixture::new();
+    let config = fixture.config();
+    let text = r#"{"version": 4, "scopes": {}}"#;
+    fixture.write(text);
+    let allow = |mode| std::fs::set_permissions(fixture.path(), std::fs::Permissions::from_mode(mode)).unwrap();
+    allow(0o000);
+    if std::fs::read(fixture.path()).is_ok() { return; } // Root reads everything.
+    let preferences = TrackPreferences::open(config.clone(), fixture.timers.clone());
+    preferences.set(MOVIE, "movie-1", audio(1));
+    preferences.flush();
+    assert_eq!(preferences.get(MOVIE, "movie-1"), audio(1));
+    // Saving the settings does not hide it.
+    assert!(config.save());
+    assert!(config.last_persistence_error().unwrap().contains("track_preferences.json"));
+    drop(preferences);
+    allow(0o600);
+    assert_eq!(std::fs::read_to_string(fixture.path()).unwrap(), text);
 }
 
 #[test]

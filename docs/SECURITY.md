@@ -33,7 +33,7 @@ Native Silo login, refresh, `/auth/me`, and profile PIN request/response wire co
 
 Sign in with a code ("device sign-in", and Jellyfin Quick Connect) never handles a password on the TV. The device code or Quick Connect secret it polls with lives only in `DeviceSignInSession` memory and is never put in logs, QML, or config. Silo's travels only in request bodies. Jellyfin's status read takes the secret as its `secret` query parameter, which `JellyfinRequestFactory::redactedUrl` redacts in logs, and the one-shot token exchange sends it in the body. It is cleared when the code ends. A live Silo code is withdrawn on the server when the user backs out; Jellyfin has no withdrawal, so Bloom stops polling and the server forgets the request after ten minutes. The short user code and its link are shown on screen and never persisted. Approved tokens are stored through `CredentialStore` exactly like a password login's.
 
-Native and compatibility connections are separate. A Silo compatibility listener uses the MediaBrowser/Jellyfin credential flow and profile suffix limitations; the native listener uses `/api/v1` and must pass health detection. A `401` is handled by the selected provider's refresh-once policy. Only a refused refresh leads to provider-aware session expiry/logout; when the refresh endpoint cannot be reached, Bloom keeps the stored tokens and tries again later; Bloom never retries native requests by switching to a Jellyfin endpoint.
+Native and compatibility connections are separate. A Silo compatibility listener uses the MediaBrowser/Jellyfin credential flow and profile suffix limitations; the native listener uses `/api/v1` and must pass health detection. A `401` is handled by the selected provider's refresh-once policy. Only a refused refresh leads to provider-aware session expiry/logout; when the refresh endpoint cannot be reached, Bloom keeps the stored tokens and tries again later. The Rust app deletes a saved sign-in only when the server itself refuses it with a `401` that cannot be renewed, or when the user signs out or removes the account: a `403`, an unreadable answer (a captive portal), or an answer for another account keeps it and shows why. Choosing a server type or backing out of the profiles forgets only a sign-in that was never completed. Bloom never retries native requests by switching to a Jellyfin endpoint.
 
 **Requirements**:
 - On Linux, a Secret Service-compatible keyring must be available (GNOME Keyring or KWallet).
@@ -87,7 +87,7 @@ Alternatively, use the "Sign Out" button in Bloom's settings, which deletes all 
 
 - **No Logging**: Connection access, refresh, and profile tokens are never logged or written to disk outside the secure keychain by current config writes.
 - **Encrypted at Rest**: Platform keychains encrypt credentials using OS-level encryption (e.g., user's login password on Linux, Windows Data Protection API on Windows).
-- **Automatic Cleanup**: Signing out deletes the credential from the keychain immediately.
+- **Automatic Cleanup**: Signing out deletes the credential from the keychain immediately. When the keyring refuses a change, the Rust app tries it again with the next change and when it quits; after that only the log says that an entry was left behind.
 
 ## Developer Notes
 

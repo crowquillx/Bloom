@@ -3,15 +3,16 @@
 use bloom_models::provider::{CatalogMetadata, ProviderCatalogOperation as Operation, ProviderCatalogQuery};
 use bloom_models::{LetterIndex, MediaItem, Person, library};
 use bloom_policy::search_scope::{merge_library_results, searchable_library_ids};
+use bloom_rt::parallel;
 use std::time::Duration;
 
+use super::AT_ONCE;
 use super::Library;
 use super::capabilities::Capability;
 use super::items::{first_error_if_all_failed, titles};
 use super::query::ItemQuery;
 use super::request::Patience;
 use crate::error::{Result, ServiceError};
-use crate::parallel;
 use crate::sync::lock;
 
 /// More titles than this are not downloaded only to index them.
@@ -47,7 +48,7 @@ impl Library {
         match self.search_scope(excluded)? {
             None => self.read_items(Operation::Search, &query),
             Some(libraries) => {
-                let answers = parallel::each(&libraries, |library| {
+                let answers = parallel::each(&libraries, AT_ONCE, |library| {
                     self.read_items(
                         Operation::Search,
                         &ProviderCatalogQuery { parent_id: library.clone(), ..query.clone() },

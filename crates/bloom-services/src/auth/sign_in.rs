@@ -10,10 +10,9 @@ use bloom_models::provider::{
 };
 use serde_json::{Map, Value};
 
-use super::renewal::Validity;
+use super::renewal::{BLOCKED, UNREACHABLE, Validity};
 use super::*;
 
-const UNREACHABLE: &str = "Could not reach the server. Your sign-in is saved, so try again later.";
 const NO_CONNECTION: &str = "Could not connect to server. Please check the URL and your network connection.";
 const INCOMPLETE: &str = "Authentication response was incomplete.";
 
@@ -72,13 +71,14 @@ impl Auth {
         lock(&self.0.state).choice
     }
 
-    /// Chooses the kind of server to sign in to. Another choice abandons the current sign-in.
+    /// Chooses the kind of server to sign in to. Another choice leaves the current sign-in, which
+    /// stays saved unless it was never completed.
     pub fn set_provider_choice(&self, choice: ProviderChoice) {
         if self.provider_choice() == choice {
             return;
         }
         let was_authenticated = self.is_authenticated();
-        self.leave(Leaving::Forget);
+        self.leave(Leaving::Suspend);
         lock(&self.0.state).choice = choice;
         self.forget_sign_in_options();
         if was_authenticated {
@@ -89,7 +89,7 @@ impl Auth {
     /// Signs in with a password and makes the connection the active one. Any session before it is
     /// left, but keeps its credentials.
     pub fn sign_in(&self, address: &str, username: &str, password: &Secret) -> Result<SignIn> {
-        self.leave(Leaving::Keep);
+        self.leave(Leaving::Suspend);
         let attempt = self.begin_attempt();
         let address = ServerAddress::parse(address).ok_or_else(|| ServiceError::refused("Server URL is required."))?;
         let transport = (self.0.transports)();
@@ -233,11 +233,16 @@ impl Auth {
             refresh: result.refresh_token.clone(),
             profile: result.profile_token.clone(),
         };
+        // Another step may follow, and be abandoned. Read before the new tokens replace it; when in
+        // doubt there was one, so that nothing saved is lost.
+        let unfinished = adapter.supports_capability(ProviderCapability::Profiles)
+            && self.0.vault.read(&connection).is_ok_and(|saved| !saved.can_sign_in());
         let session = self.create_session(adapter, connection.clone(), credentials.clone());
         {
             let mut state = lock(&session.state);
             state.facts = (&result).into();
             state.lifetime = Lifetime::starting_now(result.expires_in_seconds);
+            state.unfinished = unfinished;
         }
         let replaced = {
             let mut state = lock(&self.0.state);
@@ -267,7 +272,10 @@ impl Auth {
     /// once.
     pub(super) fn finish_sign_in(&self, session: &Arc<Session>, attempt: &Attempt) -> Result<SignIn> {
         attempt.check()?;
-        lock(&session.state).expiry = Expiry::None;
+        {
+            let mut state = lock(&session.state);
+            (state.expiry, state.unfinished) = (Expiry::None, false);
+        }
         self.emit(AuthEvent::AccountChanged);
         self.set_step(SignInStep::Authenticated);
         self.emit(AuthEvent::SignedIn { connection_id: session.id.clone() });
@@ -275,8 +283,8 @@ impl Auth {
     }
 
     /// Signs in to the connection that was active last. `None` when there is none, or it has no
-    /// saved sign-in. An unreachable server keeps the sign-in for the next start; a refused one is
-    /// deleted.
+    /// saved sign-in. Only one that the server itself refuses, with a 401, is deleted; anything else
+    /// that goes wrong keeps it, with an error to show, and this can be called again.
     pub fn restore(&self) -> Result<Option<SignIn>> {
         let Some(connection) = self.0.config.active_connection() else { return Ok(None) };
         let attempt = self.begin_attempt();
@@ -323,7 +331,7 @@ impl Auth {
         // A refused session may have been signed in to again elsewhere: read storage anew.
         let stale = {
             let mut state = lock(&self.0.state);
-            let refused = state.sessions.get(id).is_some_and(|session| lock(&session.state).rejected);
+            let refused = state.sessions.get(id).is_some_and(|session| lock(&session.state).rejected.is_some());
             refused.then(|| state.sessions.remove(id)).flatten()
         };
         if let Some(stale) = stale {
@@ -338,7 +346,7 @@ impl Auth {
             Validity::Valid => {}
             _ if attempt.check().is_err() => return Err(ConnectFailure::Failed(ServiceError::SessionChanged)),
             Validity::Invalid => return Err(ConnectFailure::Refused),
-            Validity::Unreachable => return Err(ConnectFailure::Failed(ServiceError::refused(UNREACHABLE))),
+            Validity::Unproven(why) => return Err(ConnectFailure::Failed(ServiceError::refused(why))),
         }
         attempt.check().map_err(ConnectFailure::Failed)?;
 
@@ -367,8 +375,11 @@ impl Auth {
         match self.validate(session, attempt) {
             Validity::Invalid => match self.renew(session) {
                 TokenRenewal::Renewed => self.validate(session, attempt),
-                TokenRenewal::Rejected => Validity::Invalid,
-                TokenRenewal::Unavailable => Validity::Unreachable,
+                TokenRenewal::Rejected => match lock(&session.state).rejected {
+                    Some(Refusal::Status(_)) => Validity::Unproven(BLOCKED),
+                    _ => Validity::Invalid,
+                },
+                TokenRenewal::Unavailable => Validity::Unproven(UNREACHABLE),
             },
             validity => validity,
         }

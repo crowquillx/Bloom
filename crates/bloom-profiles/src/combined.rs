@@ -1,13 +1,13 @@
 //! Several libraries of one server as one list: the combined Movies and Series pages.
 
 use std::collections::BTreeMap;
-use std::thread;
 
 use bloom_config::logging::category::LIBRARY;
 use bloom_models::combined_library::CombinedLibraryCursor;
 use bloom_models::provider::ProviderLibraryQueryCapabilities;
 use bloom_models::text::case_fold;
 use bloom_models::{FilterOptions, LibraryFilter, LibraryKind, LibrarySort, MediaItem, SortOrder};
+use bloom_rt::parallel;
 use bloom_services::library::{ItemPage, ItemQuery, TriState};
 use bloom_services::{Library, ServiceError};
 
@@ -100,7 +100,7 @@ impl CombinedLibrary {
             })
             .collect();
         let library = &self.library;
-        let pages = each(&queries, |query| {
+        let pages = parallel::each(&queries, queries.len(), |query| {
             let page = library.items(query)?.changed();
             page.ok_or_else(|| ServiceError::InvalidResponse(String::new()))
         });
@@ -125,7 +125,7 @@ impl CombinedLibrary {
     /// fails is left out.
     pub fn filter_options(&self) -> FilterOptions {
         let types = &self.query.include_item_types;
-        let answers = each(&self.library_ids, |id| self.library.filter_options(id, types, true));
+        let answers = parallel::each(&self.library_ids, self.library_ids.len(), |id| self.library.filter_options(id, types, true));
         let answers: Vec<_> = answers.into_iter().filter_map(Result::ok).collect();
         let union = |of: fn(&FilterOptions) -> &Vec<String>| {
             let names = answers.iter().flat_map(of).map(|name| ((case_fold(name), name.clone()), ()));
@@ -197,16 +197,4 @@ fn item_types(kind: LibraryKind) -> Vec<String> {
 /// A show without any episode is not worth a card.
 fn is_empty_series(item: &MediaItem) -> bool {
     item.is_series() && item.child_count == Some(0)
-}
-
-/// Reads side by side, and answers in order. A space has a handful of libraries of one kind.
-fn each<T: Sync, R: Send>(items: &[T], read: impl Fn(&T) -> R + Sync) -> Vec<R> {
-    let read = &read;
-    thread::scope(|scope| {
-        let threads: Vec<_> = items.iter().map(|item| scope.spawn(move || read(item))).collect();
-        let join = |thread: thread::ScopedJoinHandle<'_, R>| {
-            thread.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-        };
-        threads.into_iter().map(join).collect()
-    })
 }

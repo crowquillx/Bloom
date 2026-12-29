@@ -10,7 +10,7 @@ migration parts of `src/core`. Rust paths are under `crates/bloom-config/src`.
 | `app.json` in the same place, loaded at start; defaults written when missing | done | `paths.rs`, `config/mod.rs`, `config/schema.rs` |
 | Migrations from every version up to 30, which stays the version so both apps can share the file | done | `config/migrate.rs` |
 | Unknown keys survive a rewrite, also inside connections and mpv profiles | done | `config/mod.rs`, `json.rs` |
-| Corrupt, unknown-version or malformed file moved to `app.json.<reason>-<time>`; an unreadable one left alone | done | `config/mod.rs`, `storage.rs` |
+| Corrupt, unknown-version or malformed file moved to `app.json.<reason>-<time>`; one that cannot be read or moved is not written over until a load succeeds | done; C++ overwrote an unreadable file with the next change | `config/mod.rs`, `storage.rs` (`OnDisk`) |
 | Atomic writes through a symlink, private permissions for a new file | done | `storage.rs` |
 | Steppers and sliders save after 350 ms, other settings at once; flush, and a save when the last handle goes | done | `config/mod.rs` |
 | Failed saves reported, kept as the last error, and repeated by the next change or flush | done | `config/mod.rs`, `PersistenceEvent` |
@@ -41,8 +41,9 @@ migration parts of `src/core`. Rust paths are under `crates/bloom-config/src`.
 | Pointer or keys in use, cursor hidden while navigating, cues for UI sounds | done; `bloom` feeds it events and hides the cursor | `input/mode.rs` |
 | Controller navigation acts as key presses | done: the key is named here, `bloom` sends it | `Action::navigation_key` |
 | Track picks per season and movie and connection, with delays; schema 2 to 4; retries; adoption at sign-in | done | `track_preferences.rs` |
+| Damaged or newer track picks moved to `track_preferences.json.<reason>-<time>`; an unreadable file left alone and reported | done; C++ deleted or overwrote it | `track_preferences.rs` |
 | Library cache: paged snapshots, freshness, pruning, damaged rows | done | `library_cache.rs` |
-| Detail cache in memory and on disk, per connection | done | `detail_cache.rs` |
+| Detail cache in memory and on disk, per connection | dropped: nothing used it; details are read again, with validators (`bloom-services`) | |
 | Old cache directory moved | done | `cache_migration.rs` |
 | Log file with levels, categories and rules; five old files of 5 MB, kept for a week | done; lines also name their category | `logging/` |
 | Credentials removed from logged addresses | done, now for every line | `logging/redact.rs` |
@@ -175,5 +176,5 @@ the same name unless the method says otherwise.
 | `TrackPreferencesManagerTest` | done | `track_preferences/tests.rs` |
 | `LibraryCacheStoreTest` | done | `library_cache.rs` |
 | `LoggingConfigTest` | done | `logging/` |
-| `connectionScopeCacheKeysAreCollisionResistant` (`SimilarItemsRetryTest`) | done | `detail_cache.rs` |
+| `connectionScopeCacheKeysAreCollisionResistant` (`SimilarItemsRetryTest`) | dropped with the detail cache | |
 | `serverRatingsLeadExternalRatings` (`HomeRowsAndWatchlistTest`) | done | `ratings.rs` |

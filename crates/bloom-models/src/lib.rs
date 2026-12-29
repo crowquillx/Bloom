@@ -41,6 +41,7 @@ pub mod segments;
 pub mod server_tracks;
 pub mod sessions;
 pub mod shuffle;
+pub mod space_ids;
 pub mod streams;
 pub mod subtitle_appearance;
 pub mod subtitle_search;

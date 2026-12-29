@@ -8,10 +8,10 @@ use bloom_models::provider::{
     ProviderCatalogResponse,
 };
 use bloom_models::{PosterBadgeLayout, SubtitleAppearance};
+use bloom_rt::parallel;
 
 use super::Library;
 use crate::error::{Result, ServiceError};
-use crate::parallel;
 use crate::sync::lock;
 
 /// The server's last document. A write sends it back, so that fields Bloom does not know survive.

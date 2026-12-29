@@ -4,7 +4,7 @@
 use crate::config::{Config, Setting};
 use crate::json::{at, int, lock, map, pretty, text};
 use crate::logging::category;
-use crate::storage::ConfigStorage;
+use crate::storage::{ConfigStorage, OnDisk};
 use bloom_rt::{Subscription, TimerHandle, Timers};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -174,7 +174,7 @@ struct Inner { path: PathBuf, config: Option<Config>, timers: Timers, state: Mut
 
 /// By connection, then by id, for seasons and movies.
 #[derive(Default)]
-struct State { titles: [BTreeMap<String, BTreeMap<String, TitlePreferences>>; 2], dirty: bool, retries: u32, timer: Option<TimerHandle> }
+struct State { titles: [BTreeMap<String, BTreeMap<String, TitlePreferences>>; 2], file: OnDisk, dirty: bool, retries: u32, timer: Option<TimerHandle> }
 
 impl TrackPreferences {
     /// Loads the file and follows the active connection of `config`.
@@ -229,12 +229,11 @@ impl Drop for Owner { fn drop(&mut self) { self.inner.save_if_dirty(); } }
 impl Inner {
     fn load(path: PathBuf, config: Option<Config>, timers: Timers) -> Arc<Self> {
         let inner = Arc::new(Self { path, config, timers, state: Mutex::default(), writing: Mutex::default() });
-        let bytes = match std::fs::read(&inner.path) {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                if error.kind() != std::io::ErrorKind::NotFound { log::warn!(target: category::CONFIG, "Cannot read the track preferences: {error}"); }
-                return inner;
-            }
+        let storage = ConfigStorage::new(&inner.path);
+        let bytes = match storage.read() {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => return inner,
+            Err(error) => { inner.protect(&error); return inner; }
         };
         let root: Value = serde_json::from_slice(&bytes).unwrap_or_default();
         let section = |value: &Value, kind: TitleKind| -> BTreeMap<String, TitlePreferences> {
@@ -246,8 +245,11 @@ impl Inner {
             Some(VERSION) => map(at(&root, &["scopes"])).into_iter().collect(),
             Some(2 | 3) => vec![(inner.migration_scope(), root)],
             _ => {
-                log::warn!(target: category::CONFIG, "The track preferences are damaged or too old to use, starting over");
-                if let Err(error) = std::fs::remove_file(&inner.path) { log::warn!(target: category::CONFIG, "Cannot remove the old track preferences: {error}"); }
+                // A newer Bloom may have written it, so it is kept, as app.json is.
+                match storage.backup(if version.is_some() { "migratefail" } else { "corrupt" }) {
+                    Ok(path) => log::warn!(target: category::CONFIG, "The track preferences are damaged or of another version, starting over; the old ones are {}", path.display()),
+                    Err(error) => inner.protect(&error),
+                }
                 return inner;
             }
         };
@@ -263,6 +265,15 @@ impl Inner {
         }
         inner.save_if_dirty();
         inner
+    }
+
+    /// The file may hold picks this run does not know: nothing is written over it.
+    fn protect(&self, error: &str) {
+        let file = OnDisk::protected(error);
+        lock(&self.state).file = file.clone();
+        let OnDisk::Protected(error) = file else { return };
+        log::warn!(target: category::CONFIG, "{error}");
+        if let Some(config) = &self.config { config.report_track_error(error); }
     }
 
     /// Whose picks are read and written now.
@@ -313,6 +324,7 @@ impl Inner {
         let _writing = lock(&self.writing);
         let bytes = {
             let mut state = lock(&self.state);
+            if state.file != OnDisk::Known { return; }
             if !std::mem::replace(&mut state.dirty, false) { return; }
             pretty(&state.to_json())
         };

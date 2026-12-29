@@ -5,15 +5,16 @@ use bloom_models::provider::{
 };
 use bloom_models::{Chapter, Extra, MediaItem, Person, Secret};
 use bloom_policy::episodes::next_episode;
+use bloom_rt::parallel;
 use serde_json::Value;
 use url::Url;
 
+use super::AT_ONCE;
 use super::Library;
 use super::capabilities::Capability;
 use super::items::first_error_if_all_failed;
 use super::request::{Fetched, Patience};
 use crate::error::{Result, ServiceError};
-use crate::parallel;
 use crate::sync::lock;
 
 /// One title, read for its page.
@@ -138,7 +139,7 @@ impl Library {
             .into_iter()
             .filter(|operation| self.serves(*operation, &query))
             .collect();
-        let answers = parallel::each(&operations, |operation| {
+        let answers = parallel::each(&operations, AT_ONCE, |operation| {
             let response = self.read(*operation, &query)?;
             Ok(self.session.adapter().map_extras(&response.raw_items, self.connection_id(), item_id))
         });
@@ -180,7 +181,7 @@ impl Library {
         };
         let seasons: Vec<String> =
             children(series_id, "Season")?.iter().map(|season| season.item_id().to_owned()).collect();
-        let episodes = parallel::each(&super::items::distinct(&seasons), |season| children(season, "Episode"));
+        let episodes = parallel::each(&super::items::distinct(&seasons), AT_ONCE, |season| children(season, "Episode"));
         Ok(episodes.into_iter().collect::<Result<Vec<_>>>()?.into_iter().flatten().collect())
     }
 

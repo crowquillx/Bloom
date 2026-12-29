@@ -240,7 +240,7 @@ impl Auth {
         let adapter = adapter
             .filter(|_| offered)
             .ok_or_else(|| ServiceError::refused("This server doesn't offer sign-in with a code."))?;
-        self.leave(Leaving::Keep);
+        self.leave(Leaving::Suspend);
         let target = Arc::new(Target {
             adapter,
             context: self.0.device.context(&found.base_url),

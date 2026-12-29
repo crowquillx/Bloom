@@ -10,14 +10,15 @@ use bloom_models::provider::{
     ProviderKind, ProviderLibraryQueryCapabilities,
 };
 use bloom_models::{FilterOptions, LibraryView, MediaItem, continue_watching, library};
+use bloom_rt::parallel;
 use serde_json::Value;
 use uuid::Uuid;
 
+use super::AT_ONCE;
 use super::Library;
 use super::query::{ItemQuery, sorted};
 use super::request::{Fetched, Patience};
 use crate::error::{Result, ServiceError};
-use crate::parallel;
 use crate::sync::lock;
 
 /// Items read around a random offset where the server picks none itself. Silo caps such a page.
@@ -181,7 +182,7 @@ impl Library {
 
     /// The genres, tags and studios of a library, sorted. Fails only when nothing could be read.
     pub fn filter_options(&self, parent_id: &str, item_types: &[String], recursive: bool) -> Result<FilterOptions> {
-        let answers = parallel::each(&["", "genres", "studios"], |facet| {
+        let answers = parallel::each(&["", "genres", "studios"], AT_ONCE, |facet| {
             let query = ProviderCatalogQuery {
                 parent_id: parent_id.to_owned(),
                 include_item_types: item_types.to_vec(),
@@ -295,7 +296,7 @@ impl Library {
             let library = libraries.first().map_or("", String::as_str);
             return self.sample(Operation::HeroItems, query(library));
         }
-        let answers = parallel::each(&libraries, |library| self.sample(Operation::HeroItems, query(library)));
+        let answers = parallel::each(&libraries, AT_ONCE, |library| self.sample(Operation::HeroItems, query(library)));
         if let Some(error) = first_error_if_all_failed(&answers) {
             return Err(error);
         }
@@ -305,7 +306,7 @@ impl Library {
     /// The overview of each series, empty where it could not be read.
     pub fn series_overviews(&self, series_ids: &[String]) -> HashMap<String, String> {
         let ids = distinct(series_ids);
-        let overviews = parallel::each(&ids, |id| {
+        let overviews = parallel::each(&ids, AT_ONCE, |id| {
             let response = self.read(Operation::Item, &self.item(id)).ok()?;
             let item = self.session.adapter().map_media_item(&response.raw_item.into(), self.connection_id())?;
             Some(item.overview)

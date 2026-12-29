@@ -256,17 +256,3 @@ fn quotas_without_a_limit_have_none() {
     assert_eq!(quotas.of(Movie), Quota { days: Some(7), limit: Some(10), used: 10, remaining: Some(0), restricted: true });
     assert_eq!(quotas.of(Tv), Quota { days: None, limit: None, used: 3, remaining: None, restricted: false });
 }
-
-#[test]
-fn work_side_by_side_keeps_its_order_and_its_limit() {
-    let (running, most) = (AtomicUsize::new(0), AtomicUsize::new(0));
-    let results = side_by_side(&(0..40).collect::<Vec<_>>(), 4, |number| {
-        most.fetch_max(running.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
-        std::thread::yield_now();
-        running.fetch_sub(1, Ordering::SeqCst);
-        number * 2
-    });
-    assert_eq!(results, (0..40).map(|number| number * 2).collect::<Vec<_>>());
-    assert!(most.into_inner() <= 4);
-    assert!(side_by_side(&[] as &[i32], 4, |number| *number).is_empty());
-}

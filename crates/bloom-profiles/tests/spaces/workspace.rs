@@ -331,6 +331,50 @@ fn canceling_an_add_goes_back() {
 }
 
 #[test]
+fn adding_again_while_going_back_keeps_the_way_back() {
+    let app = app();
+    app.workspace.begin_add(None);
+    let gate = Gate::default();
+    let held = gate.clone();
+    app.servers.hook(move |_| {
+        held.pass();
+        None
+    });
+    app.servers.clear();
+    let workspace = app.workspace.clone();
+    let returning = std::thread::spawn(move || workspace.cancel_add());
+    eventually("the way back to start", || !app.servers.requests().is_empty());
+    app.workspace.begin_add(None);
+    gate.open();
+    assert_eq!(returning.join().unwrap(), Err(WorkspaceError::Superseded));
+    assert_eq!((app.live(), app.workspace.state().read(|state| state.adding)), (String::new(), true));
+    assert_eq!(app.workspace.cancel_add(), Ok(()));
+    assert_eq!(app.live(), "alice");
+}
+
+#[test]
+fn a_sign_in_after_a_failed_way_back_is_followed() {
+    let app = app();
+    let carol = single(&app, "Carol", "carol");
+    app.workspace.begin_add(None);
+    app.servers.account("token-alice", |account| account.offline = true);
+    assert!(app.workspace.cancel_add().is_err());
+    // At the login screen.
+    app.auth.activate("carol").unwrap();
+    assert_eq!((app.live(), active_space(&app)), ("carol".into(), carol));
+}
+
+#[test]
+fn adding_an_account_while_the_server_is_down_keeps_the_saved_one() {
+    let app = started(&[]);
+    app.servers.account("token-alice", |account| account.offline = true);
+    app.auth.restore().unwrap_err();
+    app.workspace.begin_add(None);
+    app.auth.set_provider_choice(Some(bloom_models::provider::ProviderKind::Silo));
+    assert_eq!(app.token_of("alice"), "token-alice");
+}
+
+#[test]
 fn adding_during_a_switch_returns_to_the_session_before_it() {
     let app = app();
     let carol = single(&app, "Carol", "carol");

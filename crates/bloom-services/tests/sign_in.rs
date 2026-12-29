@@ -250,18 +250,20 @@ fn no_profiles_after_a_switch_is_an_error_in_the_authenticated_step() {
 }
 
 #[test]
-fn restoring_refuses_another_accounts_answer() {
+fn restoring_refuses_another_accounts_answer_but_keeps_the_sign_in() {
     let queue = Queue::new();
     let app = App::new(&queue.http);
     let saved = connection(ProviderKind::Silo, "silo", "silo.example.test", "42");
     app.save(&saved, "stale-access", "", true);
-    queue.reply(200, r#"{"id":"43","username":"Bob","role":"user"}"#);
-    assert_eq!(app.auth.restore(), Err(ServiceError::NotSignedIn));
-    assert_eq!(app.auth.active_connection(), None);
+    queue.reply(200, r#"{"id":"43","username":"Bob","role":"user","permissions":[],"download_allowed":true}"#);
+    let error = app.auth.restore().unwrap_err();
+    assert!(error.user_message().starts_with("The server answered for another account."), "{error}");
+    assert!(!app.auth.is_authenticated());
+    assert_eq!(app.config.active_connection().unwrap().connection_id, "silo");
     let requests = queue.requests();
     assert_eq!(requests.len(), 1);
     assert_eq!(path_of(&requests[0]), "/api/v2/account/me");
-    assert_eq!(app.stored("silo", CredentialKind::AccessToken), "");
+    assert_eq!(app.stored("silo", CredentialKind::AccessToken), "stale-access");
 }
 
 #[test]

@@ -6,6 +6,7 @@
 mod executor;
 mod generation;
 mod observable;
+pub mod parallel;
 mod signal;
 mod timers;
 

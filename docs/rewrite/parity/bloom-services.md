@@ -20,7 +20,8 @@ the caller's job (`Generation`, `CancelToken`). Nothing here has run against a r
 | Silo profiles: list, choice, PIN, switch; the profile token goes with the choice | done | `src/auth/profiles.rs` |
 | Steps `credentials`, `profile`, `pin`, `authenticated`; the account is announced before the last | done | `SignInStep`, `AuthEvent` |
 | `isRestoringSession` | not here: `restore` and `activate` block, `bloom` shows that they run | |
-| Restore at startup; an unreachable server keeps the sign-in, a refused one asks again, another account's answer is refused | done | `Auth::restore` |
+| Restore at startup: only a 401 that cannot be renewed deletes the sign-in. An unreachable server, a 403, an unreadable answer and another account's answer keep it, each with its own message | done; C++ deleted it on all but the first | `Auth::restore`, `src/auth/renewal.rs` |
+| Choosing a server type, or backing out of the profiles (`abandon_sign_in`), forgets only a sign-in that was never completed | done; C++ deleted the active one | `Leaving`, `tests/saved_sign_ins.rs` |
 | A Jellyfin login from before connections moves to the keyring | done | `src/auth/vault.rs` |
 | Renewal: one per connection however many requests wait, 15 s deadline, kept through an outage, saved even when the connection was dropped meanwhile | done | `src/auth/renewal.rs` |
 | A session dropped during its renewal and loaded again could renew with the same token once more | known gap: needs a drop, a reload and a 401 within one renewal | `src/auth/renewal.rs` |
@@ -30,6 +31,7 @@ the caller's job (`Generation`, `CancelToken`). Nothing here has run against a r
 | Sign-out: local at once, server told in the background (5 s), Silo renews an expired token for it, expired sessions skip it | done | `Auth::sign_out` |
 | Removing a connection's credentials ends its server session | done | `Auth::remove_credentials` |
 | Credential writes on one background thread, in order, waited for on quit | done; the app must call `flush_credentials(limit)` | `src/auth/vault.rs` |
+| A change the keyring refused is tried once more with the next change and with each flush, which answers false while one is left | done; C++ only logged it | `src/auth/vault.rs`, `tests/saved_sign_ins.rs` |
 | Recovery ping on the session route; a Silo session renews before it counts as expired | done | `Auth::ping`, `src/auth/renewal.rs` |
 | Administrator right, subtitle right, the account's track defaults | done | `AccountFacts` |
 | Silo sign-in sessions: load, revoke, keep the known list on failure | done | `Auth::{load_auth_sessions, revoke_auth_session}` |

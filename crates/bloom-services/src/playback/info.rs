@@ -5,9 +5,9 @@ use bloom_http::{CancelToken, UnauthorizedPolicy};
 use bloom_jellyfin::requests;
 use bloom_models::RetryPolicy;
 use bloom_models::provider::{
-    PlaybackRequest, ProviderCatalogOperation, ProviderCatalogQuery, ProviderKind, StoredTrackPreference,
+    PlaybackProviderContext, PlaybackRequest, ProviderCatalogOperation, ProviderCatalogQuery, ProviderKind, StoredTrackPreference,
 };
-use bloom_models::{MediaItem, PlaybackInfo};
+use bloom_models::{MediaItem, MediaRef, PlaybackInfo};
 
 use super::{Playback, json, options, text_or};
 use crate::error::{Result, ServiceError};
@@ -18,15 +18,7 @@ const UNAVAILABLE: &str = "Playback information is unavailable.";
 impl Playback {
     /// The versions of an item with their tracks, and which tracks the server would pick.
     pub fn info(&self, item_id: &str) -> Result<PlaybackInfo> {
-        let provider = self.provider();
-        let (context, media) = (self.context()?, self.media(item_id));
-        let request = provider
-            .create_playback_info_request(&context, &media, None)
-            .ok_or_else(|| ServiceError::Unsupported(UNAVAILABLE.into()))?;
-        let answer = json(&self.read(request)?);
-        let info = provider
-            .parse_playback_info_response(&context, &media, &answer, None)
-            .map_err(|error| ServiceError::refused(text_or(error.0, UNAVAILABLE)))?;
+        let info = self.read_info(&self.context()?, &self.media(item_id))?;
         let mut info = self.with_stored_tracks(info);
         if let Some(defaults) = self.session.facts().playback_defaults.filter(|defaults| !defaults.is_empty()) {
             for source in &mut info.media_sources {
@@ -36,6 +28,18 @@ impl Playback {
             }
         }
         Ok(info)
+    }
+
+    /// The versions as the server lists them.
+    pub(super) fn read_info(&self, context: &PlaybackProviderContext, media: &MediaRef) -> Result<PlaybackInfo> {
+        let provider = self.provider();
+        let request = provider
+            .create_playback_info_request(context, media, None)
+            .ok_or_else(|| ServiceError::Unsupported(UNAVAILABLE.into()))?;
+        let answer = json(&self.read(request)?);
+        provider
+            .parse_playback_info_response(context, media, &answer, None)
+            .map_err(|error| ServiceError::refused(text_or(error.0, UNAVAILABLE)))
     }
 
     /// Adds the track choice the server stores for this title. Playback waits for this read, so a

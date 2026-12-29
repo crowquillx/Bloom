@@ -55,6 +55,10 @@ type Name = (String, CredentialKind);
 #[derive(Default)]
 struct Queue {
     jobs: VecDeque<Job>,
+    /// Changes storage did not take. Each gets one more try with the next change and with each
+    /// flush, which bounds how often a locked keyring asks. A newer change of the same credential
+    /// replaces them, so there are never more than a few for each connection.
+    failed: Vec<Job>,
     running: bool,
     /// What storage does not say yet, with the number of the change. Kept when a write fails, so
     /// that this run at least goes on with the current tokens.
@@ -62,6 +66,7 @@ struct Queue {
     changes: u64,
 }
 
+#[derive(Clone)]
 enum Job {
     /// An empty secret removes the entry.
     Set {
@@ -144,20 +149,23 @@ impl Vault {
         Ok(Credentials { access, refresh, profile: read(CredentialKind::ProfileToken)? })
     }
 
-    /// Waits until every change is stored, but not longer than `limit`.
+    /// Tries once more what storage did not take, and waits until every change is stored, but not
+    /// longer than `limit`. False when something is still not stored.
     pub fn flush(&self, limit: Duration) -> bool {
+        self.enqueue(|_| {});
         let queue = lock(&self.shared.queue);
         let (queue, _) = self
             .shared
             .idle
             .wait_timeout_while(queue, limit, |queue| queue.running)
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        !queue.running
+        !queue.running && queue.failed.is_empty()
     }
 
     fn enqueue(&self, add: impl FnOnce(&mut Queue)) {
         let mut queue = lock(&self.shared.queue);
         add(&mut queue);
+        queue.retry_failed();
         if queue.running || queue.jobs.is_empty() {
             return;
         }
@@ -175,7 +183,7 @@ impl Vault {
 impl Drop for Vault {
     fn drop(&mut self) {
         if !self.flush(DRAIN_TIMEOUT) {
-            log::warn!(target: AUTH, "Quitting before every credential change was stored");
+            log::warn!(target: AUTH, "Quitting although not every credential change was stored; an account may ask to sign in again");
         }
     }
 }
@@ -186,6 +194,38 @@ impl Queue {
         let change = self.changes;
         self.unsaved.insert((connection.connection_id.clone(), kind), (change, secret.clone()));
         self.jobs.push_back(Job::Set { connection, kind, secret, change });
+    }
+
+    fn is_latest(&self, connection: &ServerConnection, kind: CredentialKind, change: u64) -> bool {
+        self.unsaved.get(&(connection.connection_id.clone(), kind)).is_some_and(|(latest, _)| *latest == change)
+    }
+
+    /// Puts failed changes before the waiting ones, as they are older, except what a newer change
+    /// has overtaken.
+    fn retry_failed(&mut self) {
+        for job in std::mem::take(&mut self.failed).into_iter().rev() {
+            match job {
+                Job::Set { ref connection, kind, change, .. } => {
+                    if self.is_latest(connection, kind, change) {
+                        self.jobs.push_front(job);
+                    }
+                }
+                Job::RemoveAll { ref connection, change } => {
+                    let left: Vec<_> =
+                        CredentialKind::ALL.into_iter().filter(|kind| self.is_latest(connection, *kind, change)).collect();
+                    if left.len() == CredentialKind::ALL.len() {
+                        self.jobs.push_front(job);
+                        continue;
+                    }
+                    // Signed in again meanwhile: the new credentials must stay.
+                    for kind in left {
+                        let connection = connection.clone();
+                        self.jobs.push_front(Job::Set { connection, kind, secret: Secret::default(), change });
+                    }
+                }
+                Job::FinishLegacy { .. } => self.jobs.push_front(job),
+            }
+        }
     }
 }
 
@@ -202,13 +242,19 @@ impl Shared {
                 job
             };
             // A panicking store must not leave the queue marked as running forever.
-            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.run(job))).is_err() {
+            let run = || self.run(job.clone());
+            let stored = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).unwrap_or_else(|_| {
                 log::error!(target: AUTH, "The credential store failed unexpectedly");
+                false
+            });
+            if !stored {
+                lock(&self.queue).failed.push(job);
             }
         }
     }
 
-    fn run(&self, job: Job) {
+    /// False when it has to be tried again.
+    fn run(&self, job: Job) -> bool {
         match job {
             Job::Set { connection, kind, secret, change } => {
                 let stored = if secret.is_empty() {
@@ -216,20 +262,24 @@ impl Shared {
                 } else {
                     self.store.write(&connection, kind, &secret)
                 };
-                self.settle(&connection, &[kind], change, stored);
+                self.settle(&connection, &[kind], change, stored)
             }
             Job::RemoveAll { connection, change } => {
                 let removed = self.store.remove_all(&connection, &self.config.device_id(), &LegacyLogin::default());
-                self.settle(&connection, &CredentialKind::ALL, change, removed);
+                self.settle(&connection, &CredentialKind::ALL, change, removed)
             }
-            Job::FinishLegacy { connection, access } => self.finish_legacy(&connection, &access),
+            Job::FinishLegacy { connection, access } => {
+                // Tried again by the next read at the latest.
+                self.finish_legacy(&connection, &access);
+                true
+            }
         }
     }
 
-    fn settle(&self, connection: &ServerConnection, kinds: &[CredentialKind], change: u64, stored: Result<(), String>) {
+    fn settle(&self, connection: &ServerConnection, kinds: &[CredentialKind], change: u64, stored: Result<(), String>) -> bool {
         if let Err(error) = stored {
-            log::warn!(target: AUTH, "Could not store a credential change: {error}");
-            return;
+            log::warn!(target: AUTH, "Could not store a credential change, trying again with the next one: {error}");
+            return false;
         }
         let mut queue = lock(&self.queue);
         for kind in kinds {
@@ -238,6 +288,7 @@ impl Shared {
                 queue.unsaved.remove(&name);
             }
         }
+        true
     }
 
     fn read_jellyfin(&self, connection: &ServerConnection) -> Result<Secret, String> {

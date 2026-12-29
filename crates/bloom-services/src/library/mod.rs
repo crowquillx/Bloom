@@ -85,6 +85,9 @@ pub enum LibraryEvent {
     },
 }
 
+/// Requests one call keeps in flight at a time.
+const AT_ONCE: usize = 6;
+
 /// Clones share the caches.
 #[derive(Clone)]
 pub struct LibraryService(Arc<Inner>);

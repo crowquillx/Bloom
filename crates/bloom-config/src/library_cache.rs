@@ -1,7 +1,6 @@
 //! Library pages on disk, so a library shows at once and scrolls back without new requests.
 //! The schema is the Qt app's, and both can use the same file.
 
-use crate::detail_cache::now_ms;
 use crate::json::{at, lock, text};
 use crate::logging::category;
 use rusqlite::{Connection, OptionalExtension, Transaction, params, params_from_iter};
@@ -9,10 +8,12 @@ use serde_json::Value;
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// How long a snapshot counts as fresh unless the caller says otherwise.
 pub const DEFAULT_TTL: Duration = Duration::from_secs(600);
+
+fn now_ms() -> i64 { SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_millis() as i64) }
 
 /// What is stored for one parent, in server order.
 #[derive(Clone, Debug, Default, PartialEq)]

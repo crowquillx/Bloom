@@ -8,14 +8,13 @@ mod address;
 mod map;
 
 use std::fmt;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use bloom_http::{CancelToken, HttpError, HttpTransport, Request, RequestOptions, Response};
 use bloom_models::jiff::civil::Date;
 use bloom_models::requests::{BrowseKind, BrowseSort, DiscoverRow, DiscoveryItem, RequestBackend, RequestItem, RequestMediaType};
 use bloom_models::NetworkError;
+use bloom_rt::parallel;
 use serde_json::{Value, json};
 
 use crate::{BrowseEntry, Created, NewRequest, RequestError};
@@ -218,7 +217,7 @@ impl Seerr {
 
     /// Discover's first page: every row with titles.
     pub(crate) fn discover(&self) -> Result<Vec<DiscoverRow>> {
-        let rows: Vec<_> = side_by_side(&ROWS, ROWS.len(), |(key, _)| self.discover_row(key, 1));
+        let rows: Vec<_> = parallel::each(&ROWS, ROWS.len(), |(key, _)| self.discover_row(key, 1));
         // One bad row leaves a gap. When all fail, the first says why.
         if rows.iter().all(|row| row.is_err()) { return rows.into_iter().collect(); }
         let rows: Vec<_> = rows.into_iter().flatten().filter(|row| !row.items.is_empty()).collect();
@@ -229,7 +228,7 @@ impl Seerr {
     pub fn genres(&self) -> Result<Vec<BrowseEntry>> {
         let mut entries: Vec<BrowseEntry> = Vec::new();
         let mut failure = None;
-        for (media_type, genres) in side_by_side(RequestMediaType::ALL, 2, |media_type| (*media_type, self.get(&format!("genres/{media_type}"), &[]))) {
+        for (media_type, genres) in parallel::each(RequestMediaType::ALL, 2, |media_type| (*media_type, self.get(&format!("genres/{media_type}"), &[]))) {
             let genres = genres.unwrap_or_else(|error| { failure = Some(error); Value::Null });
             for genre in genres.as_array().into_iter().flatten() {
                 let (name, Some(id)) = (map::text(genre, "name"), map::int(genre, "id").filter(|id| *id >= 0)) else { continue };
@@ -263,7 +262,7 @@ impl Seerr {
     pub fn requests(&self, count: i32) -> Result<Vec<RequestItem>> {
         let body = self.get("request", &[("take", &count.clamp(1, 50).to_string()), ("skip", "0"), ("filter", "all"), ("sort", "added")])?;
         let requests = body["results"].as_array().ok_or_else(|| invalid("the request list has no results"))?;
-        Ok(side_by_side(requests, PARALLEL_TITLES, |request| {
+        Ok(parallel::each(requests, PARALLEL_TITLES, |request| {
             let (media_type, tmdb_id) = map::requested_title(request)?;
             let details = self.get(&format!("{media_type}/{tmdb_id}"), &[]).ok()?;
             Some(map::request(request, map::title(&details, media_type)?))
@@ -353,20 +352,6 @@ fn creation_error(error: Box<HttpError>) -> RequestError {
         (Some(409), _) => RequestError::AlreadyRequested,
         _ => failure(error),
     }
-}
-
-/// Runs `work` on every item, at most `limit` at a time, and keeps the order.
-fn side_by_side<T: Sync, R: Send>(items: &[T], limit: usize, work: impl Fn(&T) -> R + Sync) -> Vec<R> {
-    let results: Vec<_> = items.iter().map(|_| Mutex::new(None)).collect();
-    let next = AtomicUsize::new(0);
-    let run = || while let Some((item, slot)) = { let at = next.fetch_add(1, Ordering::Relaxed); items.get(at).zip(results.get(at)) } {
-        *slot.lock().unwrap() = Some(work(item));
-    };
-    std::thread::scope(|scope| {
-        for _ in 1..limit.min(items.len()) { scope.spawn(run); }
-        run();
-    });
-    results.into_iter().filter_map(|slot| slot.into_inner().unwrap()).collect()
 }
 
 #[cfg(test)]

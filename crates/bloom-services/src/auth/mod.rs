@@ -32,7 +32,7 @@ pub use session::{AccountFacts, ApiRequest, ConnectionSession};
 use crate::DeviceInfo;
 use crate::error::{Result, ServiceError};
 use crate::sync::lock;
-use session::{Expiry, Lifetime, Session, SessionState};
+use session::{Expiry, Lifetime, Refusal, Session, SessionState};
 use vault::{Credentials, Vault};
 
 /// Makes a transport for one connection, so that ending one session cancels only its requests.
@@ -157,11 +157,13 @@ impl Attempt {
     }
 }
 
-/// What happens to the sign-in when the active session is left.
+/// Why the active session is left, which decides what stays saved.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Leaving {
-    Keep,
-    Forget,
+    /// To go somewhere else. A saved sign-in stays; one that was never completed is dropped.
+    Suspend,
+    /// For good: deletes the sign-in in use, or else the one the next start would restore.
+    SignOut,
 }
 
 impl Auth {
@@ -267,7 +269,7 @@ impl Auth {
     /// Whether the server refused this connection's sign-in.
     pub fn is_rejected(&self, connection_id: &str) -> bool {
         let session = lock(&self.0.state).sessions.get(connection_id).cloned();
-        session.is_some_and(|session| lock(&session.state).rejected)
+        session.is_some_and(|session| lock(&session.state).rejected.is_some())
     }
 
     fn handle(&self, session: &Arc<Session>) -> ConnectionSession {
@@ -460,14 +462,21 @@ impl Auth {
 
     /// Leaves the active session but keeps its sign-in, to add another server or account.
     pub fn suspend(&self) {
-        self.leave(Leaving::Keep);
+        self.leave(Leaving::Suspend);
         self.emit(AuthEvent::SignedOut);
     }
 
-    /// Forgets the active sign-in without telling the server: an abandoned sign-in, or a session
-    /// the server already ended.
+    /// Backs out of choosing a profile or entering its PIN. An account that was saved before stays
+    /// signed in on its server and saved; a sign-in that was never completed is forgotten.
+    pub fn abandon_sign_in(&self) {
+        self.suspend();
+    }
+
+    /// Deletes the active sign-in, or the one the next start would restore, without telling the
+    /// server: it already ended the session. To back out of a sign-in, use
+    /// [`abandon_sign_in`](Self::abandon_sign_in).
     pub fn discard(&self) {
-        self.leave(Leaving::Forget);
+        self.leave(Leaving::SignOut);
         self.emit(AuthEvent::SignedOut);
     }
 
@@ -516,29 +525,34 @@ impl Auth {
     fn leave(&self, leaving: Leaving) {
         self.cancel_device_sign_in();
         ArtworkRef::clear_transient_source_urls();
-        let (session, had, dropped) = {
+        let (session, unfinished, had, dropped) = {
             let mut state = lock(&self.0.state);
             std::mem::take(&mut state.attempt).0.cancel();
             let session = state.active.take();
             let had = (!state.profiles.is_empty(), !state.auth_sessions.is_empty());
             state.profiles.clear();
             state.auth_sessions.clear();
+            let unfinished = session.as_ref().is_some_and(|session| lock(&session.state).unfinished);
             let dropped = session.clone().filter(|session| {
-                leaving == Leaving::Forget
+                leaving == Leaving::SignOut
                     || !state.tracked.contains(&session.id)
                     || state.step != SignInStep::Authenticated
             });
             if let Some(session) = &dropped {
                 state.sessions.remove(&session.id);
             }
-            (session, had, dropped)
+            (session, unfinished, had, dropped)
         };
-        let connection = session.map(|session| session.connection()).or_else(|| self.0.config.active_connection());
+        let connection = session.map(|session| session.connection());
+        let forgotten = match leaving {
+            Leaving::Suspend => connection.filter(|_| unfinished),
+            Leaving::SignOut => connection.or_else(|| self.0.config.active_connection()),
+        };
         if let Some(session) = dropped {
-            if leaving == Leaving::Forget { session.supersede() } else { session.end() }
+            if forgotten.is_some() { session.supersede() } else { session.end() }
         }
         let config = &self.0.config;
-        match connection.filter(|_| leaving == Leaving::Forget) {
+        match forgotten {
             Some(connection) => {
                 self.forget(&connection);
                 if connection.provider_kind == ProviderKind::Jellyfin {
@@ -559,7 +573,8 @@ impl Auth {
         self.set_step(SignInStep::Credentials);
     }
 
-    /// Waits until every credential change is stored, but not longer than `limit`.
+    /// Tries once more what the keyring did not take, and waits until every credential change is
+    /// stored, but not longer than `limit`. False when something is still not stored.
     pub fn flush_credentials(&self, limit: Duration) -> bool {
         self.0.vault.flush(limit)
     }

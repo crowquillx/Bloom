@@ -5,6 +5,21 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
+/// Whether a file may be written over.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum OnDisk {
+    /// What is in memory came from the file, or there was nothing to lose.
+    #[default]
+    Known,
+    /// The file could not be read, or not moved aside, so it may hold what this run does not
+    /// know. Nothing replaces it until a load succeeds. Says why, for the user.
+    Protected(String),
+}
+
+impl OnDisk {
+    pub fn protected(error: &str) -> Self { Self::Protected(format!("{error}. Changes last only until Bloom closes, so that the file is not lost.")) }
+}
+
 #[derive(Clone, Debug)]
 pub struct ConfigStorage { path: PathBuf }
 
@@ -12,9 +27,13 @@ impl ConfigStorage {
     pub fn new(path: impl Into<PathBuf>) -> Self { Self { path: path.into() } }
     pub fn path(&self) -> &Path { &self.path }
 
-    /// Errors are sentences for the settings screen, not just the OS text.
-    pub fn read(&self) -> Result<Vec<u8>, String> {
-        fs::read(&self.path).map_err(|error| format!("Could not open {} for reading: {error}", self.path.display()))
+    /// `None` when there is no file. Errors are sentences for the settings screen, not just the OS text.
+    pub fn read(&self) -> Result<Option<Vec<u8>>, String> {
+        match fs::read(&self.path) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(format!("Could not open {} for reading: {error}", self.path.display())),
+        }
     }
 
     pub fn write_atomically(&self, data: &[u8]) -> Result<(), String> {

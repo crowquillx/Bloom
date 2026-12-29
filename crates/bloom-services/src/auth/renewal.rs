@@ -21,8 +21,22 @@ const PING_TIMEOUT: Duration = Duration::from_secs(10);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Validity {
     Valid,
+    /// The server itself refused the token, with a 401.
     Invalid,
-    Unreachable,
+    /// No answer that says so either way. The sign-in stays saved.
+    Unproven(&'static str),
+}
+
+pub(super) const UNREACHABLE: &str = "Could not reach the server. Your sign-in is saved, so try again later.";
+pub(super) const BLOCKED: &str = "The server, or a proxy in front of it, refused access. Your sign-in is saved. Check the proxy and the account's rights, then try again.";
+const NOT_THE_SERVER: &str = "Something other than your media server answered, such as a network's login page. Your sign-in is saved. Check your connection and the server, then try again.";
+const OTHER_ACCOUNT: &str = "The server answered for another account. Your sign-in is saved. Try again, or sign in to this server again.";
+
+/// Why a token was not renewed.
+enum RenewalFailure {
+    Refused(Refusal),
+    /// May succeed later.
+    Unavailable,
 }
 
 impl From<ProviderAuthenticationRequest> for ApiRequest {
@@ -45,23 +59,23 @@ impl Auth {
             if state.ended {
                 return TokenRenewal::Unavailable;
             }
-            if state.rejected {
+            if state.rejected.is_some() {
                 return TokenRenewal::Rejected;
             }
             (state.credentials.refresh.clone(), state.connection.clone())
         };
         let outcome = match self.request_renewal(&*session.adapter, &connection.base_url, &refresh, RENEWAL_TIMEOUT) {
             Ok(renewed) => renewed,
-            Err(TokenRenewal::Rejected) => {
+            Err(RenewalFailure::Refused(refusal)) => {
                 let mut state = lock(&session.state);
                 // Refers to a sign-in that was replaced meanwhile.
                 if state.superseded {
                     return TokenRenewal::Unavailable;
                 }
-                state.rejected = true;
+                state.rejected = Some(refusal);
                 return TokenRenewal::Rejected;
             }
-            Err(outcome) => return outcome,
+            Err(RenewalFailure::Unavailable) => return TokenRenewal::Unavailable,
         };
         // The state stays locked while the change is queued: signing out or in again meanwhile must
         // not be overtaken by these tokens.
@@ -89,12 +103,13 @@ impl Auth {
         base_url: &str,
         refresh: &Secret,
         timeout: Duration,
-    ) -> Result<ProviderAuthenticationResult, TokenRenewal> {
+    ) -> Result<ProviderAuthenticationResult, RenewalFailure> {
         let authenticator = adapter.authenticator();
-        // Without a refresh token (Jellyfin) a refused access token cannot be renewed.
+        // Without a refresh token (Jellyfin) a refused access token cannot be renewed. Only a 401
+        // for that one leads here.
         let request = Some(refresh).filter(|refresh| !refresh.is_empty());
         let request = request.and_then(|refresh| authenticator.create_refresh_request(refresh));
-        let request = request.ok_or(TokenRenewal::Rejected)?;
+        let request = request.ok_or(RenewalFailure::Refused(Refusal::Proven))?;
         let options = RequestOptions::default().attempt_timeout(timeout);
         let answer =
             self.send_anonymous(&self.0.renewals, &options, &CancelToken::new(), adapter, base_url, &request.into());
@@ -103,11 +118,14 @@ impl Auth {
                 let renewed = authenticator.parse_refresh_response(&answer.body);
                 renewed.filter(ProviderAuthenticationResult::is_valid_refresh).ok_or_else(|| {
                     log::warn!(target: AUTH, "Token refresh returned an unreadable response");
-                    TokenRenewal::Unavailable
+                    RenewalFailure::Unavailable
                 })
             }
-            Err(error) if matches!(error.http_status(), Some(400 | 401 | 403)) => Err(TokenRenewal::Rejected),
-            Err(_) => Err(TokenRenewal::Unavailable),
+            Err(error) => Err(match error.http_status() {
+                Some(401) => RenewalFailure::Refused(Refusal::Proven),
+                Some(status @ (400 | 403)) => RenewalFailure::Refused(Refusal::Status(status)),
+                _ => RenewalFailure::Unavailable,
+            }),
         }
     }
 
@@ -128,10 +146,14 @@ impl Auth {
                     self.set_facts(session, (&identity).into());
                     Validity::Valid
                 }
-                _ => Validity::Invalid,
+                Some(_) => Validity::Unproven(OTHER_ACCOUNT),
+                None => Validity::Unproven(NOT_THE_SERVER),
             },
-            Err(error) if matches!(error.status, Some(401 | 403)) => Validity::Invalid,
-            Err(_) => Validity::Unreachable,
+            Err(error) => match error.status {
+                Some(401) => Validity::Invalid,
+                Some(403) => Validity::Unproven(BLOCKED),
+                _ => Validity::Unproven(UNREACHABLE),
+            },
         }
     }
 

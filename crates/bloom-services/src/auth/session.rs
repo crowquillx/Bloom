@@ -50,6 +50,16 @@ pub(super) enum Expiry {
     Announced,
 }
 
+/// Who said that a sign-in is over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Refusal {
+    /// The server, with a 401.
+    Proven,
+    /// This other status. A proxy or firewall in front of the server gives such answers too, so the
+    /// saved sign-in must survive it.
+    Status(u16),
+}
+
 pub(super) struct Session {
     pub id: String,
     pub adapter: Arc<dyn ProviderAdapter>,
@@ -71,8 +81,11 @@ pub(super) struct SessionState {
     /// The profile being chosen, before its token exists.
     pub pending_profile: Option<String>,
     pub facts: AccountFacts,
-    /// The server refused the refresh token, so only a new sign-in helps.
-    pub rejected: bool,
+    /// The token cannot be renewed, so only a new sign-in helps.
+    pub rejected: Option<Refusal>,
+    /// A new sign-in that has not reached its profile yet, for an account that had none saved.
+    /// Leaving it leaves nothing behind.
+    pub unfinished: bool,
     pub expiry: Expiry,
     pub ended: bool,
     /// Signed in again or signed out: a late renewal of this session must not be stored.

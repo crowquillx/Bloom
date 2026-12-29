@@ -142,16 +142,24 @@ struct Inner {
 
 #[derive(Default)]
 struct Flow {
-    switching: bool,
-    /// The connection this controller is signing in to. Its sign-in event is no news.
-    activating: Option<String>,
-    /// The switch goes on once the login screen has signed in to this connection.
-    awaiting: Option<String>,
+    operation: Operation,
     adding: Option<Adding>,
-    /// Where to return when a switch fails.
-    previous: Previous,
     /// While above zero, changes to the spaces start no switch.
     holds: usize,
+}
+
+/// What this controller does with the live session. While it signs in itself, sign-in events are
+/// no news.
+#[derive(Default)]
+enum Operation {
+    #[default]
+    Idle,
+    /// Looks for a source, and returns to this when there is none.
+    Switching(Previous),
+    /// Goes back to this connection after an account was not added.
+    Returning(String),
+    /// The switch goes on once the login screen has signed in to this connection.
+    Awaiting(String),
 }
 
 struct Adding {
@@ -167,7 +175,11 @@ struct Previous {
 
 impl Flow {
     fn is_idle(&self) -> bool {
-        !self.switching && self.activating.is_none() && self.holds == 0
+        matches!(self.operation, Operation::Idle) && self.holds == 0
+    }
+
+    fn is_switching(&self) -> bool {
+        matches!(self.operation, Operation::Switching(_))
     }
 }
 
@@ -298,7 +310,7 @@ impl Workspace {
             if !flow.is_idle() {
                 return;
             }
-            flow.switching = true;
+            flow.operation = Operation::Switching(Previous::default());
             self.0.operations.begin()
         };
         // Things may have settled since this was asked for.
@@ -309,7 +321,7 @@ impl Workspace {
             return;
         };
         let previous = Previous { space_id: None, connection_id: Some(live) };
-        if self.step(&token, |flow| flow.previous = previous).is_ok() {
+        if self.step(&token, |flow| flow.operation = Operation::Switching(previous)).is_ok() {
             self.publish();
             // Ends as an event.
             let _ = self.sign_in_to_first(&space.id, &space.sign_in_order(), &token);
@@ -332,12 +344,11 @@ impl Workspace {
     /// to where that one started.
     fn begin_switch(&self, previous: Previous) -> Token {
         let mut flow = lock(&self.0.flow);
-        if !flow.switching || flow.previous.space_id.is_none() {
-            flow.previous = previous;
-        }
-        flow.switching = true;
-        flow.awaiting = None;
-        flow.activating = None;
+        let previous = match std::mem::take(&mut flow.operation) {
+            Operation::Switching(earlier) if earlier.space_id.is_some() => earlier,
+            _ => previous,
+        };
+        flow.operation = Operation::Switching(previous);
         self.0.operations.begin()
     }
 
@@ -345,10 +356,11 @@ impl Workspace {
     fn interrupt(&self) -> Option<Previous> {
         let mut flow = lock(&self.0.flow);
         self.0.operations.cancel();
-        flow.awaiting = None;
-        flow.activating = None;
-        let previous = std::mem::take(&mut flow.previous);
-        std::mem::take(&mut flow.switching).then_some(previous)
+        match std::mem::take(&mut flow.operation) {
+            Operation::Switching(previous) => Some(previous),
+            Operation::Returning(id) => Some(Previous { space_id: None, connection_id: Some(id) }),
+            Operation::Idle | Operation::Awaiting(_) => None,
+        }
     }
 
     /// Changes the flow for an operation, unless a newer one took over.
@@ -358,24 +370,19 @@ impl Workspace {
     }
 
     fn end(&self, token: &Token) -> Result<()> {
-        self.step(token, |flow| {
-            flow.switching = false;
-            flow.previous = Previous::default();
-        })?;
+        self.step(token, |flow| flow.operation = Operation::Idle)?;
         self.publish();
         Ok(())
     }
 
     /// Signs in for an operation, which this ends unless signing in failed.
     fn activate(&self, connection_id: &str, token: &Token) -> Result<SignIn> {
-        self.step(token, |flow| flow.activating = Some(connection_id.to_owned()))?;
+        self.step(token, |_| ())?;
         let outcome = self.0.auth.activate(connection_id);
         self.step(token, |flow| {
-            flow.activating = None;
             // Taken over by the login screen.
             if matches!(outcome, Ok(_) | Err(ServiceError::SessionChanged)) {
-                flow.switching = false;
-                flow.previous = Previous::default();
+                flow.operation = Operation::Idle;
             }
         })?;
         self.publish();
@@ -395,7 +402,7 @@ impl Workspace {
                     return Ok(SignIn::Done);
                 }
                 Ok(unfinished) => {
-                    self.step(token, |flow| flow.awaiting = Some(source.clone()))?;
+                    self.step(token, |flow| flow.operation = Operation::Awaiting(source.clone()))?;
                     // The login screen may have been faster.
                     self.settle();
                     return Ok(unfinished);
@@ -413,7 +420,10 @@ impl Workspace {
     }
 
     fn go_back(&self, token: &Token) -> Result<()> {
-        let previous = self.step(token, |flow| flow.previous.clone())?;
+        let previous = self.step(token, |flow| match &flow.operation {
+            Operation::Switching(previous) => previous.clone(),
+            _ => Previous::default(),
+        })?;
         if let Some(space_id) = previous.space_id {
             let _hold = self.hold();
             // Gone meanwhile: stay in the selected one.
@@ -431,7 +441,7 @@ impl Workspace {
     /// this fails.
     pub fn route(&self, connection_id: &str) -> Result<()> {
         let id = connection_id.trim();
-        let switching = lock(&self.0.flow).switching;
+        let switching = lock(&self.0.flow).is_switching();
         if id.is_empty() || (!switching && self.live_connection().as_deref() == Some(id)) {
             return Ok(());
         }
@@ -476,12 +486,15 @@ impl Workspace {
         let Some(adding) = lock(&self.0.flow).adding.take() else { return Ok(()) };
         self.publish();
         let Some(before) = adding.before else { return Ok(()) };
-        self.interrupt();
         let token = {
-            let _flow = lock(&self.0.flow);
+            let mut flow = lock(&self.0.flow);
+            flow.operation = Operation::Returning(before.clone());
             self.0.operations.begin()
         };
         let outcome = self.activate(&before, &token);
+        if !matches!(outcome, Ok(_) | Err(WorkspaceError::Superseded)) {
+            self.end(&token)?;
+        }
         self.follow();
         outcome.map(|_| ())
     }
@@ -524,10 +537,15 @@ impl Workspace {
         let Some(live) = self.live_connection() else { return };
         let (awaited, adding) = {
             let mut flow = lock(&self.0.flow);
-            if flow.switching || flow.activating.is_some() {
-                return;
-            }
-            (flow.awaiting.take(), flow.adding.take())
+            let awaited = match std::mem::take(&mut flow.operation) {
+                Operation::Idle => None,
+                Operation::Awaiting(id) => Some(id),
+                own @ (Operation::Switching(_) | Operation::Returning(_)) => {
+                    flow.operation = own;
+                    return;
+                }
+            };
+            (awaited, flow.adding.take())
         };
         if let Some(adding) = adding {
             self.finish_adding(&live, adding.target);
@@ -577,7 +595,7 @@ impl Workspace {
         let _turn = lock(&self.0.publishing);
         let (switching, adding) = {
             let flow = lock(&self.0.flow);
-            (flow.switching, flow.adding.is_some())
+            (flow.is_switching(), flow.adding.is_some())
         };
         let connections = self.config().connections();
         let live = self.live_connection().unwrap_or_default();

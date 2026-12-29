@@ -13,7 +13,7 @@ only the fake servers of the tests have answered.
 | Behaviour | Status | Rust |
 |---|---|---|
 | The `bloom_profiles` JSON: keys, order of members, optional keys only when set, times in whole UTC seconds | done | `Space::to_json`, `Space::from_json` |
-| The same UUIDv5 space and member IDs as the migration | done | `deterministic_space_id`, `deterministic_member_id` |
+| The same UUIDv5 space and member IDs as the migration | done | `deterministic_space_id`, `deterministic_member_id`, shared through `bloom_models::space_ids` |
 | Migration from version 29 | not here: `bloom-config` | |
 | Repair on load and when connections change: unknown and repeated connections, empty and repeated IDs, single mode, priorities, primary source, active space, empty spaces, malformed entries | done; a space without a name becomes "Space", C++ said "Profile" | `repair` in `src/repository.rs` |
 | Saved again only when a repair changed something | done | `Repository::reload` |

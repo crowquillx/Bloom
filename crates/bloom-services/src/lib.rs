@@ -12,7 +12,6 @@ mod error;
 mod lanes;
 pub mod library;
 mod memo;
-mod parallel;
 pub mod playback;
 mod providers;
 mod requests;

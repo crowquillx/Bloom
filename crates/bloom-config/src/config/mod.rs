@@ -17,7 +17,7 @@ pub use settings::*;
 
 use crate::json::{at, empty, lock, object_mut, pretty, put};
 use crate::logging::category;
-use crate::storage::ConfigStorage;
+use crate::storage::{ConfigStorage, OnDisk};
 use crate::{Paths, logging::Logger};
 use bloom_rt::{Signal, Subscription, TimerHandle, Timers};
 use serde_json::Value;
@@ -41,12 +41,22 @@ struct Inner {
     persistence: Signal<PersistenceEvent>,
 }
 
-struct State { doc: Value, dirty: bool, timer: Option<TimerHandle>, last_error: Option<String> }
+struct State {
+    doc: Value,
+    /// Whether `doc` may replace the file.
+    file: OnDisk,
+    dirty: bool,
+    timer: Option<TimerHandle>,
+    last_error: Option<String>,
+    /// Why the track preferences are in memory only. Apart, so that saving the settings does not clear it.
+    track_error: Option<String>,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PersistenceEvent {
     Saved,
-    /// The settings are in memory only. The next change or flush tries again.
+    /// The settings, or the track preferences, are in memory only. The next change or flush tries
+    /// again, unless the file could not be read: then only another start does.
     Failed(String),
     /// [`Config::last_persistence_error`] changed.
     ErrorChanged,
@@ -62,7 +72,7 @@ impl Config {
             storage: ConfigStorage::new(paths.app_json()),
             paths,
             timers,
-            state: Mutex::new(State { doc: schema::default_document(), dirty: false, timer: None, last_error: None }),
+            state: Mutex::new(State { doc: schema::default_document(), file: OnDisk::Known, dirty: false, timer: None, last_error: None, track_error: None }),
             writing: Mutex::default(),
             changes: Signal::new(),
             persistence: Signal::new(),
@@ -83,11 +93,22 @@ impl Config {
 
     pub fn persistence(&self) -> &Signal<PersistenceEvent> { &self.0.persistence }
 
-    /// Why the settings could not be read or saved, for the settings screen.
-    pub fn last_persistence_error(&self) -> Option<String> { lock(&self.0.state).last_error.clone() }
+    /// Why the settings or the track preferences could not be read or saved, for the settings screen.
+    pub fn last_persistence_error(&self) -> Option<String> {
+        let state = lock(&self.0.state);
+        state.last_error.clone().or_else(|| state.track_error.clone())
+    }
+
+    /// The track preferences have no screen of their own to say this on.
+    pub(crate) fn report_track_error(&self, error: String) {
+        lock(&self.0.state).track_error = Some(error.clone());
+        self.0.persistence.emit(PersistenceEvent::Failed(error));
+        self.0.persistence.emit(PersistenceEvent::ErrorChanged);
+    }
 
     /// Reads `app.json`, bringing older versions up to date. A file that cannot be understood is
-    /// moved aside and replaced by the defaults; one that cannot be read or moved stays untouched.
+    /// moved aside and replaced by the defaults; one that cannot be read or moved stays untouched, whatever is changed until a load
+    /// succeeds.
     pub fn load(&self) {
         let inner = &*self.0;
         assets::prepare_dirs(&inner.paths);
@@ -95,14 +116,15 @@ impl Config {
             let mut state = lock(&inner.state);
             (state.doc, state.dirty, state.timer) = (schema::default_document(), false, None);
         }
-        if !inner.storage.path().exists() {
-            log::info!(target: category::CONFIG, "No settings yet, writing the defaults to {}", inner.storage.path().display());
-            self.save();
-            return;
-        }
         let bytes = match inner.storage.read() {
-            Ok(bytes) => bytes,
-            Err(error) => return inner.fail(error),
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => {
+                log::info!(target: category::CONFIG, "No settings yet, writing the defaults to {}", inner.storage.path().display());
+                lock(&inner.state).file = OnDisk::Known;
+                self.save();
+                return;
+            }
+            Err(error) => return inner.protect(&error),
         };
         inner.set_error(None);
         let loaded = serde_json::from_slice::<Value>(&bytes).map_err(|error| ("corrupt", error.to_string()))
@@ -114,17 +136,21 @@ impl Config {
         match loaded {
             Ok((doc, migrated)) => {
                 let changed = doc != migrated;
-                lock(&inner.state).doc = migrated;
+                {
+                    let mut state = lock(&inner.state);
+                    (state.doc, state.file) = (migrated, OnDisk::Known);
+                }
                 if changed { self.save(); }
             }
             Err((reason, detail)) => {
                 log::warn!(target: category::CONFIG, "Cannot use the settings file ({detail}), going back to the defaults");
                 match inner.storage.backup(reason) {
                     Ok(path) => {
+                        lock(&inner.state).file = OnDisk::Known;
                         log::warn!(target: category::CONFIG, "Kept the old settings as {}", path.display());
                         self.save();
                     }
-                    Err(error) => inner.fail(error),
+                    Err(error) => inner.protect(&error),
                 }
             }
         }
@@ -191,6 +217,14 @@ impl Inner {
             let mut state = lock(&self.state);
             state.timer = None;
             if !force && !state.dirty { return true; }
+            if let OnDisk::Protected(error) = &state.file {
+                let error = error.clone();
+                state.dirty = true;
+                drop(state);
+                drop(writing);
+                self.fail(error);
+                return false;
+            }
             state.dirty = false;
             state.doc.clone()
         };
@@ -208,6 +242,13 @@ impl Inner {
             }
             Err(error) => { self.fail(error); false }
         }
+    }
+
+    /// Keeps everything in memory from here on: the file holds what `doc` lacks.
+    fn protect(&self, error: &str) {
+        let file = OnDisk::protected(error);
+        lock(&self.state).file = file.clone();
+        if let OnDisk::Protected(error) = file { self.fail(error); }
     }
 
     fn fail(&self, error: String) {

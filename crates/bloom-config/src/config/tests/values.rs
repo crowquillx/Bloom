@@ -262,14 +262,63 @@ fn an_unusable_file_is_kept_aside() {
     }
 }
 
+#[cfg(unix)]
 #[test]
-fn an_unreadable_file_is_left_alone() {
+fn an_unreadable_file_is_left_alone_until_it_loads() {
+    use std::os::unix::fs::PermissionsExt;
     let home = Home::new();
-    std::fs::create_dir_all(home.paths().app_json()).unwrap();
+    home.open().set_seerr_base_url("https://requests.test");
+    let (path, before) = (home.paths().app_json(), home.text());
+    let allow = |mode| std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+    allow(0o000);
+    if std::fs::read(&path).is_ok() { return; } // Root reads everything.
+
     let config = home.open();
-    assert!(config.last_persistence_error().is_some());
-    assert_eq!(config.theme(), "Bloom");
-    assert!(home.paths().app_json().is_dir());
+    let events = Seen::on(config.persistence());
+    config.device_id();
+    config.set_theme_song_loop(true);
+    config.set_playback_volume(125);
+    assert!(!config.flush() && !config.save());
+    let error = config.last_persistence_error().unwrap();
+    assert!(error.contains("for reading") && error.contains("until Bloom closes"), "{error}");
+    assert!(events.count(&PersistenceEvent::Failed(error)) > 0);
+    assert!(config.theme_song_loop(), "this run goes on with what was chosen");
+
+    allow(0o600);
+    assert!(!config.save(), "still not what the file holds");
+    assert_eq!(home.text(), before);
+    config.load();
+    assert_eq!((config.last_persistence_error(), config.seerr_base_url().as_str()), (None, "https://requests.test"));
+    config.set_playback_volume(110);
+    assert!(config.flush());
+    assert_eq!(home.saved()["settings"]["playback"]["playback_volume"], 110);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_damaged_file_that_cannot_be_moved_is_left_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = Home::new();
+    // A link into a directory that takes files, from one that does not: the move fails, though
+    // writing through the link would work.
+    let real = home.paths().config_dir().join("elsewhere.json");
+    std::fs::create_dir_all(home.paths().config_dir()).unwrap();
+    std::fs::write(&real, "{ damaged").unwrap();
+    let locked = home.dir.path().join("locked");
+    std::fs::create_dir(&locked).unwrap();
+    let link = locked.join("app.json");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).unwrap();
+    if std::fs::write(locked.join("probe"), "").is_ok() { return; } // Root writes everywhere.
+
+    let mut config = Config::new(home.paths(), home.timers.clone());
+    std::sync::Arc::get_mut(&mut config.0).unwrap().storage = crate::storage::ConfigStorage::new(&link);
+    config.load();
+    config.device_id();
+    assert!(!config.save());
+    assert!(config.last_persistence_error().unwrap().contains("recovery backup"));
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(std::fs::read_to_string(&real).unwrap(), "{ damaged");
 }
 
 #[test]
