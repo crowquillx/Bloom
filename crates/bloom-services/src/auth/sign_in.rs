@@ -259,7 +259,7 @@ impl Auth {
         let turn = lock(&self.0.turn);
         attempt.check()?;
         let connection = config.upsert_connection(connection, true).ok_or_else(|| ServiceError::refused(INCOMPLETE))?;
-        let session = self.create_session(adapter, connection.clone(), credentials.clone(), CancelToken::new());
+        let session = self.create_session(adapter, connection.clone(), credentials.clone(), Arc::default());
         {
             let mut state = lock(&session.state);
             state.facts = (&result).into();
@@ -273,7 +273,7 @@ impl Auth {
             state.active = Some(session.clone());
             self.0.vault.save(&connection, &credentials);
             if let Some(earlier) = state.sign_ins.insert(connection.connection_id.clone(), session.sign_in.clone()) {
-                earlier.cancel();
+                earlier.ended.cancel();
             }
             state.sessions.insert(connection.connection_id, session.clone())
         };

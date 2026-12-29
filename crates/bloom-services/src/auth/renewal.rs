@@ -50,9 +50,10 @@ impl Auth {
     /// Renews a session's access token. Calls that overlap share one attempt.
     pub(super) fn renew(&self, session: &Arc<Session>) -> TokenRenewal {
         let before = lock(&session.state).renewals;
-        let _turn = lock(&session.renewing);
+        let _turn = lock(&session.sign_in.renewing);
         let (refresh, connection) = {
-            let state = lock(&session.state);
+            let latest = lock(&session.sign_in.latest);
+            let mut state = lock(&session.state);
             if state.renewals != before {
                 return TokenRenewal::Renewed;
             }
@@ -62,6 +63,11 @@ impl Auth {
             if state.rejected.is_some() {
                 return TokenRenewal::Rejected;
             }
+            // Loaded while another session of the same sign-in renewed.
+            if let (renewal, Some(renewed)) = &*latest && *renewal > state.renewals {
+                state.adopt(renewed, *renewal);
+                return TokenRenewal::Renewed;
+            }
             (state.credentials.refresh.clone(), state.connection.clone())
         };
         let outcome = match self.request_renewal(&*session.adapter, &connection.base_url, &refresh, RENEWAL_TIMEOUT) {
@@ -69,7 +75,7 @@ impl Auth {
             Err(RenewalFailure::Refused(refusal)) => {
                 let mut state = lock(&session.state);
                 // Refers to a sign-in that was replaced meanwhile.
-                if session.sign_in.is_canceled() {
+                if session.sign_in.ended.is_canceled() {
                     return TokenRenewal::Unavailable;
                 }
                 state.rejected = Some(refusal);
@@ -80,17 +86,22 @@ impl Auth {
         // The state stays locked while the change is queued: signing out or in again meanwhile must
         // not be overtaken by these tokens.
         let shared = lock(&self.0.state);
-        let mut state = lock(&session.state);
-        if session.sign_in.is_canceled() || self.0.config.connection(&session.id).is_none() {
+        if session.sign_in.ended.is_canceled() || self.0.config.connection(&session.id).is_none() {
             return TokenRenewal::Unavailable;
         }
-        state.adopt(&outcome);
+        let renewal = {
+            let mut latest = lock(&session.sign_in.latest);
+            *latest = (latest.0 + 1, Some(outcome.clone()));
+            latest.0
+        };
+        let mut state = lock(&session.state);
+        state.adopt(&outcome, renewal);
         // Stored even when the session was dropped meanwhile: the server may have retired the old
         // refresh token.
         self.0.vault.save_renewed(&state.connection, &state.credentials);
         drop(state);
         if let Some(reloaded) = shared.sessions.get(&session.id).filter(|other| !Arc::ptr_eq(other, session)) {
-            lock(&reloaded.state).adopt(&outcome);
+            lock(&reloaded.state).adopt(&outcome, renewal);
         }
         TokenRenewal::Renewed
     }

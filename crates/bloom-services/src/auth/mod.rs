@@ -32,7 +32,7 @@ pub use session::{AccountFacts, ApiRequest, ConnectionSession};
 use crate::DeviceInfo;
 use crate::error::{Result, ServiceError};
 use crate::sync::lock;
-use session::{Expiry, Lifetime, Refusal, Session, SessionState};
+use session::{Expiry, Lifetime, Refusal, SavedSignIn, Session, SessionState};
 use vault::{Credentials, Vault};
 
 /// Makes a transport for one connection, so that ending one session cancels only its requests.
@@ -148,7 +148,7 @@ struct State {
     attempt: Attempt,
     /// By connection, what its sessions share until someone signs in to it again or out of it. A
     /// session may be gone from `sessions` and still wait for new tokens.
-    sign_ins: HashMap<String, CancelToken>,
+    sign_ins: HashMap<String, Arc<SavedSignIn>>,
     /// Counts replaced and removed sign-ins, so that a slow read of storage cannot revive one.
     replaced: u64,
 }
@@ -269,7 +269,9 @@ impl Auth {
             return Ok(self.handle(&session));
         }
         let connection = self.0.config.connection(connection_id).ok_or(ServiceError::UnknownConnection)?;
-        self.load(&connection).map(|session| self.handle(&session))
+        self.load(&connection)?;
+        // The active one may be without its profile yet, and nobody may ask for the account alone.
+        self.loaded_session(connection_id).ok_or(ServiceError::NotSignedIn)
     }
 
     /// The session of a connection, or the active one for `None`.
@@ -344,15 +346,18 @@ impl Auth {
             .adapter(connection.provider_kind)
             .ok_or_else(|| ServiceError::refused("This server type is not available."))?;
         loop {
-            let (replaced, sign_in) = {
+            let (replaced, sign_in, renewal) = {
                 let mut state = lock(&self.0.state);
-                (state.replaced, state.sign_ins.entry(connection.connection_id.clone()).or_default().clone())
+                let sign_in = state.sign_ins.entry(connection.connection_id.clone()).or_default().clone();
+                let renewal = lock(&sign_in.latest).0;
+                (state.replaced, sign_in, renewal)
             };
             let credentials = self.0.vault.read(connection).map_err(ServiceError::Refused)?;
             if !credentials.can_sign_in() {
                 return Err(ServiceError::NotSignedIn);
             }
             let session = self.create_session(adapter.clone(), connection.clone(), credentials, sign_in);
+            lock(&session.state).renewals = renewal;
             let mut state = lock(&self.0.state);
             // Signed in again or removed while storage answered.
             if state.replaced != replaced {
@@ -367,7 +372,7 @@ impl Auth {
         adapter: Arc<dyn ProviderAdapter>,
         connection: ServerConnection,
         credentials: Credentials,
-        sign_in: CancelToken,
+        sign_in: Arc<SavedSignIn>,
     ) -> Arc<Session> {
         let session = Arc::new(Session {
             id: connection.connection_id.clone(),
@@ -376,7 +381,6 @@ impl Auth {
             device: self.0.device.clone(),
             identity: Default::default(),
             sign_in,
-            renewing: Mutex::default(),
             state: Mutex::new(SessionState { connection, credentials, ..SessionState::default() }),
         });
         let (auth, weak) = (Arc::downgrade(&self.0), Arc::downgrade(&session));
@@ -567,7 +571,7 @@ impl Auth {
             state.replaced += 1;
             self.0.vault.remove_all(connection);
             if let Some(sign_in) = state.sign_ins.remove(&connection.connection_id) {
-                sign_in.cancel();
+                sign_in.ended.cancel();
             }
             state.sessions.remove(&connection.connection_id)
         };

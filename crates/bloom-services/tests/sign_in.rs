@@ -193,6 +193,8 @@ fn leaving_a_profile_leaves_nobody_signed_in_on_the_way() {
     app.auth.switch_profile().unwrap_err();
     let seen = lock(&seen);
     assert!(!seen.is_empty() && !seen.contains(&true), "{seen:?}");
+    let id = app.auth.config().connections()[0].connection_id.clone();
+    assert_eq!(app.auth.session(&id).err(), Some(ServiceError::NotSignedIn), "nor by its name");
 }
 
 const TWO_SESSIONS: &str = r#"{"items":[{"id":"session-current","device_name":"Living Room","ip_address":"192.0.2.1","created_at":"2026-08-01T10:00:00Z","expires_at":"2026-08-08T10:00:00Z","is_current":true},{"id":"session-revoked","device_name":"Bedroom","ip_address":"192.0.2.2","created_at":"2026-07-01T10:00:00Z","expires_at":"2026-07-08T10:00:00Z","revoked_at":"2026-07-02T10:00:00Z","is_current":false}]}"#;

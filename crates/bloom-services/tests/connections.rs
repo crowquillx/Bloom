@@ -269,6 +269,24 @@ fn a_renewal_finishing_after_the_connection_was_dropped_is_saved() {
 }
 
 #[test]
+fn a_reloaded_connection_joins_the_renewal_of_the_dropped_one() {
+    let (servers, app) = fixture();
+    let (gate, reading) = held_renewal(&servers, &app);
+    track(&app, &["alice"]);
+    track(&app, &["alice", "erin"]);
+    let reloaded = app.auth.session("erin").unwrap();
+    let again = std::thread::spawn(move || read(&reloaded));
+    // Its refused read, after that of the dropped one.
+    eventually("the second read", || servers.requests().iter().filter(|request| request.token == "erin-a1").count() >= 2);
+    std::thread::sleep(Duration::from_millis(20));
+    gate.open();
+    reading.join().unwrap().ok();
+    assert_eq!(again.join().unwrap(), Ok(()));
+    assert_eq!(servers.refreshes(), 1, "a refresh token is spent once");
+    assert!(!app.auth.is_rejected("erin"));
+}
+
+#[test]
 fn activating_joins_a_renewal_in_flight() {
     let (servers, app) = fixture();
     let (gate, reading) = held_renewal(&servers, &app);

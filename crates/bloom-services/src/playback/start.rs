@@ -46,7 +46,8 @@ impl Playback {
         let media = self.media(item_id);
         match self.may_play(&context, cancel) {
             Ok(true) => {}
-            Err(ServiceError::SessionChanged) => return Err(ServiceError::SessionChanged),
+            // A server that is away says nothing about the profile.
+            Err(error) if !matches!(error.http_status(), Some(403 | 404)) => return Err(error),
             Ok(false) | Err(_) => return Err(ServiceError::refused("Playback is unavailable for this profile.")),
         }
         let Some(request) = provider.create_playback_start_request(&context, &media, source, selection) else {

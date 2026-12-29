@@ -60,6 +60,19 @@ pub(super) enum Refusal {
     Status(u16),
 }
 
+/// What the sessions of one saved sign-in share. One that was dropped may still be renewing while
+/// another is loaded, and a refresh token must not be spent twice.
+#[derive(Default)]
+pub(super) struct SavedSignIn {
+    /// Canceled once someone signed in again or out: a late renewal must not be stored then.
+    pub ended: CancelToken,
+    /// Held during a renewal, so that a caller renewing ahead of time and a request that met a 401
+    /// never spend the same refresh token.
+    pub renewing: Mutex<()>,
+    /// The tokens of the last renewal, and how many there were.
+    pub latest: Mutex<(u64, Option<ProviderAuthenticationResult>)>,
+}
+
 pub(super) struct Session {
     pub id: String,
     pub adapter: Arc<dyn ProviderAdapter>,
@@ -67,11 +80,7 @@ pub(super) struct Session {
     pub device: DeviceInfo,
     /// Changes with the profile and when the session ends, never with a renewed token.
     pub identity: Generation,
-    /// Canceled once someone signed in again or out: a late renewal must not be stored then.
-    pub sign_in: CancelToken,
-    /// Held during a renewal, so that a caller renewing ahead of time and a request that met a 401
-    /// never spend the same refresh token.
-    pub renewing: Mutex<()>,
+    pub sign_in: Arc<SavedSignIn>,
     pub state: Mutex<SessionState>,
 }
 
@@ -90,7 +99,7 @@ pub(super) struct SessionState {
     pub unfinished: bool,
     pub expiry: Expiry,
     pub ended: bool,
-    /// Counts renewals.
+    /// The renewal of the [`SavedSignIn`] these tokens come from.
     pub renewals: u64,
 }
 
@@ -116,13 +125,14 @@ impl Lifetime {
 
 impl SessionState {
     /// Takes over renewed tokens. The server may keep the old refresh token valid.
-    pub fn adopt(&mut self, renewed: &ProviderAuthenticationResult) {
+    pub fn adopt(&mut self, renewed: &ProviderAuthenticationResult, renewal: u64) {
         self.credentials.access = renewed.access_token.clone();
         if !renewed.refresh_token.is_empty() {
             self.credentials.refresh = renewed.refresh_token.clone();
         }
         self.lifetime = Lifetime::starting_now(renewed.expires_in_seconds);
-        self.renewals += 1;
+        self.rejected = None;
+        self.renewals = renewal;
     }
 }
 

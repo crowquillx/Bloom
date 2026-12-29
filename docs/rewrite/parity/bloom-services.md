@@ -27,7 +27,7 @@ the caller's job (`Generation`, `CancelToken`). Nothing here has run against a r
 | Backing out ends the sign-in it was about (`Attempt`), also one no thread has begun, and never a newer one (new) | done | `sign_in_as`, `abandon_sign_in`, `tests/saved_sign_ins.rs`, `tests/quick_connect.rs` |
 | A Jellyfin login from before connections moves to the keyring | done | `src/auth/vault.rs` |
 | Renewal: one per connection however many requests wait, 15 s deadline, kept through an outage, saved even when the connection was dropped meanwhile | done | `src/auth/renewal.rs` |
-| A session dropped during its renewal and loaded again could renew with the same token once more | known gap: needs a drop, a reload and a 401 within one renewal | `src/auth/renewal.rs` |
+| A session dropped during its renewal and loaded again joins that renewal, so that no refresh token is spent twice (new) | done | `SavedSignIn` in `src/auth/session.rs`, `tests/connections.rs` |
 | Session expiry: announced once; during playback only after its end (`check_pending_expiry`) | done | `src/auth/mod.rs` |
 | Several connections at once (`ConnectionSessionPool`): each has its own session and transport, the active one is a pointer | done | `Auth::{track, session, loaded_session}` |
 | Switching the active connection never deletes credentials | done; the new one is checked first and the old one stays active on failure, where C++ switched and fell back | `Auth::activate` |

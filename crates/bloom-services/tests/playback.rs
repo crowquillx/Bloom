@@ -93,6 +93,9 @@ fn a_profile_that_may_not_play_is_refused() {
     assert_eq!(start(&playback, &CancelToken::new()), refused);
     queue.reply(404, NOT_FOUND);
     assert_eq!(start(&playback, &CancelToken::new()), refused);
+    // One that is away is no refusal.
+    for _ in 0..8 { queue.reply(503, ""); }
+    assert_eq!(start(&playback, &CancelToken::new()).unwrap_err().http_status(), Some(503));
     assert_eq!(queue.count("/api/v2/playback/start"), 0);
 }
 
