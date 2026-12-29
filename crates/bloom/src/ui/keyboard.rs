@@ -36,7 +36,7 @@ pub fn type_text(s: &mut Bloom, text: &str) {
 }
 
 fn edit(s: &mut Bloom, change: impl FnOnce(&mut String)) {
-    let Some((_, field)) = s.dialog.as_mut().and_then(|dialog| dialog.field.as_mut()) else { return };
+    let Some(field) = s.dialog.as_mut().and_then(crate::ui::dialog::Dialog::field) else { return };
     let mut text = field.text.clone();
     change(&mut text);
     *field = TextEdit::new(&text);

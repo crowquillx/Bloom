@@ -1,7 +1,10 @@
 //! Title, episode and collection pages, driven with the keys a remote has.
 
 use crate::app::{Bloom, Page};
+use crate::id::Id;
+use crate::keys;
 use crate::library::{Kind, Target, Track};
+use crate::media::Stream;
 use crate::screens::actions::Pool;
 use crate::tests::{DESK, TV, focus, press, settle, start, wait};
 use bloom_config::config::VersionPreference;
@@ -44,7 +47,7 @@ fn pick(rt: &mut Runtime<Bloom>, label: &str) {
 /// the menu has, and the arrows beside its shelves are for a mouse.
 fn controls(rt: &Runtime<Bloom>) -> Vec<(String, [f32; 4])> {
     rt.elements().into_iter().filter(|e| e.focusable && !e.exiting && !e.inert).filter_map(|e| Some((e.key?, e.rect)))
-        .filter(|(key, _)| !["nav-", "watched-episode-", "favorite-episode-", "details-episode-", "more-episode-"].iter().any(|other| key.starts_with(other)) && !key.ends_with("-Back") && !key.ends_with("-More")).collect()
+        .filter(|(key, _)| !["nav-", "watched-episode~", "favorite-episode~", "details-episode~", "more-episode~"].iter().any(|other| key.starts_with(other)) && !key.ends_with("-Back") && !key.ends_with("-More")).collect()
 }
 
 fn on_screen(rt: &Runtime<Bloom>, size: (f32, f32), key: &str) {
@@ -169,7 +172,7 @@ fn a_long_description_is_read_on_a_panel_or_in_place() {
     let what = at(&rt);
     rt.state.library.titles[what.title].overview = "A long overview. ".repeat(200);
     press(&mut rt, &[Key::Up, Key::Enter]);
-    assert!(rt.state.dialog.as_ref().is_some_and(|dialog| dialog.note));
+    assert!(rt.state.dialog.as_ref().is_some_and(crate::ui::dialog::Dialog::is_note));
     assert_eq!(focus(&mut rt), "dialog-confirm");
     on_screen(&rt, TV, "dialog-confirm");
     press(&mut rt, &[Key::Escape]);
@@ -218,7 +221,7 @@ fn buttons_change_the_title() {
         assert!(!rt.state.library.titles[what].not_interested);
         press(&mut rt, &[Key::Enter]);
         pick(&mut rt, "Rat");
-        assert!(rt.state.dialog.as_ref().is_some_and(|dialog| dialog.rates == Some(what)));
+        assert!(rt.state.dialog.as_ref().is_some_and(|dialog| matches!(dialog.kind, crate::ui::dialog::Kind::Rating(title) if title == what)));
         press(&mut rt, &[Key::Right, Key::Enter, Key::Escape]);
         assert_ne!(rt.state.library.titles[what].own_rating, 0);
         assert_eq!(focus(&mut rt), "title-more");
@@ -308,7 +311,7 @@ fn tracks_are_picked_before_playback_and_remembered() {
     go(&mut rt, Key::Left, "title-play");
     press(&mut rt, &[Key::Enter]);
     let playing = &rt.state.player.as_ref().unwrap().playing;
-    assert_eq!((playing.versions[playing.version_at].as_str(), playing.audio[playing.audio_at].name.as_str(), playing.subtitle_at.map(|at| playing.subtitles[at].name.as_str())), ("1080p", "French", Some("Spanish")));
+    assert_eq!((playing.versions[playing.version_at].name.as_str(), playing.audio[playing.audio_at].track.name.as_str(), playing.subtitle_at.map(|at| playing.subtitles[at].track.name.as_str())), ("1080p", "French", Some("Spanish")));
     while rt.state.page == Page::Player { press(&mut rt, &[Key::Escape]); }
     let choice = rt.state.library.choice(what).unwrap();
     assert_eq!((choice.version.as_deref(), choice.audio.as_ref().map(|track| track.name.as_str())), (Some("1080p"), Some("French")));
@@ -341,9 +344,10 @@ fn an_episodes_tracks_count_for_its_season() {
     pick(&mut rt, "Subtitles");
     pick(&mut rt, "French");
     let (season, episode) = what.episode.unwrap();
-    let other = Target { episode: Some((season, if episode == 0 { 1 } else { 0 })), ..what };
+    let other = rt.state.library.details[&what.title].season(season).unwrap().episodes.iter().find(|one| one.id != episode).unwrap().id;
+    let other = Target { episode: Some((season, other)), ..what };
     let picked = rt.state.library.picked(other, VersionPreference::HighestQuality).unwrap();
-    assert_eq!(picked.subtitle.map(|at| picked.version.subtitles[at].name.as_str()), Some("French"));
+    assert_eq!(picked.subtitle.map(|at| picked.version.subtitles[at].track.name.as_str()), Some("French"));
 }
 
 #[test]
@@ -359,7 +363,7 @@ fn the_version_is_asked_for_where_the_settings_want_it() {
         press(&mut rt, &[Key::Enter]);
         pick(&mut rt, "1080p");
         let playing = &rt.state.player.as_ref().expect("playback").playing;
-        assert_eq!(playing.versions[playing.version_at], "1080p");
+        assert_eq!(playing.versions[playing.version_at].name, "1080p");
         assert!(playing.position > 60.0, "{name}: still where it was left");
     }
     // What was picked on the page is not asked again.
@@ -385,8 +389,9 @@ fn shuffle_starts_something_at_its_beginning() {
     assert!(rt.state.player.as_ref().unwrap().playing.line.starts_with("S1"));
     // Nothing to pick from says so.
     let mut rt = scene("collection", TV);
-    rt.state.library.collections[0].items.clear();
-    rt.update(|s, tx| crate::screens::actions::shuffle(s, Pool::Collection(0), tx));
+    let Page::Collection(at) = rt.state.page else { panic!() };
+    rt.state.library.collections[at].items.clear();
+    rt.update(|s, tx| crate::screens::actions::shuffle(s, Pool::Collection(at), tx));
     assert!(rt.state.player.is_none() && rt.state.toast.is_some());
 }
 
@@ -397,7 +402,7 @@ fn the_menu_key_works_on_episodes_and_every_kind_of_card() {
         let what = at(&rt).title;
         press(&mut rt, &[Key::Down, Key::Down]);
         let episode = focus(&mut rt);
-        assert!(episode.starts_with("episode-"), "{episode}");
+        assert!(episode.starts_with("episode~"), "{episode}");
         press(&mut rt, &[Key::ContextMenu]);
         pick(&mut rt, "Details");
         assert!(matches!(rt.state.page, Page::Episode(title, ..) if title == what));
@@ -424,7 +429,7 @@ fn the_menu_key_works_on_episodes_and_every_kind_of_card() {
             press(&mut rt, &[Key::Down]);
             if focus(&mut rt) == before { break; }
         }
-        assert!(opened.iter().any(|(key, first)| key.starts_with("collections-") && first == "Open"), "{opened:?}");
+        assert!(opened.iter().any(|(key, first)| key.starts_with("collections~") && first == "Open"), "{opened:?}");
         assert!(opened.iter().any(|(key, first)| key.starts_with("similar-") && (first == "Play" || first == "Resume")), "{opened:?}");
     }
 }
@@ -438,27 +443,25 @@ fn an_episode_page_leads_to_its_series_and_other_episodes() {
     go(&mut rt, Key::Right, "ep-series");
     press(&mut rt, &[Key::Enter]);
     assert_eq!((rt.state.page, rt.state.season), (Page::Title(title), Some(season)));
-    let id = rt.state.library.details[&title].seasons[season].episodes[episode].id.clone();
-    assert!(focus(&mut rt).ends_with(&id));
+    assert_eq!(focus(&mut rt), keys::Key::Episode(title, episode).to_string());
     press(&mut rt, &[Key::Escape]);
     assert_eq!((rt.state.page, focus(&mut rt).as_str()), (Page::Episode(title, season, episode), "ep-series"));
     go(&mut rt, Key::Right, "ep-watched");
     press(&mut rt, &[Key::Enter]);
-    assert!(rt.state.library.details[&title].seasons[season].episodes[episode].watched);
+    assert!(rt.state.library.details[&title].episode(season, episode).unwrap().1.watched);
 }
 
 #[test]
 fn a_collection_opens_from_its_card_sorts_and_comes_back() {
     let mut rt = scene("movie", TV);
     let page = rt.state.page;
-    while !focus(&mut rt).starts_with("collections-") { let before = focus(&mut rt); press(&mut rt, &[Key::Down]); assert_ne!(focus(&mut rt), before); }
+    while !focus(&mut rt).starts_with("collections~") { let before = focus(&mut rt); press(&mut rt, &[Key::Down]); assert_ne!(focus(&mut rt), before); }
     let card = focus(&mut rt);
     press(&mut rt, &[Key::Enter]);
     let Page::Collection(at) = rt.state.page else { panic!("{:?}", rt.state.page) };
-    let first = |rt: &Runtime<Bloom>| controls(rt).into_iter().filter(|(key, _)| key.starts_with("in-collection-")).min_by(|a, b| (a.1[1], a.1[0]).partial_cmp(&(b.1[1], b.1[0])).unwrap()).unwrap().0;
-    let id = |rt: &Runtime<Bloom>, item: usize| format!("in-collection-{}", rt.state.library.titles[item].id);
+    let first = |rt: &Runtime<Bloom>| controls(rt).into_iter().filter(|(key, _)| key.starts_with("in-collection~")).min_by(|a, b| (a.1[1], a.1[0]).partial_cmp(&(b.1[1], b.1[0])).unwrap()).unwrap().0;
     let items = rt.state.library.collections[at].items.clone();
-    assert_eq!((focus(&mut rt), first(&rt)), (id(&rt, items[0]), id(&rt, items[0])));
+    assert_eq!((focus(&mut rt), first(&rt)), (keys::card("in-collection", items[0]), keys::card("in-collection", items[0])));
     for (order, by) in [("Title", 0), ("Release date", 1)] {
         go(&mut rt, Key::Up, "collection-sort");
         press(&mut rt, &[Key::Enter]);
@@ -466,7 +469,7 @@ fn a_collection_opens_from_its_card_sorts_and_comes_back() {
         assert_eq!(focus(&mut rt), "collection-sort");
         let titles = &rt.state.library.titles;
         let least = items.iter().copied().min_by_key(|&item| if by == 0 { crate::library::sort_name(&titles[item].name) } else { titles[item].years.clone() }).unwrap();
-        assert_eq!(first(&rt), id(&rt, least), "{order}");
+        assert_eq!(first(&rt), keys::card("in-collection", least), "{order}");
         press(&mut rt, &[Key::Down]);
         if focus(&mut rt) == "title-read" { press(&mut rt, &[Key::Down]); }
     }
@@ -486,7 +489,8 @@ fn empty_and_failed_pages_keep_a_way_out() {
     use crate::ui::page::Reading;
     for size in [TV, DESK] {
         let mut rt = scene("collection", size);
-        rt.state.library.collections[0].items.clear();
+        let Page::Collection(at) = rt.state.page else { panic!() };
+        rt.state.library.collections[at].items.clear();
         rt.state.back.push(crate::app::Left::page(Page::Home, "hero-play"));
         rt.update(|s, tx| s.enter_page(tx));
         settle(&mut rt);
@@ -524,7 +528,7 @@ fn a_season_without_episodes_can_be_left_again() {
         press(&mut rt, &[Key::Down, Key::Up]);
         assert_eq!(focus(&mut rt), "season-1");
         press(&mut rt, &[Key::Left, Key::Enter, Key::Down]);
-        assert!(focus(&mut rt).starts_with("episode-"));
+        assert!(focus(&mut rt).starts_with("episode~"));
     }
 }
 
@@ -534,14 +538,14 @@ fn many_seasons_and_long_menus_scroll_with_the_focus() {
         let mut rt = scene("title", size);
         let what = at(&rt).title;
         let detail = rt.state.library.details.get_mut(&what).unwrap();
-        detail.seasons.extend((3..30).map(|number| crate::library::Season { number, name: format!("Season {number}"), ..Default::default() }));
+        detail.seasons.extend((3..30).map(|number| crate::library::Season { id: Id::new("", &format!("s{number}")), number, name: format!("Season {number}"), ..Default::default() }));
         go(&mut rt, Key::Down, "season-0");
         for i in 1..29 { press(&mut rt, &[Key::Right]); assert_eq!(focus(&mut rt), format!("season-{i}")); on_screen(&rt, size, &format!("season-{i}")); }
 
         let mut rt = scene("movie", size);
         let what = at(&rt);
         let version = &mut rt.state.library.details.get_mut(&what.title).unwrap().media.versions[0];
-        version.subtitles = (0..40).map(|i| Track { name: format!("Language {i}"), detail: "SRT".into() }).collect();
+        version.subtitles = (0..40).map(|i| Stream { track: Track { name: format!("Language {i}"), detail: "SRT".into() }, index: i }).collect();
         go(&mut rt, Key::Right, "title-tracks");
         press(&mut rt, &[Key::Enter]);
         pick(&mut rt, "Subtitles");
@@ -576,13 +580,13 @@ fn backdrops_take_turns_only_while_nothing_is_open_and_motion_is_wanted() {
 #[test]
 fn a_series_keeps_a_player_profile_of_its_own() {
     let mut rt = scene("title", TV);
-    let id = rt.state.library.titles[at(&rt).title].id.clone();
+    let id = at(&rt).title;
     let profiles = rt.state.config.mpv_profile_names();
     go(&mut rt, Key::Right, "title-more");
     press(&mut rt, &[Key::Enter]);
     pick(&mut rt, "Player profile");
     pick(&mut rt, &profiles[0]);
-    assert_eq!(rt.state.config.series_mpv_profile(&id).as_deref(), Some(profiles[0].as_str()));
+    assert_eq!(rt.state.config.series_mpv_profile(id.id()).as_deref(), Some(profiles[0].as_str()));
     assert_eq!(focus(&mut rt), "title-more");
 }
 
@@ -600,7 +604,7 @@ fn a_title_can_be_requested_from_the_page_of_another() {
 #[test]
 fn a_mouse_reaches_an_episodes_quick_actions() {
     let mut rt = scene("title", DESK);
-    let key = controls(&rt).into_iter().find(|(key, _)| key.starts_with("episode-")).unwrap().0;
+    let key = controls(&rt).into_iter().find(|(key, _)| key.starts_with("episode~")).unwrap().0;
     let what = crate::screens::title::episodes::at_key(&rt.state, &key).unwrap();
     let before = rt.state.library.episode(what).unwrap().1.watched;
     rt.click(&format!("watched-{key}"));
@@ -637,13 +641,12 @@ fn a_season_of_a_thousand_episodes_builds_only_what_is_near_and_opens_where_it_c
     for size in [TV, DESK] {
         let mut rt = scene("title", size);
         let what = at(&rt).title;
-        let id = rt.state.library.titles[what].id.clone();
-        rt.state.library.details.get_mut(&what).unwrap().seasons[0].episodes = (0..1200).map(|i| crate::library::Episode { id: format!("x{i}"), number: i + 1, name: format!("Episode {i}"), length: "24m".into(), watched: i < 900, ..Default::default() }).collect();
+        rt.state.library.details.get_mut(&what).unwrap().seasons[0].episodes = (0..1200).map(|i| crate::library::Episode { id: Id::new("", &format!("x{i}")), number: i + 1, name: format!("Episode {i}"), length: "24m".into(), watched: i < 900, ..Default::default() }).collect();
         rt.update(|_, _| {});
         rt.invalidate();
         settle(&mut rt);
-        let card = |i: usize| format!("episode-{id}-x{i}");
-        let built = |rt: &Runtime<Bloom>| controls(rt).iter().filter(|(key, _)| key.starts_with("episode-")).count();
+        let card = |i: usize| keys::Key::Episode(what, Id::new("", &format!("x{i}"))).to_string();
+        let built = |rt: &Runtime<Bloom>| controls(rt).iter().filter(|(key, _)| key.starts_with("episode~")).count();
         assert!(built(&rt) < 60, "{} episodes are built", built(&rt));
         go(&mut rt, Key::Down, "season-0");
         press(&mut rt, &[Key::Down]);

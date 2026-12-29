@@ -1,6 +1,9 @@
 //! The app's state, routing and keys. Screens live in [`crate::screens`].
 
-use crate::library::{Kind, Library, Target};
+use crate::id::Id;
+use crate::keys;
+use crate::library::{Brand, Collection, Discovery, Episode, Kind, Library, Person, Season, Target, Title, View};
+use crate::demo;
 use crate::live::{self, Live};
 use crate::metrics::{LayoutMode, Metrics};
 use crate::nav::{Dir, Memory, Move, Row};
@@ -13,11 +16,12 @@ use crate::ui::page::Reading;
 use crate::ui::{Ui, chrome};
 use bloom_config::Config;
 use bloom_config::sidebar::SidebarSettings;
-use bloom_models::requests::{BrowseKind, RequestBackend};
+use bloom_models::requests::BrowseKind;
 use bloom_config::input::{Action, Binding, Gamepad, GamepadEvent, InputBindings, InputContext};
 use rune::{Cx, El, Key, KeyEvent, TextEdit, Tx, el, row};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::ops::{Deref, DerefMut};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -26,17 +30,17 @@ use std::time::{Duration, Instant};
 pub enum Page {
     #[default] Home,
     Movies, Series,
-    /// One library, by position in the sidebar.
-    Library(usize),
-    /// Every library of the kind and server of the one at this position, in a merged space.
-    Combined(usize),
-    Title(usize),
-    /// One episode, by its series', season's and own place.
-    Episode(usize, usize, usize),
-    Collection(usize),
-    Person(usize),
-    /// A category, by its Discover shelf and place there.
-    Browse(usize, usize),
+    /// One library.
+    Library(Id<View>),
+    /// Every library of the kind and server of this one, in a merged space.
+    Combined(Id<View>),
+    Title(Id<Title>),
+    /// One episode, of a series and season.
+    Episode(Id<Title>, Id<Season>, Id<Episode>),
+    Collection(Id<Collection>),
+    Person(Id<Person>),
+    /// A category, by its Discover shelf.
+    Browse(Id<Discovery>, Id<Brand>),
     Upcoming, Discover, Search, Settings,
     /// What was watched, where the account is signed in, and picking titles it likes.
     History, Devices, Taste,
@@ -54,14 +58,17 @@ const CAPTURE_WAIT: f64 = 8.0;
 
 /// A page that something was opened from, as it was left.
 #[derive(Default)]
-pub struct Left { pub page: Page, pub focused: String, pub grid: grid::Grid, pub season: Option<usize>, pub browse: discover::Browse, pub expanded: bool, pub order: collection::Order }
+pub struct Left { pub page: Page, pub focused: String, pub grid: grid::Grid, pub season: Option<Id<Season>>, pub browse: discover::Browse, pub expanded: bool, pub order: collection::Order }
 
 impl Left { pub fn page(page: Page, focused: &str) -> Self { Self { page, focused: focused.into(), ..Self::default() } } }
 
 /// What the server can shuffle.
 #[derive(Clone, Copy, Debug)]
-pub struct Shuffles { pub library: bool, pub series: bool, pub season: bool, /// By how it reads a collection: Jellyfin's, Silo's own, and a viewer's.
-    pub collection: [bool; 3] }
+pub struct Shuffles {
+    pub library: bool, pub series: bool, pub season: bool,
+    /// By how it reads a collection: Jellyfin's, Silo's own, and a viewer's.
+    pub collection: [bool; 3],
+}
 
 impl Shuffles {
     pub fn collections(&self, kind: Option<bloom_models::CollectionKind>) -> bool { kind.is_none_or(|kind| self.collection[kind as usize]) }
@@ -81,7 +88,80 @@ pub struct Can {
 
 impl Default for Can { fn default() -> Self { Self { watchlist: true, not_interested: true, rate: true, scale: crate::ui::rating::Scale::Stars, dismiss: true, forget_position: true, upcoming: true, taste: true, shuffle: Shuffles::default() } } }
 
+/// Everything that goes when another account comes: what was read for this one, what is open, and
+/// where someone is. A switch puts a new one in its place, so what is added here needs no clearing.
+///
+/// What the server allows and how the space is made up is not here, as that is set anew by the
+/// services before or after the switch.
+#[derive(Default)]
+pub struct Visit {
+    /// Home's shelves as the server sent them.
+    pub shelves: live::pages::Shelves,
+    /// Pages that something changed since they were read.
+    pub stale: HashSet<Page>,
+    /// The page has nothing to focus yet, so focus waits in the bar.
+    pub arriving: bool,
+    pub page: Page,
+    /// Where Back leads.
+    pub back: Vec<Left>,
+    /// A card that gets focus once the scroller has built it, and how many frames to wait still.
+    pub wanted: Option<(String, u8)>,
+    pub memory: Memory,
+    pub library: Library,
+    /// The title Home's stage shows: a featured one, or on a TV the focused card's.
+    pub hero: Option<Id<Title>>,
+    pub featured: Vec<Id<Title>>,
+    /// When the next featured title comes, on the frame clock.
+    pub turn: Option<f64>,
+    /// When Home was left. After a while it is read again.
+    pub home_left: f64,
+    /// What the server recommends has to be worked out anew.
+    pub old_picks: bool,
+    /// Pictures for Home where nothing is featured.
+    pub wallpapers: Vec<crate::library::Title>,
+    pub removed: Option<home::Removal>,
+    /// The season shown on a series page.
+    pub season: Option<Id<Season>>,
+    pub titles: title::State,
+    pub grid: grid::Grid,
+    pub search: search::Search,
+    pub upcoming: upcoming::Filter,
+    /// The choice the calendar was read for.
+    pub calendar_of: &'static str,
+    pub browse: discover::Browse,
+    /// The title Discover describes: the last focused.
+    pub spot: Option<Id<Title>>,
+    /// A person's whole biography is shown.
+    pub expanded: bool,
+    pub request: Option<request::Request>,
+    /// Categories to browse, before the page has a place for them.
+    pub browsing: Vec<(BrowseKind, String, Vec<crate::library::Brand>)>,
+    pub history: account::History,
+    pub devices: account::Devices,
+    pub taste: account::Taste,
+    /// Home invites the viewer to pick titles they like.
+    pub invite: bool,
+    /// Pages that are waiting for the server, or that it failed.
+    pub reading: HashMap<Page, Reading>,
+    pub menu: Option<Menu>,
+    /// The menus that led to this one, each with the line taken.
+    pub menu_trail: Vec<(Menu, String)>,
+    pub dialog: Option<Dialog>,
+    /// The number that Left and Right change right now, by element key.
+    pub adjusting: Option<String>,
+    /// The season Up Next led to, and the one whose choice of tracks goes on in it.
+    pub carried: Option<(String, String)>,
+    /// Text being typed into settings, by element key.
+    pub edits: HashMap<String, TextEdit>,
+    /// What it shows from all over the library, once the server said.
+    pub saver_titles: Vec<crate::library::Title>,
+    pub player: Option<player::Player>,
+    pub after: Option<after::After>,
+}
+
 pub struct Bloom {
+    /// Its fields are used as if they were Bloom's own.
+    pub visit: Visit,
     /// The servers. A saved or invented library has none, and its screens answer themselves.
     pub live: Option<Live>,
     /// What the signed-in server allows, and what each source of a merged space does.
@@ -94,14 +174,8 @@ pub struct Bloom {
     pub sources: HashMap<String, String>,
     pub badges: bloom_profiles::BadgeState,
     pub account: crate::screens::session::Account,
-    /// Home's shelves as the server sent them.
-    pub shelves: live::pages::Shelves,
-    /// Pages that something changed since they were read.
-    pub stale: HashSet<Page>,
     /// What is known about new versions of Bloom.
     pub update: Option<bloom_updates::UpdateState>,
-    /// The page has nothing to focus yet, so focus waits in the bar.
-    pub arriving: bool,
     /// Confirm does nothing until then, after a page that opened by itself.
     pub ignore_confirm_until: f64,
     /// Everything that is saved. Screens read it while they draw and write it as choices are made.
@@ -112,80 +186,28 @@ pub struct Bloom {
     pub abilities: Abilities,
     /// `(id, name)` of the outputs the player can use.
     pub audio_devices: Vec<(String, String)>,
-    pub page: Page,
-    /// Where Back leads.
-    pub back: Vec<Left>,
-    /// A card that gets focus once the scroller has built it, and how many frames to wait still.
-    pub wanted: Option<(String, u8)>,
     /// The control that has focus, by element key.
     pub focused: String,
-    pub memory: Memory,
     /// `Some` until first-run setup is finished.
     pub onboarding: Option<onboarding::Onboarding>,
-    pub library: Library,
-    /// The title Home's stage shows: a featured one, or on a TV the focused card's.
-    pub hero: usize,
-    pub featured: Vec<usize>,
-    /// When the next featured title comes, on the frame clock.
-    pub turn: Option<f64>,
-    /// When Home was left. After a while it is read again.
-    pub home_left: f64,
     /// When the focus went elsewhere, until it has rested.
     pub moved: Option<f64>,
-    /// What the server recommends has to be worked out anew.
-    pub old_picks: bool,
-    /// Pictures for Home where nothing is featured.
-    pub wallpapers: Vec<crate::library::Title>,
-    pub removed: Option<home::Removal>,
-    /// The season shown on a series page.
-    pub season: Option<usize>,
-    pub titles: title::State,
-    pub grid: grid::Grid,
-    pub search: search::Search,
-    pub upcoming: upcoming::Filter,
-    /// The choice the calendar was read for.
-    pub calendar_of: &'static str,
     /// The server can narrow the calendar down.
     pub upcoming_filters: bool,
-    pub browse: discover::Browse,
-    /// The title Discover describes: the last focused.
-    pub spot: Option<usize>,
-    /// A person's whole biography is shown.
-    pub expanded: bool,
-    pub request: Option<request::Request>,
     /// Who takes requests, if anyone.
     pub offers: bloom_requests::Availability,
-    /// Categories to browse, before the page has a place for them.
-    pub browsing: Vec<(BrowseKind, String, Vec<crate::library::Brand>)>,
-    pub history: account::History,
-    pub devices: account::Devices,
-    pub taste: account::Taste,
     /// Sources Home could not read when it last said so, and whether each needs a sign-in.
     pub gone: Vec<(String, bool)>,
-    /// Home invites the viewer to pick titles they like.
-    pub invite: bool,
     /// Numbers the lists that libraries show, on any page: an answer names the one it is for.
     lists: u32,
-    /// Pages that are waiting for the server, or that it failed.
-    pub reading: HashMap<Page, Reading>,
-    pub menu: Option<Menu>,
-    /// The menus that led to this one, each with the line taken.
-    pub menu_trail: Vec<(Menu, String)>,
-    pub dialog: Option<Dialog>,
     /// A short message, and when it goes away on the frame clock.
     pub toast: Option<(String, f64)>,
     /// Where the pointer was last, and whether it is out of the way because keys are used.
     pub pointer: ((f32, f32), bool),
-    /// The number that Left and Right change right now, by element key.
-    pub adjusting: Option<String>,
     /// How many repeats of a held key have changed it.
     held_for: u32,
     /// Bloom has the keyboard, rather than mpv or another app.
     pub in_front: bool,
-    /// The season Up Next led to, and the one whose choice of tracks goes on in it.
-    pub carried: Option<(String, String)>,
-    /// Text being typed into settings, by element key.
-    pub edits: HashMap<String, TextEdit>,
     /// What the TV's keyboard types.
     pub keys: crate::ui::keyboard::Layer,
     pub gamepad: Option<Gamepad>,
@@ -195,12 +217,8 @@ pub struct Bloom {
     pressed: Option<(Key, Instant)>,
     /// Since when the screensaver is up.
     pub saver: Option<f64>,
-    /// What it shows from all over the library, once the server said.
-    pub saver_titles: Vec<crate::library::Title>,
     pub spaces: Vec<crate::screens::session::Space>,
     pub space: usize,
-    pub player: Option<player::Player>,
-    pub after: Option<after::After>,
     /// The frame clock of the last update.
     pub clock: f64,
     /// The last drawn window size, for keys that depend on the layout.
@@ -208,35 +226,33 @@ pub struct Bloom {
     pub shelf_offsets: Rc<RefCell<HashMap<String, f32>>>,
 }
 
+impl Deref for Bloom { type Target = Visit; fn deref(&self) -> &Visit { &self.visit } }
+impl DerefMut for Bloom { fn deref_mut(&mut self) -> &mut Visit { &mut self.visit } }
+
 /// Pages that are one or more libraries' titles.
 pub fn is_library(page: Page) -> bool { matches!(page, Page::Movies | Page::Series | Page::Library(_) | Page::Combined(_)) }
 
 impl Bloom {
     pub fn new(config: Config, live: Option<Live>) -> Self {
-        let demo = live.is_none();
         let known = !config.connections().is_empty();
-        let blank = || onboarding::Onboarding { known, ..if demo { onboarding::Onboarding::demo() } else { onboarding::Onboarding::default() } };
-        let onboarding = (!config.onboarding_completed()).then(blank);
-        let library = if demo { Library::load() } else { Library::default() };
+        let onboarding = (!config.onboarding_completed()).then(|| onboarding::Onboarding { known, ..Default::default() });
         let mut own = Self {
-            live, can: Can::default(), cans: HashMap::new(), workspace: Default::default(), sources: HashMap::new(), badges: Default::default(), account: Default::default(), shelves: Default::default(), stale: HashSet::new(), arriving: false, ignore_confirm_until: 0.0, upcoming_filters: demo,
+            visit: Visit::default(),
+            live, can: Can::default(), cans: HashMap::new(), workspace: Default::default(), sources: HashMap::new(), badges: Default::default(), account: Default::default(), ignore_confirm_until: 0.0, upcoming_filters: false,
             sidebar: Arc::new(SidebarSettings::load(config.paths())), config, settings: settings::State::default(), told_unsaved: false,
             abilities: Abilities { next_up_options: true, favorites_row: true, recommendations: true, watch_tonight: true, poster_badges: true,
                 exclusive_audio: cfg!(windows), display_commands: !bloom_config::power::is_flatpak() },
             audio_devices: vec![("auto".into(), "System default".into())],
-            page: Page::Home, back: Vec::new(), wanted: None, focused: String::new(), memory: Memory::default(),
-            onboarding, library, hero: 0, featured: Vec::new(), turn: None, home_left: 0.0, moved: None, old_picks: false, wallpapers: Vec::new(), removed: None, season: None, titles: title::State::default(), grid: grid::Grid::default(), menu: None, menu_trail: Vec::new(),
-            search: search::Search::default(), upcoming: upcoming::Filter::default(), calendar_of: "", browse: discover::Browse::default(), spot: None, expanded: false, request: None, browsing: Vec::new(),
-            // An invented library takes requests.
-            offers: bloom_requests::Availability { backend: demo.then_some(RequestBackend::Silo), ..Default::default() }, history: Default::default(), devices: Default::default(), taste: Default::default(), gone: Vec::new(), invite: false, lists: 0, reading: HashMap::new(),
-            dialog: None, update: None, toast: None, pointer: Default::default(), adjusting: None, held_for: 0, in_front: true, carried: None, edits: HashMap::new(), keys: Default::default(), gamepad: None, controls: Default::default(), pressed: None, saver: None, saver_titles: Vec::new(), spaces: Vec::new(), space: 0, player: None, after: None, clock: 0.0,
+            focused: String::new(), onboarding, moved: None, gone: Vec::new(), lists: 0,
+            offers: Default::default(),
+            update: None, toast: None, pointer: Default::default(), held_for: 0, in_front: true, keys: Default::default(), gamepad: None, controls: Default::default(), pressed: None, saver: None, spaces: Vec::new(), space: 0, clock: 0.0,
             window: Cell::new((1280.0, 800.0)), shelf_offsets: Rc::default(),
         };
-        if demo { account::demo(&mut own); home::read(&mut own); }
+        if own.live.is_none() { demo::dress(&mut own); }
         own
     }
 
-    pub fn can_with(&self, title: &crate::library::Title) -> Can { self.can_on(&title.connection) }
+    pub fn can_with(&self, title: &crate::library::Title) -> Can { self.can_on(title.id.connection()) }
 
     pub fn can_on(&self, connection: &str) -> Can { self.cans.get(connection).copied().unwrap_or(self.can) }
 
@@ -321,7 +337,8 @@ impl Bloom {
             // While a page is on its way its toolbar has focus for want of better, which is nothing to come back to.
             let (arriving, focused) = (take(&mut self.arriving), take(&mut self.focused));
             let focused = if arriving { String::new() } else { focused };
-            self.back.push(Left { page: replace(&mut self.page, page), focused, grid: take(&mut self.grid), season: self.season.take(), browse: take(&mut self.browse), expanded: take(&mut self.expanded), order: take(&mut self.titles.order) });
+            let own = &mut self.visit;
+            own.back.push(Left { page: replace(&mut own.page, page), focused, grid: take(&mut own.grid), season: own.season.take(), browse: take(&mut own.browse), expanded: take(&mut own.expanded), order: take(&mut own.titles.order) });
             self.load(page, tx);
             title::opened(self);
         }
@@ -335,28 +352,26 @@ impl Bloom {
         Some(left.focused)
     }
 
-    /// Asks for what a page shows. The snapshot already has everything.
+    /// Asks for what a page shows.
     pub fn load(&mut self, page: Page, _: &mut Tx) {
         self.reading.remove(&page);
         self.stale.remove(&page);
-        if self.live.is_some() { return live::pages::load(self, page); }
-        if is_library(page) { grid::read(self); }
-        if page == Page::Home { home::read(self); }
+        live::pages::load(self, page);
     }
 
     /// A title's page, or the request dialog for one the library lacks.
-    pub fn open_title(&mut self, title: usize, tx: &mut Tx) {
+    pub fn open_title(&mut self, title: Id<Title>, tx: &mut Tx) {
         if let Some(offer) = &self.library.titles[title].offer {
             if offer.owned.is_empty() { return request::open(self, title, tx); }
             // It is in the library by now.
             let known = &self.library.titles[title];
-            let own = crate::library::Title { id: offer.owned.clone(), connection: self.workspace.active_connection_id.clone(), offer: None, ..known.clone() };
+            let own = Title { id: Id::new(&self.workspace.active_connection_id, &offer.owned), offer: None, ..known.clone() };
             let title = self.library.meet(own);
             return self.open(Page::Title(title), tx);
         }
         // An episode or season opens as itself, unless its card stands for several.
         if home::is_one_of_many(self, title) { return self.open_series(title, tx); }
-        let Some((series, season, episode)) = (self.live.is_some() && self.library.titles[title].is_part()).then(|| live::pages::part(self, title)).flatten() else { return self.open_series(title, tx) };
+        let Some((series, season, episode)) = self.library.titles[title].is_part().then(|| live::pages::part(self, title)).flatten() else { return self.open_series(title, tx) };
         match episode {
             Some(episode) => self.open(Page::Episode(series, season, episode), tx),
             None => { self.open(Page::Title(series), tx); self.season = Some(season); }
@@ -364,7 +379,7 @@ impl Bloom {
     }
 
     /// A title's page, also for a card of one of its episodes.
-    pub fn open_series(&mut self, title: usize, tx: &mut Tx) {
+    pub fn open_series(&mut self, title: Id<Title>, tx: &mut Tx) {
         let title = self.library.series_of(title);
         self.open(Page::Title(title), tx);
     }
@@ -443,7 +458,7 @@ impl Bloom {
     /// The settings rows on screen: the page's own, or the player's.
     fn form(&self) -> crate::ui::form::Form<'_> { if self.grid.panel.is_some() { grid::form(self) } else if self.page == Page::Player { player::form(self) } else { settings::form(self) } }
 
-    pub fn play(&mut self, title: usize, tx: &mut Tx) {
+    pub fn play(&mut self, title: Id<Title>, tx: &mut Tx) {
         let what = Target::of(&self.library, title);
         crate::screens::actions::play(self, what, crate::screens::actions::From::Resume, tx);
     }
@@ -485,8 +500,8 @@ impl Bloom {
 
     /// The bar or sidebar entry of the current section.
     pub fn nav_key(&self) -> String {
-        let (Page::Library(at) | Page::Combined(at)) = self.section() else { return chrome::nav_key(self.section()) };
-        let Some(view) = self.library.views.get(at) else { return chrome::nav_key(Page::Home) };
+        let (Page::Library(id) | Page::Combined(id)) = self.section() else { return chrome::nav_key(self.section()) };
+        let Some(view) = self.library.view(id) else { return chrome::nav_key(Page::Home) };
         if self.is_desktop() && matches!(self.section(), Page::Library(_)) { return chrome::library_key(view); }
         // The TV's bar has no single libraries, only their kind.
         chrome::nav_key(if view.kind == Kind::Movie { Page::Movies } else { Page::Series })
@@ -528,14 +543,14 @@ impl Bloom {
             return true;
         }
         if self.on_page() && self.page == Page::Settings && settings::from_rail(&focused).is_some() { return self.settings_arrow(&focused, dir, tx); }
-        if self.on_page() && focused.starts_with("letter-") { return self.rail_arrow(&focused, dir, tx); }
+        if self.on_page() && matches!(keys::Key::read(&focused), keys::Key::Letter(_)) { return self.rail_arrow(&focused, dir, tx); }
         if self.on_page() && self.page == Page::Search && !desktop && self.memory.knows(&self.rows(), &focused) {
             let to = search::arrow(self, &focused, dir).unwrap_or_else(|| self.nav_key());
             self.focus(to, tx);
             return true;
         }
         // A long text on a couch: there is nothing but Close to go to, so Up and Down read on.
-        if self.dialog.as_ref().is_some_and(|dialog| dialog.note) && matches!(dir, Dir::Up | Dir::Down) {
+        if self.dialog.as_ref().is_some_and(Dialog::is_note) && matches!(dir, Dir::Up | Dir::Down) {
             let at = self.shelf_offsets.borrow().get("dialog-note").copied().unwrap_or(0.0);
             let step = self.window.get().1 * 0.3;
             tx.scroll_to("dialog-note", 0.0, (at + if dir == Dir::Down { step } else { -step }).max(0.0));
@@ -696,7 +711,7 @@ impl Bloom {
         if ev.key == Key::Function(11) || (ev.key == Key::Enter && ev.mods.alt) { live::controls::toggle_full_screen(self, tx); return true; }
         if let Some(done) = player::key(self, ev, tx) { return done; }
         // Keys someone gave to moving, selecting or going back. Where they type, a letter stays one.
-        let types = tx.text_focused() || matches!(ev.key, Key::Text(_)) && (self.dialog.as_ref().is_some_and(|dialog| dialog.field.is_some()) || self.page == Page::Search && self.on_page());
+        let types = tx.text_focused() || matches!(ev.key, Key::Text(_)) && (self.dialog.as_ref().is_some_and(Dialog::is_prompt) || self.page == Page::Search && self.on_page());
         if !types && let Some(meant) = crate::input::meant(&self.config, ev) {
             // Confirm belongs to whatever has the focus.
             if meant.key == Key::Enter { tx.send_key(meant); return true; }
@@ -709,7 +724,7 @@ impl Bloom {
         if tx.text_focused() && matches!(ev.key, Key::Left | Key::Right | Key::Backspace) { return false; }
         if ev.key == Key::ContextMenu || (ev.key == Key::Function(10) && ev.mods.shift) { return self.card_menu(tx); }
         // A real keyboard types into the field that a TV's keyboard fills, and Enter then submits it.
-        if !tx.text_focused() && !ev.mods.alt && self.dialog.as_ref().is_some_and(|dialog| dialog.field.is_some()) && let Key::Text(text) = &ev.key {
+        if !tx.text_focused() && !ev.mods.alt && self.dialog.as_ref().is_some_and(Dialog::is_prompt) && let Key::Text(text) = &ev.key {
             crate::ui::keyboard::type_text(self, text);
             self.focus("dialog-field".into(), tx);
             return true;
@@ -739,11 +754,12 @@ impl Bloom {
     /// A screenful on in a grid; a shelf elsewhere.
     fn leap(&mut self, key: &Key, tx: &mut Tx) -> bool {
         let down = matches!(key, Key::PageDown | Key::End);
-        let to = self.focused.rsplit_once('-').filter(|_| self.on_page()).and_then(|(grid, at)| {
-            let last = match grid { "grid" => self.grid.found.items.len(), "libcollection" => self.grid.collections.len(), _ => return None }.checked_sub(1)?;
-            let (at, columns) = (at.parse::<usize>().ok()?, self.ui(self.window.get()).m.grid_columns);
+        let on = self.on_page().then(|| keys::Key::read(&self.focused));
+        let grid = match on { Some(keys::Key::Grid(at)) => Some((at, self.grid.found.items.len())), Some(keys::Key::GridCollection(at)) => Some((at, self.grid.collections.len())), _ => None };
+        let to = grid.and_then(|(at, count)| {
+            let (last, columns) = (count.checked_sub(1)?, self.ui(self.window.get()).m.grid_columns);
             let to = match key { Key::Home => 0, Key::End => last, Key::PageDown => (at + 2 * columns).min(last), _ if at < 2 * columns => at % columns, _ => at - 2 * columns };
-            Some(format!("{grid}-{to}"))
+            Some(if matches!(on, Some(keys::Key::Grid(_))) { keys::Key::Grid(to) } else { keys::Key::GridCollection(to) }.to_string())
         });
         match to {
             Some(to) => { self.focus(to, tx); true }
@@ -769,7 +785,7 @@ impl Bloom {
         };
         if self.page == Page::Home && self.clock - self.home_left > HOME_LASTS { self.stale.insert(Page::Home); }
         // A library that was left before it was there may have lost its answer to another visit.
-        if self.stale.contains(&self.page) || self.live.is_some() && is_library(self.page) && self.grid.answer == 0 { self.load(self.page, tx); }
+        if self.stale.contains(&self.page) || is_library(self.page) && self.grid.answer == 0 { self.load(self.page, tx); }
         // Back to the card that was opened, if it is still there.
         let rows = self.rows();
         if self.memory.knows(&rows, &focused) {
@@ -790,11 +806,11 @@ pub fn view(s: &Bloom, cx: &mut Cx<Bloom>) -> El {
     // A text field keeps every key it is given, but arrows, Back and the app's shortcuts have to leave it.
     let controls = cx.window_key() == Some(live::controls::KEY);
     // Everything is in the other window for now.
-    if !controls && s.controls.is_open() { return el().w_full().h_full().fill(rune::Color::BLACK); }
+    if !controls && s.controls.is_open() { return el().w_full().h_full().fill(theme::BLACK); }
     // The screensaver covers everything. What is under it keeps its place and focus, but is not drawn.
     let covered = s.saver.is_some();
     let under = move |e: El| if covered { e.layer_opacity(0.0) } else { e };
-    let ground = if covered { rune::Color::BLACK } else if controls { u.c.base.alpha(0.0) } else { u.c.base };
+    let ground = if covered { theme::BLACK } else if controls { u.c.base.alpha(0.0) } else { u.c.base };
     let root = row().key("root").w_full().h_full().fill(ground).on_key_preview(|s: &mut Bloom, ev: &KeyEvent, tx: &mut Tx| {
         s.key_sound(ev);
         // Holding Confirm presses once.

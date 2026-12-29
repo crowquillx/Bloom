@@ -50,9 +50,9 @@ pub fn poll(s: &mut Bloom, tx: &mut Tx) -> bool {
 
 /// Says that there is a new version, once nothing else is going on.
 fn offer(s: &mut Bloom, tx: &mut Tx) -> bool {
-    let Some(update) = s.update.as_mut().filter(|update| update.show_startup_popup) else { return false };
     if matches!(s.page, Page::Player | Page::After) || s.menu.is_some() || s.dialog.is_some() || s.request.is_some() || s.grid.panel.is_some() || s.onboarding.is_some() || s.saver.is_some() { return false; }
     // Shown once for each version, whatever the answer.
+    let Some(update) = s.update.as_mut().filter(|update| update.show_startup_popup) else { return false };
     update.show_startup_popup = false;
     let dialog = notice(update, &s.focused);
     with(s, Updates::dismiss_startup_popup);
@@ -88,15 +88,4 @@ fn notice(update: &UpdateState, opener: &str) -> Dialog {
     if update.is_package_managed() { return Dialog::note(title, message, opener); }
     if update.can_install() { return Dialog::confirm(title, message, "Install", opener, |s, _| install(s)).cancel("Later"); }
     Dialog::confirm(title, message, "Open the download page", opener, |s, _| open_page(s)).cancel("Later")
-}
-
-/// A version that can be installed.
-pub fn demo() -> UpdateState {
-    use bloom_updates::{Asset, Manifest};
-    let asset = |name: &str| Asset { url: format!("https://github.com/crowquillx/Bloom/releases/download/v2.0.0/{name}"), filename: name.into(), sha256: String::new() };
-    UpdateState {
-        show_startup_popup: true,
-        known: Known::Newer(Box::new(Manifest { version: "2.0.0".into(), notes: "Everything is new.".into(), installer: asset("Bloom-Setup.exe"), portable: asset("Bloom.zip"), ..Manifest::default() })),
-        ..UpdateState::new(UpdateChannel::Stable, InstallEligibility::Supported)
-    }
 }

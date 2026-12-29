@@ -3,6 +3,7 @@
 use crate::app::Bloom;
 use crate::icons;
 use crate::library::{Media, Target, Track, minutes};
+use crate::media::Stream;
 use crate::screens::actions::{self, From};
 use crate::ui::menu::{At, Item, Menu};
 use bloom_config::config::VersionPreference;
@@ -31,7 +32,7 @@ pub fn question(app: &Bloom, what: Target, from: From) -> Menu {
 /// "Japanese · English": what plays now.
 pub fn summary(app: &Bloom, what: Target) -> String {
     let Some(picked) = app.library.picked(what, app.config.version_preference()) else { return String::new() };
-    let name = |track: Option<&Track>, none: &str| track.map_or_else(|| none.to_owned(), |track| track.name.clone());
+    let name = |stream: Option<&Stream>, none: &str| stream.map_or_else(|| none.to_owned(), |stream| stream.track.name.clone());
     format!("{} · {}", name(picked.version.audio.get(picked.audio), "No audio"), name(picked.subtitle.and_then(|at| picked.version.subtitles.get(at)), "No subtitles"))
 }
 
@@ -45,8 +46,8 @@ pub fn menu(app: &Bloom, what: Target, opener: &str) -> Menu {
             items.push(Item::new(title, move |s: &mut Bloom, tx: &mut Tx| { let menu = list(s, what, &opener); s.open_menu(menu, tx); }).detail(now).icon(icon));
         };
         if versions(app, what) > 1 { add("Version", version.name.clone(), icons::HD, version_menu); }
-        if let Some(track) = version.audio.get(picked.audio) { add("Audio", label(track), icons::AUDIOTRACK, audio_menu); }
-        if !version.subtitles.is_empty() { add("Subtitles", picked.subtitle.map_or_else(|| "Off".into(), |at| label(&version.subtitles[at])), icons::SUBTITLES, subtitle_menu); }
+        if let Some(stream) = version.audio.get(picked.audio) { add("Audio", label(&stream.track), icons::AUDIOTRACK, audio_menu); }
+        if !version.subtitles.is_empty() { add("Subtitles", picked.subtitle.map_or_else(|| "Off".into(), |at| label(&version.subtitles[at].track)), icons::SUBTITLES, subtitle_menu); }
     }
     Menu { title: "Audio and subtitles".into(), at: At::Below(opener.to_owned()), items, opener: opener.to_owned() }
 }
@@ -63,7 +64,7 @@ fn version_menu(app: &Bloom, what: Target, opener: &str) -> Menu {
 }
 
 fn audio_menu(app: &Bloom, what: Target, opener: &str) -> Menu {
-    let items = app.library.picked(what, app.config.version_preference()).map(|picked| picked.version.audio.iter().enumerate().map(|(at, track)| {
+    let items = app.library.picked(what, app.config.version_preference()).map(|picked| picked.version.audio.iter().enumerate().map(|(at, Stream { track, .. })| {
         let wanted = track.clone();
         Item::new(track.name.as_str(), move |s: &mut Bloom, tx: &mut Tx| actions::set_audio(s, what, wanted.clone(), tx)).detail(track.detail.as_str()).checked(picked.audio == at)
     }).collect()).unwrap_or_default();
@@ -73,7 +74,7 @@ fn audio_menu(app: &Bloom, what: Target, opener: &str) -> Menu {
 fn subtitle_menu(app: &Bloom, what: Target, opener: &str) -> Menu {
     let items = app.library.picked(what, app.config.version_preference()).map(|picked| {
         std::iter::once(Item::new("Off", move |s: &mut Bloom, tx: &mut Tx| actions::set_subtitle(s, what, None, tx)).checked(picked.subtitle.is_none()))
-            .chain(picked.version.subtitles.iter().enumerate().map(|(at, track)| {
+            .chain(picked.version.subtitles.iter().enumerate().map(|(at, Stream { track, .. })| {
                 let wanted = track.clone();
                 Item::new(track.name.as_str(), move |s: &mut Bloom, tx: &mut Tx| actions::set_subtitle(s, what, Some(wanted.clone()), tx)).detail(track.detail.as_str()).checked(picked.subtitle == Some(at))
             })).collect()

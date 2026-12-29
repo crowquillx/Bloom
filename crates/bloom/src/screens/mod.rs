@@ -23,6 +23,8 @@ pub mod upcoming;
 
 use crate::app::{Bloom, Page};
 use crate::icons;
+use crate::id::Id;
+use crate::keys::Key;
 use crate::library::{Art, Kind, Target, Title, pixels};
 use crate::ui::Ui;
 use crate::ui::card::{Card, Shape};
@@ -48,22 +50,16 @@ pub fn progress(u: &Ui, at: f32) -> El {
         .child(el().h_full().w_frac(at).radius(m.progress_h).fill(u.c.indicator))
 }
 
-/// The title whose card on this page has the key. A card is named after its shelf and its title's
-/// id, and only this page's cards count: elsewhere another server may use the same id.
-pub fn title_of(app: &Bloom, key: &str) -> Option<usize> {
-    let find = |shelf: &str, items: &[usize]| {
-        let id = key.strip_prefix(shelf)?.strip_prefix('-')?;
-        items.iter().copied().find(|&at| app.library.titles[at].id == id)
-    };
+/// The title whose card has the key, if this page has such a card.
+pub fn title_of(app: &Bloom, key: &str) -> Option<Id<Title>> {
+    let (on, wanted) = match Key::read(key) { Key::Grid(at) if crate::app::is_library(app.page) => return *app.grid.found.items.get(at)?, Key::Card(shelf, title) => (shelf, title), _ => return None };
+    let find = |shelf: &str, items: &[Id<Title>]| (on == shelf && items.contains(&wanted)).then_some(wanted);
     match app.page {
         Page::Home => app.library.rows.iter().find_map(|row| find(&row.id, &row.items)),
-        Page::Movies | Page::Series | Page::Library(_) | Page::Combined(_) => grid::title_at(app, key).or_else(|| grid::shelved(app).find_map(|(shelf, items)| find(&shelf, items))),
-        Page::Title(at) => {
-            let (id, detail) = (&app.library.titles[at].id, app.library.details.get(&at)?);
-            find(&format!("similar-{id}"), &detail.similar).or_else(|| find(&format!("ask-{id}"), &detail.requests))
-        }
-        Page::Collection(at) => find("in-collection", &app.library.collections.get(at)?.items),
-        Page::Person(at) => ["person-movies", "person-shows"].into_iter().find_map(|shelf| find(shelf, &app.library.people[at].titles)),
+        Page::Movies | Page::Series | Page::Library(_) | Page::Combined(_) => grid::shelved(app).find_map(|(shelf, items)| find(&shelf, items)),
+        Page::Title(id) => { let detail = app.library.details.get(&id)?; find(&title::shelf_id("similar", id), &detail.similar).or_else(|| find(&title::shelf_id("ask", id), &detail.requests)) }
+        Page::Collection(id) => find("in-collection", &app.library.collections.get(id)?.items),
+        Page::Person(id) => ["person-movies", "person-shows"].into_iter().find_map(|shelf| find(shelf, &app.library.people[id].titles)),
         Page::Search => search::titles(app).iter().find_map(|(shelf, items)| find(&format!("search-{shelf}"), items)),
         Page::Discover => app.library.discover.iter().find_map(|shelf| find(&format!("discover-{}", shelf.id), &shelf.items)),
         Page::Browse(shelf, brand) => find("browse", &discover::browsing(app, shelf, brand)),
@@ -73,12 +69,12 @@ pub fn title_of(app: &Bloom, key: &str) -> Option<usize> {
 }
 
 /// A title on any shelf or grid. It opens its page, and its menu has the same actions everywhere.
-pub fn title_card(app: &Bloom, u: &Ui, key: String, item: usize, landscape: bool, width: Option<f32>) -> El {
+pub fn title_card(app: &Bloom, u: &Ui, key: String, item: Id<Title>, landscape: bool, width: Option<f32>) -> El {
     card_with(app, u, key, item, landscape, width, None)
 }
 
 /// The same with a line of its own under the title.
-pub fn card_with(app: &Bloom, u: &Ui, key: String, item: usize, landscape: bool, width: Option<f32>, line: Option<String>) -> El {
+pub fn card_with(app: &Bloom, u: &Ui, key: String, item: Id<Title>, landscape: bool, width: Option<f32>, line: Option<String>) -> El {
     let t = &app.library.titles[item];
     let subtitle = line.unwrap_or_else(|| match (landscape, t.progress > 0.0, t.episode.split(" · ").next()) {
         (true, true, Some(ep)) if !ep.is_empty() => format!("{ep} · {}", t.left),
@@ -95,7 +91,7 @@ pub fn card_with(app: &Bloom, u: &Ui, key: String, item: usize, landscape: bool,
     if t.kind == Kind::Series { card.placeholder = icons::TV_SHOWS; }
     if let Some(width) = width { card.width = width; }
     // Where titles of several servers stand side by side.
-    if matches!(app.page, Page::Home | Page::Search) && let Some(source) = app.sources.get(&t.connection) { card.source = source; }
+    if matches!(app.page, Page::Home | Page::Search) && let Some(source) = app.sources.get(t.id.connection()) { card.source = source; }
     if !landscape && app.badges.enabled && let Some(item) = &t.item { card.badges = app.badges.badges_for(item); }
     if !landscape { (card.unwatched, card.watched) = (t.unwatched, t.watched); }
     // How far a series is, its count tells.
@@ -108,7 +104,7 @@ pub fn card_with(app: &Bloom, u: &Ui, key: String, item: usize, landscape: bool,
     card.build(u, move |s: &mut Bloom, tx| s.open_title(item, tx), move |s: &mut Bloom, on, _| {
         s.on_focus(&key, on);
         // On a TV the stage follows the card, so the couch sees what it is about.
-        if on && follow { s.hero = item; }
+        if on && follow { s.hero = Some(item); }
         if on && spot { s.spot = Some(item); }
     }, owned.then(|| -> Box<dyn Fn(&mut Bloom, PointerPress, &mut Tx)> { Box::new(move |s: &mut Bloom, at: PointerPress, tx: &mut Tx| {
         let at = At::Pointer(at.x, at.y);
@@ -119,7 +115,7 @@ pub fn card_with(app: &Bloom, u: &Ui, key: String, item: usize, landscape: bool,
 
 /// Everything a title can do, for the card menu and the title page's More button. On its own page,
 /// what the hero's buttons do is left out.
-pub fn title_menu(app: &Bloom, item: usize, at: At, opener: &str) -> Menu {
+pub fn title_menu(app: &Bloom, item: Id<Title>, at: At, opener: &str) -> Menu {
     let t = &app.library.titles[item];
     let shown = if app.page == Page::Title(item) { title::keys(app, item) } else { Vec::new() };
     let what = Target::of(&app.library, item);
@@ -144,20 +140,20 @@ pub fn title_menu(app: &Bloom, item: usize, at: At, opener: &str) -> Menu {
     add("", whole && can.not_interested, Item::new(if hidden { "Interested again" } else { "Not interested" }, move |s: &mut Bloom, tx: &mut Tx| actions::set_interested(s, item, hidden, tx)).icon(if hidden { icons::VISIBILITY } else { icons::VISIBILITY_OFF }));
     add("title-tracks", movie && tracks::any(app, what), Item::new("Audio and subtitles", {
         let opener = opener.to_owned();
-        move |s: &mut Bloom, tx: &mut Tx| { let menu = tracks::menu(s, Target { title: item, episode: None }, &opener); s.open_menu(menu, tx); }
+        move |s: &mut Bloom, tx: &mut Tx| { let menu = tracks::menu(s, Target::movie(item), &opener); s.open_menu(menu, tx); }
     }).detail(tracks::summary(app, what)).icon(icons::TUNE));
     // Something to set up once, so only on the series' own page.
     add("", t.kind == Kind::Series && app.page == Page::Title(item), Item::new("Player profile", {
         let opener = opener.to_owned();
         move |s: &mut Bloom, tx: &mut Tx| { let menu = profile_menu(s, item, &opener); s.open_menu(menu, tx); }
-    }).detail(app.config.series_mpv_profile(&t.id).unwrap_or_else(|| "Default".into())).icon(icons::SETTINGS));
+    }).detail(app.config.series_mpv_profile(t.id.id()).unwrap_or_else(|| "Default".into())).icon(icons::SETTINGS));
     items.extend(home::extras(app, item, opener));
     Menu { title: t.name.clone(), at, items, opener: opener.to_owned() }
 }
 
 /// Which of the mpv profiles a series plays with.
-fn profile_menu(app: &Bloom, title: usize, opener: &str) -> Menu {
-    let now = app.config.series_mpv_profile(&app.library.titles[title].id);
+fn profile_menu(app: &Bloom, title: Id<Title>, opener: &str) -> Menu {
+    let now = app.config.series_mpv_profile(title.id());
     let items = std::iter::once(Item::new("Default", move |s: &mut Bloom, tx: &mut Tx| actions::set_player_profile(s, title, None, tx)).detail("From the library or the settings").checked(now.is_none()))
         .chain(app.config.mpv_profile_names().into_iter().map(|name| {
             let on = now.as_ref() == Some(&name);

@@ -63,12 +63,12 @@ pub fn view(app: &Bloom, u: &Ui) -> El {
     let detail = [Some(&detail), source].into_iter().flatten().filter(|part| !part.is_empty()).cloned().collect::<Vec<_>>().join("  ·  ");
     let header = page::header(u, "Upcoming", &detail, app.upcoming_filters.then_some(filters));
     let focused = app.library.calendar.iter().flat_map(|day| &day.airings).find(|airing| app.focused == key(airing)).map(|airing| &app.library.titles[airing.title]);
-    let art = focused.map(|title| (title.id.as_str(), if title.backdrop.is_some() { &title.backdrop } else { &title.poster }));
+    let art = focused.map(|title| (title.id.tag(), if title.backdrop.is_some() { &title.backdrop } else { &title.poster }));
     if let Some(waiting) = page::waiting(app, u, "Loading…", "Couldn't load what's coming up") { return page::plain(u, art, header, waiting); }
     if total == 0 {
         let (title, mut text) = if app.upcoming_filters { app.upcoming } else { Filter::All }.empty();
         // Jellyfin has only the episodes that a metadata plugin makes for it.
-        if !app.upcoming_filters && app.live.is_some() { text = "No episodes air in the next 30 days. Jellyfin knows of episodes that are not in the library yet only when a metadata plugin creates them, such as the TMDb plugin with \"Create unaired (upcoming) episodes\" on for this library."; }
+        if !app.upcoming_filters { text = "No episodes air in the next 30 days. Jellyfin knows of episodes that are not in the library yet only when a metadata plugin creates them, such as the TMDb plugin with \"Create unaired (upcoming) episodes\" on for this library."; }
         let all = (app.upcoming_filters && app.upcoming != Filter::All).then(|| Button::new("upcoming-every", "Show all").build(u, |s: &mut Bloom, tx: &mut Tx| { s.upcoming = Filter::All; s.load(Page::Upcoming, tx); s.focus("upcoming-all".into(), tx); }).on_focus_change(|s: &mut Bloom, on, _| s.on_focus("upcoming-every", on)));
         return page::plain(u, art, header, col().w_full().h_full().justify_center().child(u.state_message(icons::CALENDAR_MONTH, title, text, all)));
     }

@@ -1,7 +1,8 @@
 //! What every title hero is made of, top to bottom, for movies, series and episodes alike.
 
 use crate::app::Bloom;
-use crate::library::{Detail, Library};
+use crate::id::Id;
+use crate::library::{Detail, Library, Person};
 use crate::metrics::Metrics;
 use crate::ui::Ui;
 use crate::ui::button::Button;
@@ -96,7 +97,7 @@ pub fn overview(app: &Bloom, u: &Ui, heading: &str, text: &str, more: String, li
 }
 
 /// "Directed by Lena Fischer · Written by Priya Nair".
-pub fn credits(library: &Library, people: &[(usize, String)]) -> String {
+pub fn credits(library: &Library, people: &[(Id<Person>, String)]) -> String {
     let named = |role: &str| people.iter().filter(|(_, has)| has.eq_ignore_ascii_case(role)).take(2).map(|(at, _)| library.people[*at].name.as_str()).collect::<Vec<_>>().join(" and ");
     [("Created by", "Creator"), ("Directed by", "Director"), ("Written by", "Writer")].iter().map(|(said, role)| (said, named(role))).filter(|(_, names)| !names.is_empty())
         .map(|(said, names)| format!("{said} {names}")).collect::<Vec<_>>().join("  ·  ")

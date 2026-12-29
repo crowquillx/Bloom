@@ -3,6 +3,8 @@
 use super::{chips, facts, title_card, title_name};
 use crate::app::{Bloom, Page};
 use crate::icons;
+use crate::id::Id;
+use crate::keys;
 use crate::library::{self, Kind, Library, Title};
 use crate::live::writes;
 use crate::nav::Row;
@@ -22,23 +24,29 @@ const NEXT: &str = "next";
 /// Something taken off Continue Watching or Next Up. It can come back when others were taken away
 /// since, or the shelves were read again.
 #[derive(Clone)]
-pub struct Removal { pub title: usize, opener: String, /// The shelves it was on, by name.
-    shelves: Vec<(String, Taken)>, next: Taken, /// How long it can be taken back, on the frame clock.
-    pub until: f64 }
+pub struct Removal {
+    pub title: Id<Title>,
+    opener: String,
+    /// The shelves it was on, by name.
+    shelves: Vec<(String, Taken)>,
+    next: Taken,
+    /// How long it can be taken back, on the frame clock.
+    pub until: f64,
+}
 
 /// Cards that left a list, and the whole list as it was.
 #[derive(Clone)]
-struct Taken { gone: Vec<usize>, before: Vec<usize> }
+struct Taken { gone: Vec<Id<Title>>, before: Vec<Id<Title>> }
 
 impl Taken {
-    fn from(list: &mut Vec<usize>, gone: &[usize]) -> Self {
+    fn from(list: &mut Vec<Id<Title>>, gone: &[Id<Title>]) -> Self {
         let before = list.clone();
         list.retain(|at| !gone.contains(at));
         Self { gone: before.iter().copied().filter(|at| gone.contains(at)).collect(), before }
     }
 
     /// Each goes before the first one still there that followed it.
-    fn put_back(&self, list: &mut Vec<usize>) {
+    fn put_back(&self, list: &mut Vec<Id<Title>>) {
         for card in self.gone.iter().rev().filter(|card| !list.contains(card)).copied().collect::<Vec<_>>() {
             let after = self.before.iter().skip_while(|&&at| at != card).skip(1);
             let place = after.filter_map(|next| list.iter().position(|at| at == next)).next().unwrap_or(list.len());
@@ -49,8 +57,8 @@ impl Taken {
 
 /// Puts what the server sent on Home's shelves, as the settings ask for it.
 pub fn arrange(s: &mut Bloom) {
-    let started = |&at: &usize| s.library.titles[at].progress > 0.0 || s.library.titles[at].item.as_ref().is_some_and(|item| item.user_state.position_ms > 0);
-    let (now, next): (Vec<usize>, Vec<usize>) = if s.config.merge_continue_watching_with_next_up() { (s.shelves.next.clone(), Vec::new()) } else { s.shelves.next.iter().copied().partition(started) };
+    let started = |&at: &Id<Title>| s.library.titles[at].progress > 0.0 || s.library.titles[at].item.as_ref().is_some_and(|item| item.user_state.position_ms > 0);
+    let (now, next): (Vec<Id<Title>>, Vec<Id<Title>>) = if s.config.merge_continue_watching_with_next_up() { (s.shelves.next.clone(), Vec::new()) } else { s.shelves.next.iter().copied().partition(started) };
     let wide = |id: &str, title: &str, items| library::Row { id: id.into(), title: title.into(), landscape: true, items };
     let copy = |row: &library::Row| library::Row { id: row.id.clone(), title: row.title.clone(), landscape: row.landscape, items: row.items.clone() };
     s.library.rows = [wide(CONTINUE, "Continue Watching", now), wide(NEXT, "Next Up", next)].into_iter().chain(s.shelves.latest.iter().chain(&s.shelves.rows).map(copy)).filter(|row| !row.items.is_empty()).collect();
@@ -58,18 +66,18 @@ pub fn arrange(s: &mut Bloom) {
 }
 
 /// The titles that Home features, as Settings ask for them.
-pub fn featured(library: &Library, config: &Config) -> Vec<usize> {
+pub fn featured(library: &Library, config: &Config) -> Vec<Id<Title>> {
     if !config.hero_enabled() { return Vec::new(); }
     let shelf = |id: &str| library.rows.iter().find(|row| row.id == id).map(|row| row.items.clone()).unwrap_or_default();
     // One of each library in turn, so that a large one does not take over.
     let recent = || {
-        let rows: Vec<&Vec<usize>> = library.rows.iter().filter(|row| row.id.starts_with("latest-") || matches!(row.id.as_str(), "movies" | "series")).map(|row| &row.items).collect();
+        let rows: Vec<&Vec<Id<Title>>> = library.rows.iter().filter(|row| row.id.starts_with("latest-") || matches!(row.id.as_str(), "movies" | "series")).map(|row| &row.items).collect();
         (0..rows.iter().map(|row| row.len()).max().unwrap_or(0)).flat_map(|at| rows.iter().filter_map(move |row| row.get(at).copied()).collect::<Vec<_>>()).collect::<Vec<_>>()
     };
     // A stride through the library: varied, and the same until Bloom starts again.
-    let own: Vec<usize> = library.views.iter().flat_map(|view| view.items.iter().copied()).collect();
+    let own: Vec<Id<Title>> = library.views.iter().flat_map(|view| view.items.iter().copied()).collect();
     let picks = if library.picks.is_empty() { (0..own.len()).map(|i| own[i * 7 % own.len()]).collect() } else { library.picks.clone() };
-    let any: Vec<usize> = picks.into_iter().filter(|&at| !config.hero_library_unwatched_only() || !library.titles[at].watched).take(60).collect();
+    let any: Vec<Id<Title>> = picks.into_iter().filter(|&at| !config.hero_library_unwatched_only() || !library.titles[at].watched).take(60).collect();
     let next = || shelf(CONTINUE).into_iter().chain(shelf(NEXT)).filter(|&at| library.titles[at].progress == 0.0).collect::<Vec<_>>();
     let pool = match config.hero_source() {
         HeroSource::RecentlyAdded => recent(),
@@ -83,10 +91,10 @@ pub fn featured(library: &Library, config: &Config) -> Vec<usize> {
     };
     let hidden = config.hero_hidden_item_types();
     let kind = |t: &Title| match &t.item { Some(item) if item.is_episode() => "Episode", Some(item) if item.is_season() => "Season", _ if t.kind == Kind::Movie => "Movie", _ => "Series" };
-    let mut wanted: Vec<usize> = Vec::new();
+    let mut wanted: Vec<Id<Title>> = Vec::new();
     for at in pool { if !wanted.contains(&at) && !hidden.iter().any(|hidden| hidden == kind(&library.titles[at])) { wanted.push(at); } }
     // The stage is a picture, so titles without one only come where there is no other.
-    let pictured: Vec<usize> = wanted.iter().copied().filter(|&at| library.titles[at].backdrop.is_some()).collect();
+    let pictured: Vec<Id<Title>> = wanted.iter().copied().filter(|&at| library.titles[at].backdrop.is_some()).collect();
     let mut shown = if pictured.is_empty() { wanted } else { pictured };
     shown.truncate(config.hero_max_items().max(1) as usize);
     shown
@@ -95,16 +103,16 @@ pub fn featured(library: &Library, config: &Config) -> Vec<usize> {
 /// Chooses anew what Home features: after it was read, and after Settings changed.
 pub fn read(s: &mut Bloom) {
     s.featured = featured(&s.library, &s.config);
-    if let Some(&first) = s.featured.first() && !s.featured.contains(&s.hero) && s.focused.starts_with("hero") | s.focused.is_empty() { s.hero = first; }
+    if let Some(&first) = s.featured.first() && s.hero.is_none_or(|hero| !s.featured.contains(&hero)) && s.focused.starts_with("hero") | s.focused.is_empty() { s.hero = Some(first); }
     s.turn = None;
     if s.config.hero_enabled() && !s.config.hero_episode_synopsis_enabled() { crate::live::pages::overviews(s); }
 }
 
 /// Several new episodes of a show are one card each, and any of them opens the show.
-pub fn is_one_of_many(app: &Bloom, card: usize) -> bool {
-    let series = &app.library.titles[card].series;
-    app.page == Page::Home && !series.is_empty() && app.library.rows.iter().filter(|row| row.id.starts_with("latest-") && app.focused.starts_with(&format!("{}-", row.id)))
-        .any(|row| row.items.iter().filter(|&&at| app.library.titles[at].series == *series).count() > 1)
+pub fn is_one_of_many(app: &Bloom, card: Id<Title>) -> bool {
+    let (series, on) = (app.library.titles[card].series, keys::shelf(&app.focused));
+    app.page == Page::Home && series.is_some() && app.library.rows.iter().filter(|row| row.id.starts_with("latest-") && on == Some(&row.id))
+        .any(|row| row.items.iter().filter(|&&at| app.library.titles[at].series == series).count() > 1)
 }
 
 /// The picture behind Home while nothing is featured.
@@ -139,19 +147,20 @@ pub fn poll(s: &mut Bloom, clock: f64, tx: &mut Tx) -> bool {
 pub fn turn(s: &mut Bloom, step: isize) {
     let count = s.featured.len() as isize;
     if count == 0 { return; }
-    let at = s.featured.iter().position(|&title| title == s.hero).map_or(0, |at| (at as isize + step).rem_euclid(count));
-    s.hero = s.featured[at as usize];
+    let at = s.featured.iter().position(|&title| Some(title) == s.hero).map_or(0, |at| (at as isize + step).rem_euclid(count));
+    s.hero = Some(s.featured[at as usize]);
     s.turn = None;
 }
 
 /// What a card can do only here.
-pub fn extras(app: &Bloom, item: usize, opener: &str) -> Vec<Item> {
+pub fn extras(app: &Bloom, item: Id<Title>, opener: &str) -> Vec<Item> {
     let mut items = Vec::new();
-    let (t, continuing) = (&app.library.titles[item], opener.starts_with("continue-"));
+    let (t, on) = (&app.library.titles[item], keys::shelf(opener));
+    let continuing = on == Some(CONTINUE);
     // The server takes the whole show away for one of its episodes, also elsewhere, so it asks first.
     let can = app.can_with(t);
     let whole = can.dismiss && t.is_part();
-    if app.page == Page::Home && (continuing && (can.dismiss || can.forget_position) || opener.starts_with("next-") && can.dismiss) {
+    if app.page == Page::Home && (continuing && (can.dismiss || can.forget_position) || on == Some(NEXT) && can.dismiss) {
         let name = if whole { format!("Stop watching {}…", t.name) } else if continuing { "Remove from Continue Watching".into() } else { "Hide from Next Up".into() };
         let (show, opener) = (t.name.clone(), opener.to_owned());
         items.push(Item::new(name, move |s: &mut Bloom, tx: &mut Tx| {
@@ -170,17 +179,17 @@ pub fn extras(app: &Bloom, item: usize, opener: &str) -> Vec<Item> {
 pub fn undo_item() -> Item { Item::new("Undo removal", undo).icon(icons::REPLAY) }
 
 /// Takes a card away. A server that drops the show takes all of its cards.
-fn remove(s: &mut Bloom, title: usize, opener: &str, tx: &mut Tx) {
-    let show = s.library.titles[title].series.clone();
+fn remove(s: &mut Bloom, title: Id<Title>, opener: &str, tx: &mut Tx) {
+    let show = s.library.titles[title].series;
     let can = s.can_with(&s.library.titles[title]);
-    let whole = can.dismiss && !show.is_empty();
-    let gone: Vec<usize> = s.shelves.next.iter().copied().filter(|&at| whole && s.library.titles[at].series == show).chain([title]).collect();
-    let id = if opener.starts_with("next-") { NEXT } else { CONTINUE };
+    let whole = can.dismiss && show.is_some();
+    let gone: Vec<Id<Title>> = s.shelves.next.iter().copied().filter(|&at| whole && s.library.titles[at].series == show).chain([title]).collect();
+    let id = if keys::shelf(opener) == Some(NEXT) { NEXT } else { CONTINUE };
     let place = s.library.rows.iter().find(|row| row.id == id).and_then(|row| row.items.iter().position(|&at| at == title)).unwrap_or(0);
     let shelves = s.library.rows.iter_mut().filter(|row| row.id == CONTINUE || row.id == NEXT).map(|row| (row.id.clone(), Taken::from(&mut row.items, &gone))).collect();
     let removal = Removal { title, opener: opener.to_owned(), shelves, next: Taken::from(&mut s.shelves.next, &gone), until: s.clock + 10.0 };
     let shelf = s.library.rows.iter().find(|row| row.id == id);
-    let next = shelf.and_then(|shelf| shelf.items.get(place.min(shelf.items.len().saturating_sub(1)))).map(|&at| format!("{id}-{}", s.library.titles[at].id));
+    let next = shelf.and_then(|shelf| shelf.items.get(place.min(shelf.items.len().saturating_sub(1)))).map(|&title| keys::card(id, title));
     match next { Some(key) => s.focus(key, tx), None => s.enter_page(tx) }
     if can.dismiss { writes::dismissed(s, &removal, true); } else { writes::forget_position(s, title); return s.toast("Removed from Continue Watching", tx); }
     s.removed = Some(removal);
@@ -193,7 +202,8 @@ fn remove(s: &mut Bloom, title: usize, opener: &str, tx: &mut Tx) {
 pub fn put_back(s: &mut Bloom, removal: &Removal) {
     removal.next.put_back(&mut s.shelves.next);
     for (id, taken) in &removal.shelves { if let Some(row) = s.library.rows.iter_mut().find(|row| row.id == *id) { taken.put_back(&mut row.items); } }
-    if s.live.is_some() { arrange(s); }
+    // The shelves may have been read again meanwhile.
+    if !s.shelves.next.is_empty() { arrange(s); }
 }
 
 pub fn undo(s: &mut Bloom, tx: &mut Tx) {
@@ -205,7 +215,7 @@ pub fn undo(s: &mut Bloom, tx: &mut Tx) {
 }
 
 /// The first shelf that is there, for a page without a featured title.
-fn first(app: &Bloom) -> Option<usize> { app.library.rows.iter().find_map(|row| row.items.first().copied()) }
+fn first(app: &Bloom) -> Option<Id<Title>> { app.library.rows.iter().find_map(|row| row.items.first().copied()) }
 
 fn invitation<'a>(app: &'a Bloom, u: &'a Ui) -> Section<'a> {
     let m = &u.m;
@@ -222,10 +232,11 @@ fn invitation<'a>(app: &'a Bloom, u: &'a Ui) -> Section<'a> {
 
 pub fn page<'a>(app: &'a Bloom, u: &'a Ui) -> Option<Staged<'a>> {
     let on = app.config.hero_enabled() && !app.featured.is_empty();
-    let title = app.library.titles.get(if on || app.focused.contains('-') { app.hero } else { first(app)? })?;
+    let at = app.hero.filter(|_| on || app.focused.contains(['-', '~'])).or_else(|| first(app))?;
+    let title = app.library.titles.get(at)?;
     let shelves = app.library.rows.iter().filter(|shelf| !shelf.items.is_empty()).map(|shelf| {
         let m = &u.m;
-        let key = move |i: usize| format!("{}-{}", shelf.id, app.library.titles[i].id);
+        let key = move |title| keys::card(&shelf.id, title);
         Section {
             rows: vec![Row::new(&shelf.id, shelf.items.iter().map(|&i| key(i)))],
             height: page::shelf_h(m, if shelf.landscape { m.landscape_h() } else { m.poster_h() + m.caption_h }),
@@ -240,7 +251,7 @@ pub fn page<'a>(app: &'a Bloom, u: &'a Ui) -> Option<Staged<'a>> {
     // Without a featured title a TV shows the focused card's picture, and else some of the library.
     let paper = has_wallpaper(app).then(|| wallpaper(app)).flatten().unwrap_or(title);
     Some(Staged {
-        id: &paper.id, art: paper.backdrop.as_ref(), sections,
+        id: paper.id.tag(), art: paper.backdrop.as_ref(), sections,
         hero_rows: if on { vec![Row::new("hero", ["hero-play", "hero-details", "hero-list"].into_iter().take(if can_list(app, title) { 3 } else { 2 }).map(String::from))] } else { Vec::new() },
         hero: Box::new(move || if on { hero(app, u, title) } else if u.m.is_desktop() { el().h(u.m.page_top) } else { brief(u, title, page::hero_h(&u.m)) }),
         brief: Box::new(move |height| brief(u, title, height)),
@@ -293,7 +304,7 @@ fn can_list(app: &Bloom, t: &Title) -> bool { app.can_with(t).watchlist && !t.is
 
 fn hero(app: &Bloom, u: &Ui, t: &Title) -> El {
     let m = &u.m;
-    let at = app.hero;
+    let at = t.id;
     let started = t.progress > 0.0;
     let watch = |key: &'static str| move |s: &mut Bloom, on: bool, _: &mut Tx| s.on_focus(key, on);
     let mut actions = row().center_y().gap(m.control_gap).pt(m.space_s)
@@ -326,7 +337,7 @@ fn hero(app: &Bloom, u: &Ui, t: &Title) -> El {
         let mut dots = row().center_y().gap(m.space_s).px(m.space_m).py(m.space_s).radius(m.space_l).fill(u.c.art_scrim.alpha(0.4));
         if m.is_desktop() { dots = dots.child(arrow("feature-back", icons::CHEVRON_LEFT, "Previous", -1)); }
         dots = dots.children(app.featured.iter().enumerate().map(|(i, &title)| el().key(format!("dot{i}")).size(if title == at { m.space_l } else { m.space_s }, m.space_s).radius(m.space_s)
-            .fill(if title == at { u.c.on_art } else { u.c.on_art.alpha(0.45) }).cursor(rune::Cursor::Pointer).on_press(move |s: &mut Bloom| s.hero = title)));
+            .fill(if title == at { u.c.on_art } else { u.c.on_art.alpha(0.45) }).cursor(rune::Cursor::Pointer).on_press(move |s: &mut Bloom| s.hero = Some(title))));
         if m.is_desktop() { dots = dots.child(arrow("feature-next", icons::CHEVRON_RIGHT, "Next", 1)); }
         // Out of the way of the words.
         let side = if anchor(info_at) == (1.0, 1.0) || anchor(logo_at) == (1.0, 1.0) { HeroPlacement::BottomLeft } else { HeroPlacement::BottomRight };

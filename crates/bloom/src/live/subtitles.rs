@@ -2,6 +2,7 @@
 //! timing matched to the sound.
 
 use super::retiming::{Request, Retiming, Step};
+use crate::demo;
 use crate::app::Bloom;
 use crate::screens::player::{self, Looking, Search, Timing};
 use bloom_config::language::TRACK_LANGUAGES;
@@ -32,7 +33,7 @@ pub struct Subtitles {
 
 fn mine(s: &mut Bloom) -> Option<(&mut Subtitles, &Player, Option<&mut player::Playing>)> {
     let engine = s.live.as_mut()?.engine.as_mut()?;
-    Some((&mut engine.subtitles, &engine.player, s.player.as_mut().map(|player| &mut player.playing)))
+    Some((&mut engine.subtitles, &engine.player, s.visit.player.as_mut().map(|player| &mut player.playing)))
 }
 
 /// Follows what plays.
@@ -104,10 +105,9 @@ pub fn choose_language(s: &mut Bloom, at: usize) {
 }
 
 pub fn search(s: &mut Bloom) {
-    let is_live = s.live.is_some();
+    if s.live.is_none() { return demo::search_subtitles(s); }
     let Some(showing) = &mut s.player else { return };
     let search = &mut showing.playing.search;
-    if !is_live { return player::demo_search(search); }
     (search.state, search.results, search.warnings) = (Looking::Busy, Vec::new(), Vec::new());
     let language = search.language;
     let Some((own, player, _)) = mine(s) else { return };

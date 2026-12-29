@@ -4,7 +4,9 @@
 use super::hero;
 use crate::app::{Bloom, Page};
 use crate::icons;
-use crate::library::{Art, Detail, Episode, Target, Title, pixels};
+use crate::id::Id;
+use crate::keys::Key;
+use crate::library::{Art, Detail, Episode, Season, Target, Title, pixels};
 use crate::nav::Row;
 use crate::screens::actions::{self, From, Pool};
 use crate::screens::{after, title_name, tracks};
@@ -20,104 +22,110 @@ use rune::{El, PointerPress, Tx, col, el, row};
 pub const ACTIONS: &str = "ep-actions";
 const RETRY: &str = "season-retry";
 
-/// The season on screen, by position.
-fn shown(app: &Bloom, detail: &Detail) -> usize { app.season.unwrap_or_else(|| detail.opening_season()).min(detail.seasons.len().saturating_sub(1)) }
+/// The season on screen, and its place among the others.
+fn shown<'a>(app: &Bloom, detail: &'a Detail) -> Option<(usize, &'a Season)> {
+    let season = app.season.and_then(|id| detail.season(id)).or_else(|| detail.opening_season())?;
+    Some((detail.seasons.iter().position(|known| known.id == season.id)?, season))
+}
 
-fn key(title: &Title, episode: &Episode) -> String { format!("episode-{}-{}", title.id, episode.id) }
+fn key(title: Id<Title>, episode: Id<Episode>) -> String { Key::Episode(title, episode).to_string() }
+
+fn tab(at: usize) -> String { format!("season-{at}") }
 
 /// The episode whose card this is.
 pub fn at_key(app: &Bloom, wanted: &str) -> Option<Target> {
     let (Page::Title(at) | Page::Episode(at, ..)) = app.page else { return None };
-    let title = &app.library.titles[at];
-    let id = wanted.strip_prefix("episode-")?.strip_prefix(title.id.as_str())?.strip_prefix('-')?;
-    app.library.details.get(&at)?.seasons.iter().enumerate().find_map(|(season, list)| Some(Target { title: at, episode: Some((season, list.episodes.iter().position(|episode| episode.id == id)?)) }))
+    let Key::Episode(title, episode) = Key::read(wanted) else { return None };
+    let detail = app.library.details.get(&title).filter(|_| title == at)?;
+    // The one on screen, where several seasons list it.
+    let on = match app.page { Page::Episode(_, season, _) => Some(season), _ => shown(app, detail).map(|shown| shown.1.id) };
+    let (season, _) = detail.episode(on.unwrap_or_default(), episode)?;
+    Some(Target { title, episode: Some((season.id, episode)) })
 }
 
 /// The episode under focus, also while its menu is open.
 pub fn focused(app: &Bloom) -> Option<Target> { at_key(app, app.menu.as_ref().map_or(app.focused.as_str(), |menu| menu.opener.as_str())) }
 
 /// Season tabs over that season's episodes. They move together, so changing season keeps them in view.
-pub fn section<'a>(app: &'a Bloom, u: &'a Ui, at: usize, title: &'a Title, detail: &'a Detail) -> Section<'a> {
-    let m = &u.m;
-    let shown = shown(app, detail);
-    let list = &detail.seasons[shown].episodes;
-    let tab = |i: usize| format!("season-{i}");
-    let next = detail.next_at().filter(|next| next.0 == shown).and_then(|next| list.get(next.1));
-    let mut episodes = Row::new(format!("episodes-{}-{shown}", title.id), list.iter().map(|e| key(title, e)).chain(matches!(detail.seasons[shown].reading, Some(page::Reading::Failed(_))).then(|| RETRY.to_owned())));
+pub fn section<'a>(app: &'a Bloom, u: &'a Ui, title: &'a Title, detail: &'a Detail) -> Option<Section<'a>> {
+    let (m, at) = (&u.m, title.id);
+    let (shown, season) = shown(app, detail)?;
+    let (list, on) = (&season.episodes, season.id);
+    let next = detail.next().filter(|next| next.0.id == on).map(|next| next.1.id);
+    let mut episodes = Row::new(format!("episodes-{at}-{shown}"), list.iter().map(|e| key(at, e.id)).chain(matches!(season.reading, Some(page::Reading::Failed(_))).then(|| RETRY.to_owned())));
     if m.is_desktop() { episodes.columns = Some(1); }
-    if let Some(next) = next { episodes = episodes.start(key(title, next)); }
+    if let Some(next) = next { episodes = episodes.start(key(at, next)); }
     // Where Down will go: the episode that had focus last, else the one to continue with.
     let begin = app.memory.enter(&episodes);
     let shuffles = !list.is_empty() && app.can_with(title).shuffle.season;
     let shuffle = shuffles.then(|| "season-shuffle".to_owned());
-    Section {
-        rows: vec![Row::new(format!("seasons-{}", title.id), (0..detail.seasons.len()).map(tab).chain(shuffle)).start(tab(shown)), episodes],
+    Some(Section {
+        rows: vec![Row::new(format!("seasons-{at}"), (0..detail.seasons.len()).map(tab).chain(shuffle)).start(tab(shown)), episodes],
         height: tabs_h(u) + 2.0 * m.shelf_room + m.landscape_h(),
         build: Box::new(move || {
             let tabs = detail.seasons.iter().enumerate().map(|(i, season)| {
-                let key = tab(i);
+                let (key, id) = (tab(i), season.id);
                 let button = Button::new(&key, &season.name).selected(i == shown).height(m.button_m);
                 let button = if i == shown { button } else { button.ghost() };
-                let button = button.build(u, move |s: &mut Bloom, _: &mut Tx| s.season = Some(i)).on_focus_change(move |s: &mut Bloom, on, _| s.on_focus(&key, on));
+                let button = button.build(u, move |s: &mut Bloom, _: &mut Tx| s.season = Some(id)).on_focus_change(move |s: &mut Bloom, on, _| s.on_focus(&key, on));
                 // Many seasons do not fit; a TV starts at the one that is open.
                 if i == shown && !m.is_desktop() { button.on_mount(move |_: &mut Bloom, tx: &mut Tx| tx.scroll_into_view(tab(i))) } else { button }
             });
             let shuffle = shuffles.then(|| Button::new("season-shuffle", if m.is_desktop() { "Shuffle season" } else { "Shuffle" }).icon(icons::SHUFFLE).ghost().height(m.button_m)
-                .build(u, move |s: &mut Bloom, tx: &mut Tx| actions::shuffle(s, Pool::Season(at, shown), tx)).on_focus_change(|s: &mut Bloom, on, _| s.on_focus("season-shuffle", on)));
+                .build(u, move |s: &mut Bloom, tx: &mut Tx| actions::shuffle(s, Pool::Season(at, on), tx)).on_focus_change(|s: &mut Bloom, on, _| s.on_focus("season-shuffle", on)));
             let tabs = row().key("season-tabs").w_full().h(tabs_h(u)).center_y().scroll_x().scroll_margin(m.page_x).px(m.page_x).gap(m.space_s).children(tabs).children(shuffle);
             let list = if list.is_empty() {
-                let (said, again) = match &detail.seasons[shown].reading { Some(page::Reading::Busy) => ("Loading episodes…", false), Some(page::Reading::Failed(why)) => (why.as_str(), true), None => ("No episodes in this season yet.", false) };
+                let (said, again) = match &season.reading { Some(page::Reading::Busy) => ("Loading episodes…", false), Some(page::Reading::Failed(why)) => (why.as_str(), true), None => ("No episodes in this season yet.", false) };
                 col().w_full().px(m.page_x).pt(m.shelf_room).gap(m.space_m).items_start().child(u.body(said).color(u.c.text_2))
-                    .children(again.then(|| Button::new(RETRY, "Try again").build(u, move |s: &mut Bloom, tx: &mut Tx| { if let Some(season) = s.library.details.get_mut(&at).and_then(|detail| detail.seasons.get_mut(shown)) { season.reading = Some(page::Reading::Busy); }
-                        if s.live.is_some() { crate::live::pages::title(s, at); }
-                        s.focus(format!("season-{shown}"), tx); }).on_focus_change(|s: &mut Bloom, on, _| s.on_focus(RETRY, on))))
+                    .children(again.then(|| Button::new(RETRY, "Try again").build(u, move |s: &mut Bloom, tx: &mut Tx| { if let Some(season) = s.library.details.get_mut(&at).and_then(|detail| detail.season_mut(on)) { season.reading = Some(page::Reading::Busy); }
+                        crate::live::pages::title(s, at);
+                        s.focus(tab(shown), tx); }).on_focus_change(|s: &mut Bloom, on, _| s.on_focus(RETRY, on))))
             } else if m.is_desktop() {
                 col().key(format!("episodes-list-{shown}")).w_full().px(m.page_x - m.space_m).child(col().key("lines").w_full().gap(m.space_xs).growth(rune::GrowthSpec::default())
-                    .virtual_rows(list.len(), line_h(u), move |s: &Bloom, i| key_at(s, at, shown, i).into(), { let u = *u; move |s: &Bloom, i| line_at(s, &u, at, shown, i) }).virtual_overscan(1.0, 0.5))
+                    .virtual_rows(list.len(), line_h(u), move |s: &Bloom, i| key_at(s, at, on, i).into(), { let u = *u; move |s: &Bloom, i| line_at(s, &u, at, on, i) }).virtual_overscan(1.0, 0.5))
             } else {
-                let track = track(app, u, &format!("episodes-track-{shown}"), at, shown, list.len());
+                let track = track(app, u, &format!("episodes-track-{shown}"), at, on, list.len());
                 // The shelf shows it before it has focus.
                 match begin.clone() { Some(begin) => track.on_mount(move |_: &mut Bloom, tx: &mut Tx| tx.scroll_into_view(begin.clone())), None => track }
             };
             col().w_full().child(tabs).child(list)
         }),
-    }
+    })
 }
 
 /// Asks again for the seasons.
 pub const LIST_RETRY: &str = "seasons-retry";
 
 /// The tab of the season that a series page shows.
-pub fn first_tab(app: &Bloom, at: usize) -> Option<String> { let detail = app.library.details.get(&at)?; (!detail.seasons.is_empty()).then(|| format!("season-{}", shown(app, detail))) }
+pub fn first_tab(app: &Bloom, at: Id<Title>) -> Option<String> { shown(app, app.library.details.get(&at)?).map(|(place, _)| tab(place)) }
 
 /// Stands where the seasons would be when the server did not say what they are.
-pub fn unread<'a>(u: &'a Ui, at: usize, reading: &'a page::Reading) -> Section<'a> {
+pub fn unread<'a>(u: &'a Ui, at: Id<Title>, reading: &'a page::Reading) -> Section<'a> {
     let m = &u.m;
     let (said, label) = match reading { page::Reading::Busy => ("Loading seasons…", "Trying again…"), page::Reading::Failed(why) => (why.as_str(), "Try again") };
     Section {
-        rows: vec![Row::new("seasons-failed", [LIST_RETRY.to_owned()])], // As tall as the seasons, so that nothing moves when they come after all.
+        rows: vec![Row::new("seasons-failed", [LIST_RETRY.to_owned()])],
+        // As tall as the seasons, so that nothing moves when they come after all.
         height: tabs_h(u) + 2.0 * m.shelf_room + m.landscape_h(),
         build: Box::new(move || col().w_full().px(m.page_x).py(m.shelf_room).gap(m.space_m).items_start().child(u.header("Couldn't load the seasons")).child(u.body(said).color(u.c.text_2))
             .child(Button::new(LIST_RETRY, label).icon(icons::REFRESH).build(u, move |s: &mut Bloom, _: &mut Tx| crate::live::pages::retry_seasons(s, at)).on_focus_change(|s: &mut Bloom, on, _| s.on_focus(LIST_RETRY, on)))),
     }
 }
 
-fn key_at(app: &Bloom, title: usize, season: usize, at: usize) -> String {
-    app.library.episode(Target { title, episode: Some((season, at)) }).map_or_else(|| at.to_string(), |(_, e)| key(&app.library.titles[title], e))
+/// The episode in a place of its season's list, which may have changed since it was drawn.
+fn episode_at(app: &Bloom, title: Id<Title>, season: Id<Season>, at: usize) -> Option<(Target, &Episode)> {
+    let episode = app.library.details.get(&title)?.season(season)?.episodes.get(at)?;
+    Some((Target { title, episode: Some((season, episode.id)) }, episode))
 }
 
-fn line_at(app: &Bloom, u: &Ui, title: usize, season: usize, at: usize) -> El {
-    let what = Target { title, episode: Some((season, at)) };
-    app.library.episode(what).map_or_else(el, |(_, e)| line(u, what, &app.library.titles[title], e))
-}
+fn key_at(app: &Bloom, title: Id<Title>, season: Id<Season>, at: usize) -> String { episode_at(app, title, season, at).map_or_else(|| at.to_string(), |(_, e)| key(title, e.id)) }
+
+fn line_at(app: &Bloom, u: &Ui, title: Id<Title>, season: Id<Season>, at: usize) -> El { episode_at(app, title, season, at).map_or_else(el, |(what, e)| line(u, what, &app.library.titles[title], e)) }
 
 /// A season's cards side by side. Some seasons have a thousand.
-fn track(app: &Bloom, u: &Ui, name: &str, title: usize, season: usize, count: usize) -> El {
+fn track(app: &Bloom, u: &Ui, name: &str, title: Id<Title>, season: Id<Season>, count: usize) -> El {
     let u = *u;
-    page::long_track(&u, app, name, count, u.m.landscape_w, move |s, at| key_at(s, title, season, at).into(), move |s, at| {
-        let what = Target { title, episode: Some((season, at)) };
-        s.library.episode(what).map_or_else(el, |(_, e)| card(s, &u, what, &s.library.titles[title], e))
-    })
+    page::long_track(&u, app, name, count, u.m.landscape_w, move |s, at| key_at(s, title, season, at).into(), move |s, at| episode_at(s, title, season, at).map_or_else(el, |(what, e)| card(s, &u, what, &s.library.titles[title], e)))
 }
 
 fn still_w(u: &Ui) -> f32 { u.m.px(196.0) }
@@ -133,7 +141,7 @@ fn menu_at(what: Target, opener: String) -> Box<dyn Fn(&mut Bloom, PointerPress,
 }
 
 fn card(app: &Bloom, u: &Ui, what: Target, title: &Title, e: &Episode) -> El {
-    let (key, name) = (key(title, e), name(e));
+    let (key, name) = (key(title.id, e.id), name(e));
     let line = if e.progress > 0.0 { tracks::left(&e.length, e.progress) } else { e.length.clone() };
     let mut card = Card::new(u, key.clone(), Shape::Landscape, &name, &line);
     card.art = pixels(&e.still).or_else(|| pixels(&title.backdrop));
@@ -145,7 +153,7 @@ fn card(app: &Bloom, u: &Ui, what: Target, title: &Title, e: &Episode) -> El {
 /// One episode of the desktop's list: its picture, what it is about, and quick actions under the pointer.
 fn line(u: &Ui, what: Target, title: &Title, e: &Episode) -> El {
     let (c, m) = (&u.c, &u.m);
-    let (key, w) = (key(title, e), still_w(u));
+    let (key, w) = (key(title.id, e.id), still_w(u));
     let h = (w * 9.0 / 16.0).round();
     let mut still = el().key("still").size(w, h).radius(m.radius_art);
     still = match pixels(&e.still).or_else(|| pixels(&title.backdrop)) {
@@ -190,16 +198,17 @@ pub fn open(s: &mut Bloom, what: Target, tx: &mut Tx) { if let Some((season, epi
 pub fn open_series(s: &mut Bloom, what: Target, tx: &mut Tx) {
     let Some((season, _)) = what.episode else { return };
     if s.page == Page::Title(what.title) {} else if s.back.last().is_some_and(|from| from.page == Page::Title(what.title)) { s.go_back(tx); } else { s.open(Page::Title(what.title), tx); }
-    s.season = Some(season);
-    let Some(key) = s.library.episode(what).map(|(_, e)| key(&s.library.titles[what.title], e)) else { return };
-    s.focus(key, tx);
+    // Where the episode is by now.
+    let found = s.library.episode(what).map(|(season, episode)| (season.id, key(what.title, episode.id)));
+    s.season = Some(found.as_ref().map_or(season, |found| found.0));
+    if let Some((_, key)) = found { s.focus(key, tx); }
 }
 
 /// Everything an episode can do, without what its own page already shows.
 pub fn menu(app: &Bloom, what: Target, at: At, opener: &str) -> Menu {
     let empty = || Menu { title: String::new(), at: At::Below(String::new()), items: Vec::new(), opener: opener.to_owned() };
     let (Some((season, e)), Some(place)) = (app.library.episode(what), what.episode) else { return empty() };
-    let own = app.page == Page::Episode(what.title, place.0, place.1);
+    let (own, on) = (matches!(app.page, Page::Episode(title, _, episode) if (title, episode) == (what.title, place.1)), season.id);
     let mut items = Vec::new();
     if !own {
         items.push(Item::new(if e.progress > 0.0 { "Resume" } else { "Play" }, move |s: &mut Bloom, tx: &mut Tx| actions::play(s, what, From::Resume, tx)).detail(tracks::left(&e.length, e.progress)).icon(icons::PLAY_ARROW));
@@ -212,7 +221,7 @@ pub fn menu(app: &Bloom, what: Target, at: At, opener: &str) -> Menu {
         let opener = opener.to_owned();
         items.push(Item::new("Audio and subtitles", move |s: &mut Bloom, tx: &mut Tx| { let menu = tracks::menu(s, what, &opener); s.open_menu(menu, tx); }).detail(tracks::summary(app, what)).icon(icons::TUNE));
     }
-    if app.can_with(&app.library.titles[what.title]).shuffle.season { items.push(Item::new(format!("Shuffle {}", if season.name.is_empty() { "season" } else { &season.name }), move |s: &mut Bloom, tx: &mut Tx| actions::shuffle(s, Pool::Season(what.title, place.0), tx)).icon(icons::SHUFFLE)); }
+    if app.can_with(&app.library.titles[what.title]).shuffle.season { items.push(Item::new(format!("Shuffle {}", if season.name.is_empty() { "season" } else { &season.name }), move |s: &mut Bloom, tx: &mut Tx| actions::shuffle(s, Pool::Season(what.title, on), tx)).icon(icons::SHUFFLE)); }
     Menu { title: format!("{} · {}", after::label(season.number, e), e.name), at, items, opener: opener.to_owned() }
 }
 
@@ -221,20 +230,20 @@ pub fn page<'a>(app: &'a Bloom, u: &'a Ui, what: Target) -> Option<Staged<'a>> {
     let (season, e) = app.library.episode(what)?;
     let mut sections = Vec::new();
     if !app.reading.contains_key(&app.page) {
-        sections.extend(super::chapters(app, u, &e.id, what, &e.media, e.still.as_ref().or(title.backdrop.as_ref()), e.progress));
+        sections.extend(super::chapters(app, u, e.id.tag(), what, &e.media, e.still.as_ref().or(title.backdrop.as_ref()), e.progress));
         let id = format!("season-of-{}", e.id);
-        let place = what.episode?.0;
+        let place = season.id;
         sections.push(Section {
-            rows: vec![Row::new(&id, season.episodes.iter().map(|e| key(title, e))).start(key(title, e))], height: page::shelf_h(&u.m, u.m.landscape_h()),
+            rows: vec![Row::new(&id, season.episodes.iter().map(|e| key(what.title, e.id))).start(key(what.title, e.id))], height: page::shelf_h(&u.m, u.m.landscape_h()),
             build: Box::new(move || { let name = format!("{id}-track"); page::shelf_over(u, &id, &season.name, "", name.clone(), track(app, u, &name, what.title, place, season.episodes.len())) }),
         });
-        sections.extend(super::people(app, u, &e.id, &e.people));
+        sections.extend(super::people(app, u, e.id.tag(), &e.people));
     }
     let height = hero::height(&u.m, sections.first().map(|section| section.height));
     let read = super::is_long(u, &e.overview).then(|| Row::new(hero::READ, [hero::READ.to_owned()]));
     let art: Option<&Art> = title.backdrop.as_ref().or(e.still.as_ref());
     Some(Staged {
-        id: &title.id, art, sections,
+        id: title.id.tag(), art, sections,
         hero_rows: read.into_iter().chain([Row::new(ACTIONS, keys(app, what).into_iter().map(String::from))]).collect(),
         hero: Box::new(move || describe(app, u, what, height, Shown::Page)),
         // Over the season's shelf, it is the focused episode that is described.

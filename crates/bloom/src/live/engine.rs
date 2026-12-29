@@ -3,10 +3,13 @@
 
 use super::server::Server;
 use super::{Post, Reader, WAKE, World, convert, pages, subtitles};
-use crate::app::{Bloom, Page, is_library};
+use crate::app::{Bloom, Page, Visit, is_library};
+use crate::demo;
+use crate::id::Id;
 use crate::library::{Kind, Library, Target, Title};
-use crate::screens::actions::From;
-use crate::screens::player::{self, Chapter, Command, Playing, Segment, SegmentKind};
+use crate::media::{Stream, streams};
+use crate::screens::actions::{From, Pool};
+use crate::screens::player::{self, Chapter, Command, File, Playing, Segment, SegmentKind};
 use crate::screens::{after, saver};
 use crate::ui::menu::{At, Item, Menu};
 use bloom_config::track_preferences::{TitleKind, TrackPreferences};
@@ -44,7 +47,7 @@ pub struct Engine {
     shown: u64,
     was_active: bool,
     /// The series whose theme plays or was looked for.
-    singing: Option<usize>,
+    singing: Option<Id<Title>>,
     /// The version question that is open.
     asking: Option<u64>,
     frames: RefCell<Frames>,
@@ -195,7 +198,7 @@ fn overlay(item: &MediaItem) -> Overlay {
 }
 
 /// Plays a movie or episode the server described. `version` is the file to play, if one was chosen.
-fn play_item(s: &mut Bloom, title: usize, item: &MediaItem, from: From, version: String, tx: &mut Tx) {
+fn play_item(s: &mut Bloom, title: Id<Title>, item: &MediaItem, from: From, version: String, tx: &mut Tx) {
     let start_ms = match from { From::Resume if item.user_state.watched && item.user_state.position_ms <= 0 => 0, From::Resume => item.user_state.position_ms.max(0), From::Start => 0, From::At(at) => (at * 1000.0) as i64 };
     let carried = s.carried.as_ref().filter(|(to, _)| *to == item.season_id).map(|(_, from)| from.clone()).unwrap_or_default();
     let request = PlaybackRequest {
@@ -224,7 +227,7 @@ fn engine<'a>(s: &'a mut Bloom, tx: &mut Tx) -> Option<&'a mut Engine> {
 pub fn warm_up(s: &mut Bloom, tx: &mut Tx) { let _ = engine(s, tx); super::controls::attach(s); }
 
 /// The player's page, before it has anything to say.
-fn open(s: &mut Bloom, title: usize, line: &str, tx: &mut Tx) {
+fn open(s: &mut Bloom, title: Id<Title>, line: &str, tx: &mut Tx) {
     // Someone may still wait for what to play, which was for the page before this one.
     s.forget("play");
     if let Some(engine) = s.live.as_mut().and_then(|live| live.engine.as_mut()) {
@@ -239,6 +242,7 @@ fn open(s: &mut Bloom, title: usize, line: &str, tx: &mut Tx) {
 
 /// `version` is a place among the versions of `what`.
 pub fn play(s: &mut Bloom, what: Target, from: From, version: Option<usize>, tx: &mut Tx) {
+    if s.live.is_none() { return demo::play(s, what, from, version, tx); }
     let chosen = version.or_else(|| s.library.choice(what)?.version.as_ref().and_then(|name| s.library.media(what)?.versions.iter().position(|version| version.name == *name)));
     let file = chosen.and_then(|at| s.library.media(what)?.versions.get(at)).map(|version| version.id.clone()).unwrap_or_default();
     let item = if what.episode.is_some() { s.library.episode(what).and_then(|(_, episode)| episode.item.clone()) } else { s.library.titles[what.title].item.clone() };
@@ -249,19 +253,19 @@ pub fn play(s: &mut Bloom, what: Target, from: From, version: Option<usize>, tx:
         return play_item(s, what.title, &item, if watched_since && from == From::Resume { From::Start } else { from }, file, tx);
     }
     // Nobody looked at its episodes yet.
-    let t = &s.library.titles[what.title];
-    let (id, connection) = (if t.is_part() { t.series.clone() } else { t.id.clone() }, t.connection.clone());
-    let season = if t.is_part() { Some(t.id.clone()) } else { None };
+    let (own, part) = (what.title, s.library.titles[what.title].is_part());
+    let (id, connection) = (if part { s.library.titles[own].series.map_or("", |series| series.id()) } else { own.id() }, own.connection());
+    let season = part.then(|| own.id());
     open(s, what.title, "", tx);
     s.ask("play", move |reader| {
-        let library = reader.library.of(Some(&connection))?;
+        let library = reader.library.of(Some(connection))?;
         let first = |season: &str| -> super::Result<Option<MediaItem>> {
             let episodes = library.season_episodes(season, false)?.changed().unwrap_or_default().items;
             Ok(episodes.iter().find(|episode| !episode.user_state.watched).or_else(|| episodes.first()).cloned())
         };
-        if let Some(season) = season { return first(&season); }
-        if let Some(next) = library.next_unplayed_episode(&id, None)? { return Ok(Some(next)); }
-        let seasons = library.seasons(&id, false)?.changed().unwrap_or_default().items;
+        if let Some(season) = season { return first(season); }
+        if let Some(next) = library.next_unplayed_episode(id, None)? { return Ok(Some(next)); }
+        let seasons = library.seasons(id, false)?.changed().unwrap_or_default().items;
         seasons.iter().find(|season| season.index_number != Some(0)).or(seasons.first()).map_or(Ok(None), |season| first(season.item_id()))
     }, move |s, tx, found| match found {
         _ if s.page != Page::Player => {}
@@ -271,7 +275,8 @@ pub fn play(s: &mut Bloom, what: Target, from: From, version: Option<usize>, tx:
     });
 }
 
-pub fn play_extra(s: &mut Bloom, title: usize, extra: usize, tx: &mut Tx) {
+pub fn play_extra(s: &mut Bloom, title: Id<Title>, extra: usize, tx: &mut Tx) {
+    if s.live.is_none() { return demo::play_extra(s, title, extra, tx); }
     let t = &s.library.titles[title];
     let Some(found) = s.library.details.get(&title).and_then(|detail| detail.extras.get(extra)) else { return };
     let line = found.title().to_owned();
@@ -279,14 +284,22 @@ pub fn play_extra(s: &mut Bloom, title: usize, extra: usize, tx: &mut Tx) {
     let request = PlaybackRequest {
         item_id: found.id.clone(), overlay: Overlay { title: line.clone(), subtitle: t.name.clone(), backdrop, logo: None }, content: ContentKind::Extra, allow_version_prompt: false, media_source_id: found.file.clone(), ..PlaybackRequest::default()
     };
-    let connection = t.connection.clone();
     open(s, title, &line, tx);
     if let Some(player) = &mut s.player { player.playing.extra = true; }
-    if let Some(engine) = engine(s, tx) { engine.server.play_on(&connection); engine.player.play(request); }
+    if let Some(engine) = engine(s, tx) { engine.server.play_on(title.connection()); engine.player.play(request); }
 }
 
-/// Shuffles a series, season, collection or library. The server may have to say first whether it can.
-pub fn shuffle(s: &mut Bloom, title: usize, scope: ShuffleScope, tx: &mut Tx) {
+/// Plays one of `pool` at random. The server may have to say first whether it can.
+pub fn shuffle(s: &mut Bloom, pool: Pool, tx: &mut Tx) {
+    if s.live.is_none() { return demo::shuffle(s, pool, tx); }
+    let library = &s.library;
+    let found = match pool {
+        Pool::Series(id) => library.titles.get(id).map(|t| (id, scope(ShuffleScopeKind::Series, id, &t.name))),
+        Pool::Season(id, season) => library.details.get(&id).and_then(|detail| detail.season(season)).map(|season| (id, scope(ShuffleScopeKind::Season, season.id, &season.name))),
+        Pool::Collection(id) => library.collections.get(id).and_then(|one| Some((*one.items.first()?, scope(ShuffleScopeKind::Collection(one.kind?), id, &one.name)))),
+        Pool::Library(id) => library.view(id).and_then(|view| Some((s.grid.found.items.iter().flatten().next().copied()?, scope(ShuffleScopeKind::Library, id, &view.name)))),
+    };
+    let Some((title, scope)) = found else { return s.toast("There is nothing to shuffle here", tx) };
     let connection = scope.connection_id.clone();
     open(s, title, "Shuffle", tx);
     if engine(s, tx).is_none() { return; }
@@ -298,14 +311,14 @@ pub fn shuffle(s: &mut Bloom, title: usize, scope: ShuffleScope, tx: &mut Tx) {
     });
 }
 
-pub fn scope(kind: ShuffleScopeKind, id: &str, title: &str, connection: &str) -> ShuffleScope { ShuffleScope { kind, id: id.into(), title: title.into(), connection_id: connection.into() } }
+fn scope<T>(kind: ShuffleScopeKind, id: Id<T>, title: &str) -> ShuffleScope { ShuffleScope { kind, id: id.id().into(), title: title.into(), connection_id: id.connection().into() } }
 
 // Controls
 
-/// Sends a command. False when nothing real plays and the screen has to pretend.
-pub fn send(s: &mut Bloom, command: Command) -> bool {
-    let Some(engine) = s.live.as_ref().and_then(|live| live.engine.as_ref()) else { return s.live.is_some() };
-    let (player, Some(showing)) = (&engine.player, &mut s.player) else { return true };
+pub fn send(s: &mut Bloom, command: Command) {
+    let Some(live) = &s.live else { return demo::send(s, command) };
+    let (Some(engine), Some(showing)) = (&live.engine, &mut s.visit.player) else { return };
+    let player = &engine.player;
     let p = &mut showing.playing;
     match command {
         Command::TogglePause => player.toggle_pause(),
@@ -316,9 +329,9 @@ pub fn send(s: &mut Bloom, command: Command) -> bool {
         Command::Volume(to) => { player.set_volume(to); player.set_muted(false); }
         Command::VolumeBy(by) => { player.adjust_volume(by); player.set_muted(false); }
         Command::ToggleMute => player.toggle_mute(),
-        Command::Audio(at) => player.set_audio_track(p.audio_ids.get(at).copied()),
-        Command::Subtitle(at) => player.set_subtitle_track(at.and_then(|at| p.subtitle_ids.get(at).copied())),
-        Command::Version(at) => if let Some(id) = p.version_ids.get(at) { player.switch_version(id.clone()); },
+        Command::Audio(at) => player.set_audio_track(p.audio.get(at).map(|stream| stream.index)),
+        Command::Subtitle(at) => player.set_subtitle_track(at.and_then(|at| p.subtitles.get(at)).map(|stream| stream.index)),
+        Command::Version(at) => if let Some(file) = p.versions.get(at) { player.switch_version(file.id.clone()); },
         Command::SubtitleDelay(ms) => player.set_subtitle_delay(ms),
         Command::Sleep(timer) => player.set_sleep_timer(match timer { bloom_config::config::SleepTimer::Off => Timer::Off, bloom_config::config::SleepTimer::Minutes(n) => Timer::Minutes(u32::try_from(n).unwrap_or(0)), bloom_config::config::SleepTimer::EndOfEpisode => Timer::EndOfItem }),
         Command::CycleSleep => player.cycle_sleep_timer(),
@@ -336,7 +349,6 @@ pub fn send(s: &mut Bloom, command: Command) -> bool {
         // They answer through the screens' own state.
         Command::Sync | Command::ResetTiming => {}
     }
-    true
 }
 
 /// Playback ends because someone left its page.
@@ -359,7 +371,7 @@ pub fn after_left(s: &Bloom, attempt: Option<u64>) {
 }
 
 /// Up Next goes on. `by_autoplay` when nobody pressed anything.
-pub fn play_next(s: &mut Bloom, title: usize, item: &MediaItem, shuffle: bool, by_autoplay: bool, tx: &mut Tx) {
+pub fn play_next(s: &mut Bloom, title: Id<Title>, item: &MediaItem, shuffle: bool, by_autoplay: bool, tx: &mut Tx) {
     let line = convert::line(item);
     open(s, title, &line, tx);
     let Some(engine) = engine(s, tx) else { return };
@@ -404,8 +416,8 @@ pub fn note_pointer(s: &mut Bloom, x: f32, y: f32) {
 // Tracks chosen on a page
 
 fn title_kind(library: &Library, what: Target) -> (TitleKind, String, String) {
-    let t = &library.titles[what.title];
-    match library.episode(what) { Some((season, _)) => (TitleKind::Season, season.id.clone(), t.id.clone()), None => (TitleKind::Movie, t.id.clone(), String::new()) }
+    let title = what.title.id().to_owned();
+    match library.episode(what) { Some((season, _)) => (TitleKind::Season, season.id.id().to_owned(), title), None => (TitleKind::Movie, title, String::new()) }
 }
 
 /// The tracks a file starts with: what was chosen for its season or movie before, else the settings.
@@ -422,10 +434,10 @@ pub fn choose_track(s: &mut Bloom, what: Target, subtitles: bool, name: Option<&
     let Some(picked) = s.library.picked(what, s.config.version_preference()) else { return };
     let version = picked.version;
     let Some(source) = version.source.clone() else { return };
-    let (tracks, ids, which) = if subtitles { (&version.subtitles, &version.subtitle_ids, TrackKind::Subtitle) } else { (&version.audio, &version.audio_ids, TrackKind::Audio) };
-    let index = name.and_then(|wanted| tracks.iter().position(|track| track == wanted)).and_then(|at| ids.get(at).copied());
+    let (streams, which) = if subtitles { (&version.subtitles, TrackKind::Subtitle) } else { (&version.audio, TrackKind::Audio) };
+    let index = name.and_then(|wanted| streams.iter().find(|stream| stream.track == *wanted)).map(|stream| stream.index);
     let (kind, id, series) = title_kind(&s.library, what);
-    engine.server.play_on(&s.library.titles[what.title].connection);
+    engine.server.play_on(what.title.connection());
     engine.player.choose_track(kind, id, series, which, (*source).clone(), index);
 }
 
@@ -438,19 +450,20 @@ fn stopped_somewhere(s: &mut Bloom, tx: &mut Tx) {
     s.old_picks = true;
     let titles: Vec<Page> = std::iter::once(s.page).chain(s.back.iter().map(|from| from.page)).filter(|page| matches!(page, Page::Title(_) | Page::Episode(..) | Page::History | Page::Collection(_)) || is_library(*page)).collect();
     s.stale.extend(titles);
-    if s.stale.contains(&s.page) { s.stale.remove(&s.page); pages::reload(s, s.page); }
+    let page = s.page;
+    if s.stale.remove(&page) { pages::reload(s, page); }
     let _ = tx;
 }
 
 /// Where a title of the player's is kept, under its series for an episode.
-fn place(library: &mut Library, item: &MediaItem) -> usize { let at = library.put(item); library.series_of(at) }
+fn place(library: &mut Library, item: &MediaItem) -> Id<Title> { let at = library.put(item); library.series_of(at) }
 
 fn happened(s: &mut Bloom, event: PlayerEvent, tx: &mut Tx) {
     let seconds = u32::try_from(s.config.autoplay_countdown_seconds()).unwrap_or(10);
     let asks = s.live.as_ref().and_then(|live| live.engine.as_ref()).is_some_and(|engine| engine.player.state().read(|state| state.still_watching_prompt));
     match event {
-        PlayerEvent::Error { message, can_retry } => match &mut s.player {
-            Some(player) if s.page == Page::Player => { player.playing.error = Some((message, can_retry)); player::show(s, false, tx); }
+        PlayerEvent::Error { message, can_retry } => match &mut s.visit.player {
+            Some(player) if s.visit.page == Page::Player => { player.playing.error = Some((message, can_retry)); player::show(s, false, tx); }
             _ => s.toast(&message, tx),
         },
         PlayerEvent::ChooseVersion { request_id, title, options } => {
@@ -465,7 +478,10 @@ fn happened(s: &mut Bloom, event: PlayerEvent, tx: &mut Tx) {
         }
         PlayerEvent::UpNext { next, series_id, carry_season_id, autoplay, .. } => {
             s.carried = next.as_ref().filter(|_| !carry_season_id.is_empty()).map(|next| (next.season_id.clone(), carry_season_id));
-            let title = next.as_deref().map(|item| place(&mut s.library, item)).or_else(|| s.library.titles.iter().position(|t| t.id == series_id)).or(s.player.as_ref().map(|player| player.playing.title));
+            let played = s.player.as_ref().map(|player| player.playing.title);
+            // Another server may have a series with the same id.
+            let series = played.map(|title| Id::new(title.connection(), &series_id)).filter(|series| s.library.titles.knows(*series));
+            let title = next.as_deref().map(|item| place(&mut s.library, item)).or(series).or(played);
             let Some(title) = title else { return };
             let what = match next { Some(item) => after::Ending::Next(Box::new(after::Next::of(&mut s.library, *item))), None => after::Ending::CaughtUp };
             let counts = autoplay && !asks && matches!(what, after::Ending::Next(_));
@@ -477,7 +493,7 @@ fn happened(s: &mut Bloom, event: PlayerEvent, tx: &mut Tx) {
             after::show(s, after::After { title, what, shuffle: true, asks, attempt: None, counting: (autoplay && !asks).then(|| (tx.clock() + f64::from(seconds), seconds)) }, tx);
         }
         PlayerEvent::AfterMovie(movie) => {
-            let title = s.library.titles.iter().position(|t| t.id == movie.media.item_id && t.connection == movie.media.connection_id).or(s.player.as_ref().map(|player| player.playing.title));
+            let title = Some(Id::new(&movie.media.connection_id, &movie.media.item_id)).filter(|movie| s.library.titles.knows(*movie)).or(s.player.as_ref().map(|player| player.playing.title));
             if let Some(title) = title { after::show(s, after::After { title, what: after::Ending::Movie, shuffle: false, asks: false, attempt: Some(movie.attempt_id), counting: None }, tx); }
         }
         PlayerEvent::ShuffleEnded { message } => {
@@ -505,17 +521,17 @@ fn track(option: &TrackOption, audio: bool) -> crate::library::Track {
 
 /// Fills in what the controls show.
 fn show_state(s: &mut Bloom, state: &PlayerState) {
-    let Some(showing) = &mut s.player else { return };
+    let Visit { player: Some(showing), library, .. } = &mut s.visit else { return };
     let p = &mut showing.playing;
     // Another title went on: an episode of the same series, or a shuffle's pick.
     if !state.media.item_id.is_empty() {
         let id = if state.series_id.is_empty() { &state.media.item_id } else { &state.series_id };
-        let connection = &state.media.connection_id;
-        if state.content != ContentKind::Extra && s.library.titles[p.title].id != *id {
-            p.title = s.library.titles.iter().position(|t| t.id == *id && t.connection == *connection).unwrap_or_else(|| s.library.keep(Title {
-                id: id.clone(), connection: connection.clone(), name: state.overlay.title.clone(), kind: if state.is_movie { Kind::Movie } else { Kind::Series },
+        let playing = Id::new(&state.media.connection_id, id);
+        if state.content != ContentKind::Extra && p.title != playing {
+            p.title = if library.titles.knows(playing) { playing } else { library.keep(Title {
+                id: playing, name: state.overlay.title.clone(), kind: if state.is_movie { Kind::Movie } else { Kind::Series },
                 backdrop: convert::backdrop(&state.overlay.backdrop), logo: convert::logo(&state.overlay.logo), ..Title::default()
-            }));
+            }) };
         }
         p.line = if state.content == ContentKind::Extra { state.overlay.title.clone() } else { state.overlay.subtitle.clone() };
     }
@@ -539,12 +555,11 @@ fn show_state(s: &mut Bloom, state: &PlayerState) {
     convert::tell_apart(&mut audio, state.audio_tracks.iter().map(|option| option.title.as_str()));
     let mut subtitles: Vec<_> = state.subtitle_tracks.iter().map(|option| track(option, false)).collect();
     convert::tell_apart(&mut subtitles, state.subtitle_tracks.iter().map(|option| option.title.as_str()));
-    (p.audio, p.audio_ids) = audio.into_iter().zip(state.audio_tracks.iter().map(|option| option.index)).unzip();
-    (p.subtitles, p.subtitle_ids) = subtitles.into_iter().zip(state.subtitle_tracks.iter().map(|option| option.index)).unzip();
-    p.audio_at = state.audio_track.and_then(|index| p.audio_ids.iter().position(|id| *id == index)).unwrap_or(0);
-    p.subtitle_at = state.subtitle_track.and_then(|index| p.subtitle_ids.iter().position(|id| *id == index));
-    (p.versions, p.version_ids) = state.versions.iter().map(|version| (if version.subtitle.is_empty() { version.title.clone() } else { format!("{} · {}", version.title, version.subtitle) }, version.id.clone())).unzip();
-    p.version_at = p.version_ids.iter().position(|id| *id == state.media_source_id).unwrap_or(0);
+    (p.audio, p.subtitles) = (streams(audio, state.audio_tracks.iter().map(|option| option.index)), streams(subtitles, state.subtitle_tracks.iter().map(|option| option.index)));
+    let place = |streams: &[Stream], index: Option<i32>| streams.iter().position(|stream| Some(stream.index) == index);
+    (p.audio_at, p.subtitle_at) = (place(&p.audio, state.audio_track).unwrap_or(0), place(&p.subtitles, state.subtitle_track));
+    p.versions = state.versions.iter().map(|version| File { id: version.id.clone(), name: if version.subtitle.is_empty() { version.title.clone() } else { format!("{} · {}", version.title, version.subtitle) } }).collect();
+    p.version_at = p.versions.iter().position(|file| file.id == state.media_source_id).unwrap_or(0);
     p.subtitle_delay = state.subtitle_delay_ms;
     p.burned_in = state.subtitle_is_burned_in;
     p.sleep = match state.sleep_timer.choice { Timer::Off => bloom_config::config::SleepTimer::Off, Timer::Minutes(n) => bloom_config::config::SleepTimer::Minutes(i32::try_from(n).unwrap_or(0)), Timer::EndOfItem => bloom_config::config::SleepTimer::EndOfEpisode };
@@ -589,7 +604,7 @@ pub fn poll(s: &mut Bloom, tx: &mut Tx) -> bool {
         let ended = was_active && !state.is_active && state.playback != PlaybackState::Error;
         show_state(s, &state);
         // "Shuffle again" found something else.
-        if let Some(next) = &state.shuffle_next && let Some(shown) = s.after.as_ref().filter(|after| after.shuffle) && matches!(&shown.what, after::Ending::Next(old) if old.episode.id != next.item_id()) {
+        if let Some(next) = &state.shuffle_next && let Some(shown) = s.after.as_ref().filter(|after| after.shuffle) && matches!(&shown.what, after::Ending::Next(old) if old.episode.id != convert::id(next)) {
             let title = place(&mut s.library, next);
             let what = after::Ending::Next(Box::new(after::Next::of(&mut s.library, (**next).clone())));
             if let Some(after) = &mut s.after { (after.title, after.what) = (title, what); }
@@ -613,10 +628,10 @@ pub fn poll(s: &mut Bloom, tx: &mut Tx) -> bool {
         }
     }
 
-    let wants_song = match s.page { Page::Title(at) | Page::Episode(at, ..) if s.library.titles.get(at).is_some_and(|t| t.kind == Kind::Series) => Some(at), _ => None };
+    let wants_song = match s.visit.page { Page::Title(at) | Page::Episode(at, ..) if s.visit.library.titles.get(at).is_some_and(|t| t.kind == Kind::Series) => Some(at), _ => None };
     if wants_song != engine.singing {
         engine.singing = wants_song;
-        match wants_song.map(|at| &s.library.titles[at]) { Some(t) => { engine.server.sing_on(&t.connection); engine.themes.play(&t.id); } None => engine.themes.fade_out_and_stop() }
+        match wants_song { Some(series) => { engine.server.sing_on(series.connection()); engine.themes.play(series.id()); } None => engine.themes.fade_out_and_stop() }
     }
 
     let sleeps = engine.saver.state().read(|state| state.is_active);

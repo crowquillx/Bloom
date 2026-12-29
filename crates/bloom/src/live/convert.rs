@@ -1,6 +1,7 @@
 //! What servers answer, as the screens show it.
 
 use super::pictures::Picture;
+use crate::id::Id;
 use crate::library::{self, Airing, Art, Episode, Kind, Library, Person, Season, Title};
 use crate::media::{self, Backdrop, Chapter, Collection, Track, Version};
 use crate::ui::page::Reading;
@@ -12,6 +13,7 @@ use bloom_models::streams::{MediaSource, MediaStream};
 use bloom_models::{AiringBadge, MediaItem, MediaType};
 use bloom_policy::hdr::HdrKind;
 use bloom_policy::tracks::{DefaultTrack, TrackRequest, resolve_tracks};
+use std::collections::HashSet;
 use std::rc::Rc;
 
 const POSTER: (u32, u32) = (480, 720);
@@ -97,6 +99,9 @@ fn series_logo(item: &MediaItem) -> Option<ArtworkRef> {
     part.then(|| ArtworkRef::new(item.connection_id(), item.series_id.as_str(), ArtworkKind::Logo, ""))
 }
 
+/// What `item` is known by, as whatever it is.
+pub fn id<T>(item: &MediaItem) -> Id<T> { Id::new(item.connection_id(), item.item_id()) }
+
 /// A movie or series; or an episode or season, which shows its series and says which one it is.
 pub fn title(item: &MediaItem) -> Title {
     let (episode, season) = (item.is_episode(), item.is_season());
@@ -106,7 +111,7 @@ pub fn title(item: &MediaItem) -> Title {
     let score = if item.community_rating > 0.0 { item.community_rating } else if item.ratings.imdb > 0.0 { item.ratings.imdb } else { item.ratings.tmdb };
     let named = |line: String| [line, item.name.clone()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" · ");
     Title {
-        id: item.item_id().into(), connection: item.connection_id().into(), series: if part { item.series_id.clone() } else { String::new() },
+        id: id(item), series: (part && !item.series_id.is_empty()).then(|| Id::new(item.connection_id(), &item.series_id)),
         name: if part && !item.series_name.is_empty() { item.series_name.clone() } else { item.name.clone() },
         kind: if item.is_movie() { Kind::Movie } else { Kind::Series }, years: years(item), rating: item.official_rating.clone(), length: runtime(item), score: one_decimal(score),
         quality: quality(item), overview: item.overview.clone(), episode: if episode { named(number(item.parent_index_number, item.index_number)) } else if season { item.name.clone() } else { String::new() },
@@ -136,106 +141,101 @@ fn renew(old: &mut Title, mut new: Title) {
 }
 
 impl Library {
-    /// Where this title is kept, with what the server says about it now.
-    pub fn put(&mut self, item: &MediaItem) -> usize { self.keep(title(item)) }
+    /// Keeps a title, with what the server says about it now.
+    pub fn put(&mut self, item: &MediaItem) -> Id<Title> { self.keep(title(item)) }
 
-    pub fn keep(&mut self, title: Title) -> usize {
-        let key = format!("{}\n{}", title.connection, title.id);
-        if let Some(&at) = self.known.get(&key) { renew(&mut self.titles[at], title); return at; }
-        self.titles.push(title);
-        self.known.insert(key, self.titles.len() - 1);
-        self.titles.len() - 1
+    pub fn keep(&mut self, title: Title) -> Id<Title> {
+        let id = title.id;
+        match self.titles.get_mut(id) { Some(old) => renew(old, title), None => { self.titles.insert(title); } }
+        id
     }
 
     /// The same for something that says little about the title, so what is known stays.
-    pub fn meet(&mut self, title: Title) -> usize {
-        let Some(&at) = self.known.get(&format!("{}\n{}", title.connection, title.id)) else { return self.keep(title) };
-        let old = &mut self.titles[at];
+    pub fn meet(&mut self, title: Title) -> Id<Title> {
+        let id = title.id;
+        let Some(old) = self.titles.get_mut(id) else { return self.keep(title) };
         for (old, new) in [(&mut old.name, title.name), (&mut old.years, title.years), (&mut old.overview, title.overview)] { if old.is_empty() { *old = new; } }
         for (old, new) in [(&mut old.poster, title.poster), (&mut old.backdrop, title.backdrop), (&mut old.logo, title.logo)] { if old.is_none() { *old = new; } }
-        at
+        id
     }
 
     /// The same for what a title was the last time: anything known by now is newer.
-    pub fn recall(&mut self, item: &MediaItem) -> usize {
-        let title = title(item);
-        match self.known.get(&format!("{}\n{}", title.connection, title.id)) { Some(&at) => at, None => self.keep(title) }
-    }
+    pub fn recall(&mut self, item: &MediaItem) -> Id<Title> { let id = id(item); if self.titles.knows(id) { id } else { self.put(item) } }
 
-    pub fn put_all(&mut self, items: &[MediaItem]) -> Vec<usize> {
-        let mut all = Vec::with_capacity(items.len());
-        for item in items { let at = self.put(item); if !all.contains(&at) { all.push(at); } }
-        all
+    /// Once each, whatever the server repeats.
+    pub fn put_all(&mut self, items: &[MediaItem]) -> Vec<Id<Title>> {
+        let mut seen = HashSet::with_capacity(items.len());
+        items.iter().map(|item| self.put(item)).filter(|id| seen.insert(*id)).collect()
     }
 
     /// The series an episode's card belongs to, which may be unknown so far.
-    pub fn series_of(&mut self, title: usize) -> usize {
+    pub fn series_of(&mut self, title: Id<Title>) -> Id<Title> {
         let part = &self.titles[title];
-        if part.series.is_empty() { return title; }
-        if let Some(&at) = self.known.get(&format!("{}\n{}", part.connection, part.series)) { return at; }
-        let stub = Title { id: part.series.clone(), connection: part.connection.clone(), name: part.name.clone(), kind: Kind::Series, poster: part.poster.clone(), backdrop: part.backdrop.clone(), logo: part.logo.clone(), ..Title::default() };
+        let Some(series) = part.series else { return title };
+        if self.titles.knows(series) { return series; }
+        let stub = Title { id: series, name: part.name.clone(), kind: Kind::Series, poster: part.poster.clone(), backdrop: part.backdrop.clone(), logo: part.logo.clone(), ..Title::default() };
         self.keep(stub)
     }
 
-    pub fn put_person(&mut self, person: &bloom_models::Person) -> usize {
+    pub fn put_person(&mut self, person: &bloom_models::Person) -> Id<Person> {
         let new = self::person(person);
-        if let Some(at) = self.people.iter().position(|known| known.id == new.id && known.connection == new.connection && !new.id.is_empty()) {
-            let old = &mut self.people[at];
+        if let Some(old) = self.people.get_mut(new.id) {
             if !new.biography.is_empty() { old.biography = new.biography; }
             if !new.life.is_empty() { old.life = new.life; }
             if old.photo.is_none() { old.photo = new.photo; }
-            return at;
+            return new.id;
         }
-        self.people.push(new);
-        self.people.len() - 1
+        self.people.insert(new)
     }
 
-    pub fn put_cast(&mut self, people: &[bloom_models::Person]) -> Vec<(usize, String)> {
+    pub fn put_cast(&mut self, people: &[bloom_models::Person]) -> Vec<(Id<Person>, String)> {
         people.iter().map(|person| (self.put_person(person), if person.role.is_empty() { person.kind.clone() } else { person.role.clone() })).collect()
     }
 
-    pub fn put_collection(&mut self, collection: &bloom_models::MediaCollection) -> usize {
-        let id = collection.collection_id();
+    pub fn put_collection(&mut self, collection: &bloom_models::MediaCollection) -> Id<Collection> {
         let mut new = Collection {
-            id: id.into(), connection: collection.media.connection_id.clone(), kind: Some(collection.collection_kind), name: collection.name.clone(), overview: collection.overview.clone(), count: usize::try_from(collection.item_count.unwrap_or(0)).unwrap_or(0),
+            id: Id::new(&collection.media.connection_id, collection.collection_id()), kind: Some(collection.collection_kind), name: collection.name.clone(), overview: collection.overview.clone(), count: usize::try_from(collection.item_count.unwrap_or(0)).unwrap_or(0),
             poster: art(POSTER, &[&collection.artwork.primary, &collection.artwork.thumb]), backdrop: art(BACKDROP, &[&collection.artwork.backdrop, &collection.artwork.thumb]), items: Vec::new(),
         };
-        if let Some(old) = self.collections.iter_mut().find(|known| known.id == id && known.connection == new.connection) {
+        if let Some(old) = self.collections.get_mut(new.id) {
             for (old, new) in [(&mut old.poster, &mut new.poster), (&mut old.backdrop, &mut new.backdrop)] { keep_picture(old, new); }
             new.items = std::mem::take(&mut old.items);
-            *old = new;
-            return self.collections.iter().position(|known| known.id == id && known.connection == collection.media.connection_id).unwrap_or(0);
         }
-        self.collections.push(new);
-        self.collections.len() - 1
+        self.collections.insert(new)
     }
 }
 
 fn long_date(iso: &str) -> String { parse_calendar_date(iso).map(|day| day.strftime("%-d %B %Y").to_string()).unwrap_or_default() }
+
+/// Someone the server only has a name for is told apart by that name.
+fn person_id(person: &bloom_models::Person) -> Id<Person> {
+    let connection = &person.media.connection_id;
+    if person.person_id().is_empty() { Id::new(connection, &format!("name:{}", person.name)) } else { Id::new(connection, person.person_id()) }
+}
 
 fn person(person: &bloom_models::Person) -> Person {
     let (born, died) = (long_date(&person.birth_date), long_date(&person.death_date));
     let mut life = Vec::new();
     match (born.is_empty(), person.birthplace.is_empty()) { (false, false) => life.push(format!("Born {born} in {}", person.birthplace)), (false, true) => life.push(format!("Born {born}")), (true, false) => life.push(format!("Born in {}", person.birthplace)), _ => {} }
     if !died.is_empty() { life.push(format!("Died {died}")); }
-    Person { id: person.person_id().into(), connection: person.media.connection_id.clone(), name: person.name.clone(), photo: art(PHOTO, &[&person.artwork]), biography: person.overview.clone(), life: life.join("  ·  "), titles: Vec::new() }
+    Person { id: person_id(person), name: person.name.clone(), photo: art(PHOTO, &[&person.artwork]), biography: person.overview.clone(), life: life.join("  ·  "), titles: Vec::new() }
 }
 
 pub fn season(item: &MediaItem) -> Season {
     let number = u32::try_from(item.index_number.unwrap_or(0)).unwrap_or(0);
-    Season { id: item.item_id().into(), number, name: if item.name.is_empty() { format!("Season {number}") } else { item.name.clone() }, reading: Some(Reading::Busy), left: usize::try_from(item.user_state.unplayed_item_count).unwrap_or(0), ..Season::default() }
+    Season { id: id(item), number, name: if item.name.is_empty() { format!("Season {number}") } else { item.name.clone() }, reading: Some(Reading::Busy), left: usize::try_from(item.user_state.unplayed_item_count).unwrap_or(0), ..Season::default() }
 }
 
 pub fn episode(library: &mut Library, item: &MediaItem) -> Episode {
     let card = title(item);
     Episode {
-        id: card.id, number: u32::try_from(item.index_number.unwrap_or(0)).unwrap_or(0), name: item.name.clone(), overview: card.overview, length: card.length, date: item.premiere_date.clone(), watched: card.watched, progress: card.progress,
+        id: id(item), number: u32::try_from(item.index_number.unwrap_or(0)).unwrap_or(0), name: item.name.clone(), overview: card.overview, length: card.length, date: item.premiere_date.clone(), watched: card.watched, progress: card.progress,
         still: art(STILL, &[&item.artwork.thumb, &item.artwork.primary, &item.artwork.backdrop]), favorite: card.favorite, score: card.score, media: Default::default(), people: library.put_cast(&item.people), item: card.item,
     }
 }
 
 /// Everything a title's own answer has for its page. Seasons and shelves come on their own.
-pub fn detail(library: &mut Library, at: usize, item: &MediaItem) {
+pub fn detail(library: &mut Library, title: Id<Title>, item: &MediaItem) {
     let people = library.put_cast(&item.people);
     let mut scores: Vec<Score> = item.server_ratings.iter().filter_map(|rating| Score::of(&rating.into())).collect();
     if scores.is_empty() {
@@ -246,7 +246,7 @@ pub fn detail(library: &mut Library, at: usize, item: &MediaItem) {
     }
     let backdrops = bloom_models::hero_backdrops::refs(&item.artwork, 8).into_iter().filter(|other| Some(other) != item.artwork.backdrop.as_ref())
         .map(|other| Backdrop { id: other.cache_key(), art: Art::Remote(Picture::new(other.with_width(BACKDROP.0 as i32), BACKDROP)) }).collect();
-    let detail = library.details.entry(at).or_default();
+    let detail = library.details.entry(title).or_default();
     detail.whole = true;
     (detail.tagline, detail.genres, detail.people, detail.scores, detail.backdrops) = (item.tagline.clone(), item.genres.clone(), people, scores, backdrops);
     if let Some(airing) = &item.next_airing { detail.airs = airs(airing); }
@@ -285,7 +285,7 @@ pub fn calendar(library: &mut Library, airings: &[bloom_models::Airing]) -> Vec<
     for airing in airings {
         let Some((date, time)) = when(airing) else { continue };
         let title = library.meet(Title {
-            id: airing.series_id.clone(), connection: airing.connection_id.clone(), name: airing.series_name.clone(), kind: Kind::Series,
+            id: Id::new(&airing.connection_id, &airing.series_id), name: airing.series_name.clone(), kind: Kind::Series,
             poster: art(POSTER, &[&airing.artwork.series_primary, &airing.artwork.primary]), backdrop: art(BACKDROP, &[&airing.artwork.backdrop]), ..Title::default()
         });
         let badge = airing.badges.iter().filter_map(|badge| match badge { AiringBadge::SeriesPremiere => Some("Series premiere"), AiringBadge::SeasonPremiere => Some("Season premiere"), AiringBadge::Finale => Some("Finale"), _ => None }).collect::<Vec<_>>().join(", ");
@@ -368,14 +368,13 @@ pub fn version(source: &MediaSource, config: &Config) -> Version {
     let tracks = |streams: &[&MediaStream], audio: bool| {
         let mut all: Vec<Track> = streams.iter().map(|stream| track(stream, audio)).collect();
         tell_apart(&mut all, streams.iter().map(|stream| stream.title.as_str()));
-        all
+        media::streams(all, streams.iter().map(|stream| stream.index))
     };
     let place = |streams: &[&MediaStream], index: Option<i32>| index.and_then(|index| streams.iter().position(|stream| stream.index == index));
     Version {
         id: source.id.clone(), source: Some(std::sync::Arc::new(source.clone())), name, detail: [source.container.to_uppercase(), size(source.size)].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" · "),
         quality, height: u32::try_from(height).unwrap_or(0), hdr: kind.is_hdr(), bytes: u64::try_from(source.size).unwrap_or(0),
         audio: tracks(&audio, true), subtitles: tracks(&subtitles, false),
-        audio_ids: audio.iter().map(|stream| stream.index).collect(), subtitle_ids: subtitles.iter().map(|stream| stream.index).collect(),
         audio_at: place(&audio, chosen.audio.index).unwrap_or(0), subtitle_at: place(&subtitles, chosen.subtitle.index),
     }
 }

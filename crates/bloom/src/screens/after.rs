@@ -4,7 +4,9 @@
 use super::{actions, chips, facts, title_card, title_name};
 use crate::app::{Bloom, Page};
 use crate::icons;
-use crate::library::{Detail, Episode, Kind, Library, Target, Title, pixels};
+use crate::id::Id;
+use crate::keys;
+use crate::library::{Detail, Episode, Kind, Library, Season, Target, Title, pixels};
 use crate::live::{convert, engine};
 use crate::nav::Row;
 use crate::ui::Ui;
@@ -33,17 +35,15 @@ impl Next {
         Self { label: if item.is_episode() { label(season, &episode) } else { String::new() }, episode, item: Some(item) }
     }
 
-    pub fn at(detail: &Detail, season: usize, episode: usize) -> Option<Self> {
-        let season = detail.seasons.get(season)?;
-        let episode = season.episodes.get(episode)?.clone();
-        Some(Self { label: label(season.number, &episode), item: episode.item.as_deref().cloned(), episode })
+    pub fn at(season: &Season, episode: &Episode) -> Self {
+        Self { label: label(season.number, episode), item: episode.item.as_deref().cloned(), episode: episode.clone() }
     }
 
     fn is_movie(&self) -> bool { self.label.is_empty() }
 }
 
 pub struct After {
-    pub title: usize,
+    pub title: Id<Title>,
     pub what: Ending,
     /// The next episode is a shuffle's pick.
     pub shuffle: bool,
@@ -56,8 +56,8 @@ pub struct After {
 }
 
 /// Opens the right screen for `title`, whose playback just ended.
-pub fn open(s: &mut Bloom, title: usize, asks: bool, tx: &mut Tx) {
-    let next = s.library.details.get(&title).and_then(|detail| { let (season, episode) = detail.next_at()?; Next::at(detail, season, episode) });
+pub fn open(s: &mut Bloom, title: Id<Title>, asks: bool, tx: &mut Tx) {
+    let next = s.library.details.get(&title).and_then(Detail::next).map(|(season, episode)| Next::at(season, episode));
     let what = match next { _ if s.library.titles[title].kind == Kind::Movie => Ending::Movie, Some(next) => Ending::Next(Box::new(next)), None => Ending::CaughtUp };
     let seconds = u32::try_from(s.config.autoplay_countdown_seconds()).unwrap_or(10);
     let counts = matches!(what, Ending::Next(_)) && s.config.autoplay_next_episode() && !asks;
@@ -74,7 +74,7 @@ pub fn show(s: &mut Bloom, after: After, tx: &mut Tx) {
     // Back leads to where playback was started from, not to the player.
     if matches!(s.page, Page::Player | Page::After) { s.page = Page::After; s.enter_page(tx); } else { s.open(Page::After, tx); }
     // Its episodes and what to watch then.
-    if s.live.is_some() { crate::live::pages::after(s, title); }
+    crate::live::pages::after(s, title);
 }
 
 /// Seconds until the next episode, rounded up.
@@ -93,14 +93,14 @@ fn stop_counting(s: &mut Bloom) { if let Some(after) = &mut s.after { after.coun
 fn play(s: &mut Bloom, by_itself: bool, tx: &mut Tx) {
     let Some(After { title, what: Ending::Next(next), shuffle, .. }) = s.after.take() else { return };
     if s.restore().is_none() { s.page = Page::Home; }
-    if s.live.is_some() && let Some(item) = &next.item { return engine::play_next(s, title, item, shuffle, by_itself, tx); }
+    if let Some(item) = &next.item { return engine::play_next(s, title, item, shuffle, by_itself, tx); }
     // Up Next goes on with the version that played, so nothing is asked.
-    let what = find(&s.library, title, &next.episode.id).map_or_else(|| Target::of(&s.library, title), |place| Target { title, episode: Some(place) });
+    let what = find(&s.library, title, next.episode.id).map_or_else(|| Target::of(&s.library, title), |place| Target { title, episode: Some(place) });
     actions::start(s, what, actions::From::Resume, None, tx);
 }
 
 /// Another episode than the one that is next.
-fn play_other(s: &mut Bloom, title: usize, id: &str, tx: &mut Tx) {
+fn play_other(s: &mut Bloom, title: Id<Title>, id: Id<Episode>, tx: &mut Tx) {
     if matches!(&s.after, Some(After { what: Ending::Next(next), .. }) if next.episode.id == id) { return play(s, false, tx); }
     let Some(place) = find(&s.library, title, id) else { return };
     left_behind(s);
@@ -108,8 +108,8 @@ fn play_other(s: &mut Bloom, title: usize, id: &str, tx: &mut Tx) {
     actions::play(s, Target { title, episode: Some(place) }, actions::From::Resume, tx);
 }
 
-fn find(library: &Library, title: usize, id: &str) -> Option<(usize, usize)> {
-    library.details.get(&title)?.seasons.iter().enumerate().find_map(|(season, list)| Some((season, list.episodes.iter().position(|episode| episode.id == id)?)))
+fn find(library: &Library, title: Id<Title>, id: Id<Episode>) -> Option<(Id<Season>, Id<Episode>)> {
+    Some((library.details.get(&title)?.season_with(id)?.id, id))
 }
 
 /// Nothing follows this playback any more.
@@ -124,7 +124,7 @@ pub fn leave(s: &mut Bloom, home: bool, tx: &mut Tx) {
 fn to_series(s: &mut Bloom, tx: &mut Tx) {
     let Some(after) = &s.after else { return };
     let title = after.title;
-    let place = next(after).and_then(|next| find(&s.library, title, &next.episode.id));
+    let place = next(after).and_then(|next| find(&s.library, title, next.episode.id));
     leave(s, false, tx);
     if matches!(s.page, Page::Title(at) if at == title) && place.is_none() { return; }
     if let Some(place) = place { return super::title::episodes::open_series(s, Target { title, episode: Some(place) }, tx); }
@@ -145,24 +145,24 @@ pub fn page<'a>(app: &'a Bloom, u: &'a Ui) -> Option<Staged<'a>> {
     rows.push(Row::new("after-actions", buttons(after)));
     // The first thing under focus is always what most people want.
     let mut sections = Vec::new();
-    let place = next.filter(|_| !after.shuffle).and_then(|next| find(&app.library, after.title, &next.episode.id));
+    let place = next.filter(|_| !after.shuffle).and_then(|next| find(&app.library, after.title, next.episode.id));
     if let (Some((season, episode)), Some(detail)) = (place, detail) {
-        let list = &detail.seasons[season].episodes[episode..];
+        let list: Vec<&Episode> = detail.season(season).into_iter().flat_map(|season| &season.episodes).skip_while(|one| one.id != episode).collect();
         let key = |e: &Episode| format!("after-episode-{}", e.id);
         sections.push(Section {
-            rows: vec![Row::new("after-episodes", list.iter().map(key))], height: page::shelf_h(m, m.landscape_h()),
+            rows: vec![Row::new("after-episodes", list.iter().map(|e| key(e)))], height: page::shelf_h(m, m.landscape_h()),
             build: Box::new(move || {
-                let cards = list.iter().map(|e| {
-                    let (key, name, at) = (key(e), format!("{}. {}", e.number, e.name), (after.title, e.id.clone()));
+                let cards = list.iter().map(|&e| {
+                    let (key, name, at) = (key(e), format!("{}. {}", e.number, e.name), (after.title, e.id));
                     let mut card = Card::new(u, key.clone(), Shape::Landscape, &name, &e.length);
                     (card.art, card.focused, card.watched) = (pixels(&e.still).or_else(|| pixels(&title.backdrop)), app.focused == key, e.watched);
-                    card.build(u, move |s: &mut Bloom, tx: &mut Tx| play_other(s, at.0, &at.1, tx), move |s: &mut Bloom, on, _| { s.on_focus(&key, on); if on { stop_counting(s); } }, None)
+                    card.build(u, move |s: &mut Bloom, tx: &mut Tx| play_other(s, at.0, at.1, tx), move |s: &mut Bloom, on, _| { s.on_focus(&key, on); if on { stop_counting(s); } }, None)
                 }).collect();
                 page::shelf(u, app, "after-episodes", "Up next", "", cards)
             }),
         });
     } else if let Some(similar) = detail.map(|detail| similar(after, detail)).filter(|similar| !similar.is_empty()) {
-        let key = move |at: usize| format!("after-similar-{}", app.library.titles[at].id);
+        let key = |at| keys::card("after-similar", at);
         let heading = if matches!(after.what, Ending::Movie) { format!("Because you watched {}", title.name) } else { "Recommended next".to_owned() };
         sections.push(Section {
             rows: vec![Row::new("after-similar", similar.iter().map(|&at| key(at)))], height: page::shelf_h(m, m.poster_h() + m.caption_h),
@@ -170,7 +170,7 @@ pub fn page<'a>(app: &'a Bloom, u: &'a Ui) -> Option<Staged<'a>> {
         });
     }
     Some(Staged {
-        id: &title.id, art: next.and_then(|next| next.episode.still.as_ref()).filter(|_| title.backdrop.is_none()).or(title.backdrop.as_ref()),
+        id: title.id.tag(), art: next.and_then(|next| next.episode.still.as_ref()).filter(|_| title.backdrop.is_none()).or(title.backdrop.as_ref()),
         hero_rows: rows, sections, hero: Box::new(move || hero(app, u, after, title, next)), brief: Box::new(move |_| hero(app, u, after, title, next)),
     })
 }
@@ -229,10 +229,10 @@ fn hero(app: &Bloom, u: &Ui, after: &After, title: &Title, next: Option<&Next>) 
 
 pub fn view(app: &Bloom, u: &Ui) -> El { page(app, u).map_or_else(el, |page| page.view(app, u)) }
 
-pub fn similar_to(app: &Bloom, after: &After) -> Vec<usize> { app.library.details.get(&after.title).map(|detail| similar(after, detail)).unwrap_or_default() }
+pub fn similar_to(app: &Bloom, after: &After) -> Vec<Id<Title>> { app.library.details.get(&after.title).map(|detail| similar(after, detail)).unwrap_or_default() }
 
 /// What to go on with. After a series there are also some the library lacks.
-fn similar(after: &After, detail: &Detail) -> Vec<usize> {
+fn similar(after: &After, detail: &Detail) -> Vec<Id<Title>> {
     let more = if matches!(after.what, Ending::CaughtUp) { detail.requests.as_slice() } else { &[] };
     detail.similar.iter().chain(more).copied().collect()
 }

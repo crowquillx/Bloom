@@ -4,6 +4,8 @@
 use super::title_card;
 use crate::app::{Bloom, Page};
 use crate::icons;
+use crate::id::Id;
+use crate::keys;
 use crate::library::{Art, Brand, Discovery, Kind, Title};
 use crate::live::requests;
 use crate::nav::Row;
@@ -48,57 +50,57 @@ impl Paging {
 const AHEAD: usize = 6;
 
 pub fn poll(s: &mut Bloom) {
-    if s.live.is_none() { return; }
     match s.page {
         Page::Browse(..) => if s.browse.near.take() { requests::browse(s, true); },
         Page::Discover => {
             let m = s.ui(s.window.get()).m;
             let near = |shelf: &Discovery| {
                 let last = shelf.items.len().saturating_sub(AHEAD);
-                if shelf.items[last..].iter().any(|&at| s.focused == card_key(s, shelf, at)) { return true; }
-                let moved = s.shelf_offsets.borrow().get(&format!("discover-{}-track", shelf.id)).copied().unwrap_or(0.0);
+                if shelf.items[last..].iter().any(|&at| s.focused == card_key(shelf, at)) { return true; }
+                let moved = s.shelf_offsets.borrow().get(&format!("{}-track", shelf_id(shelf))).copied().unwrap_or(0.0);
                 moved > 0.0 && moved + m.content_w() > last as f32 * (m.poster_w + m.card_gap)
             };
-            let due: Vec<usize> = s.library.discover.iter().enumerate().filter(|(_, shelf)| shelf.paging.more && shelf.paging.reading.is_none() && !shelf.items.is_empty() && near(shelf)).map(|(at, _)| at).collect();
-            for at in due { requests::more(s, at); }
+            let due: Vec<Id<Discovery>> = s.library.discover.iter().filter(|shelf| shelf.paging.more && shelf.paging.reading.is_none() && !shelf.items.is_empty() && near(shelf)).map(|shelf| shelf.id).collect();
+            for shelf in due { requests::more(s, shelf); }
         }
         _ => {}
     }
 }
 
-fn card_key(app: &Bloom, shelf: &Discovery, at: usize) -> String { format!("discover-{}-{}", shelf.id, app.library.titles[at].id) }
+fn shelf_id(shelf: &Discovery) -> String { format!("discover-{}", shelf.id) }
+fn card_key(shelf: &Discovery, title: Id<Title>) -> String { keys::card(&shelf_id(shelf), title) }
 fn brand_key(shelf: &Discovery, brand: &Brand) -> String { format!("brand-{}-{}", shelf.id, brand.id) }
 
-fn section<'a>(app: &'a Bloom, u: &'a Ui, at: usize, shelf: &'a Discovery) -> Section<'a> {
+fn section<'a>(app: &'a Bloom, u: &'a Ui, shelf: &'a Discovery) -> Section<'a> {
     let m = &u.m;
-    let id = format!("discover-{}", shelf.id);
-    let keys: Vec<String> = shelf.items.iter().map(|&title| card_key(app, shelf, title)).chain(shelf.brands.iter().map(|brand| brand_key(shelf, brand))).collect();
+    let id = shelf_id(shelf);
+    let keys: Vec<String> = shelf.items.iter().map(|&title| card_key(shelf, title)).chain(shelf.brands.iter().map(|brand| brand_key(shelf, brand))).collect();
     Section {
         rows: vec![Row::new(&id, keys)],
         height: page::shelf_h(m, if shelf.brands.is_empty() { m.poster_h() + m.caption_h } else { brand_h(u) }),
         build: Box::new(move || {
-            let titles = shelf.items.iter().map(|&title| title_card(app, u, card_key(app, shelf, title), title, false, None));
-            let brands = shelf.brands.iter().enumerate().map(|(i, brand)| brand_card(app, u, brand_key(shelf, brand), brand, Page::Browse(at, i)));
+            let titles = shelf.items.iter().map(|&title| title_card(app, u, card_key(shelf, title), title, false, None));
+            let brands = shelf.brands.iter().map(|brand| brand_card(app, u, brand_key(shelf, brand), brand, Page::Browse(shelf.id, brand.id)));
             page::shelf(u, app, &id, &shelf.title, "", titles.chain(brands).collect())
         }),
     }
 }
 
-/// The shelves with something on them, and their places.
-fn shown(app: &Bloom) -> impl Iterator<Item = (usize, &Discovery)> { app.library.discover.iter().enumerate().filter(|(_, shelf)| !shelf.items.is_empty() || !shelf.brands.is_empty()) }
+/// The shelves with something on them.
+fn shown(app: &Bloom) -> impl Iterator<Item = &Discovery> { app.library.discover.iter().filter(|shelf| !shelf.items.is_empty() || !shelf.brands.is_empty()) }
 
 fn page<'a>(app: &'a Bloom, u: &'a Ui) -> Option<Staged<'a>> {
     let shelves = &app.library.discover;
     let first = shelves.iter().find_map(|shelf| shelf.items.first().copied());
     let title = app.library.titles.get(app.spot.or(first)?)?;
     Some(Staged {
-        id: &title.id, art: title.backdrop.as_ref(), hero_rows: Vec::new(),
-        sections: shown(app).map(|(at, shelf)| section(app, u, at, shelf)).collect(),
+        id: title.id.tag(), art: title.backdrop.as_ref(), hero_rows: Vec::new(),
+        sections: shown(app).map(|shelf| section(app, u, shelf)).collect(),
         hero: Box::new(move || spotlight(u, title, page::brief_h(&u.m))), brief: Box::new(move |height| spotlight(u, title, height)),
     })
 }
 
-pub fn rows(app: &Bloom, u: &Ui) -> Vec<Row> { shown(app).flat_map(|(at, shelf)| section(app, u, at, shelf).rows).collect() }
+pub fn rows(app: &Bloom, u: &Ui) -> Vec<Row> { shown(app).flat_map(|shelf| section(app, u, shelf).rows).collect() }
 
 /// TV: what the focused card is.
 fn spotlight(u: &Ui, t: &Title, height: f32) -> El {
@@ -118,7 +120,7 @@ pub fn view(app: &Bloom, u: &Ui) -> El {
         return page::plain(u, None, header, col().w_full().h_full().justify_center().child(u.state_message(icons::EXPLORE, "Nothing to discover", "The server has no discovery rows right now.", None)));
     };
     if !m.is_desktop() { return staged.view(app, u); }
-    let art = app.spot.and_then(|at| app.library.titles.get(at)).map(|t| (t.id.as_str(), &t.backdrop));
+    let art = app.spot.and_then(|at| app.library.titles.get(at)).map(|t| (t.id.tag(), &t.backdrop));
     let list = page::scroller(u, "discover-scroll").pt(m.space_m).scroll_margin(m.header * 2.0).gap(m.section_gap - m.shelf_room).children(staged.sections.iter().map(|section| (section.build)()));
     page::plain(u, art, header, list)
 }
@@ -147,43 +149,36 @@ fn brand_card(app: &Bloom, u: &Ui, key: String, brand: &Brand, to: Page) -> El {
 #[derive(Default)]
 pub struct Browse {
     pub series: bool, pub sort: BrowseSort,
-    pub items: Vec<usize>, pub paging: Paging,
+    pub items: Vec<Id<Title>>, pub paging: Paging,
     /// The window came close to the last title.
     pub near: Cell<bool>,
 }
 
-fn browsed(app: &Bloom, shelf: usize, brand: usize) -> Option<(&Discovery, &Brand, bool, bool)> {
-    let shelf = app.library.discover.get(shelf)?;
+fn browsed(app: &Bloom, shelf: Id<Discovery>, brand: Id<Brand>) -> Option<(&Discovery, &Brand, bool, bool)> {
+    let shelf = app.library.discover.iter().find(|one| one.id == shelf)?;
     // Studios make movies and networks air series; a genre has both.
-    let brand = shelf.brands.get(brand)?;
+    let brand = shelf.brands.iter().find(|one| one.id == brand)?;
     Some((shelf, brand, brand.movies.is_some(), brand.series.is_some()))
 }
 
-fn browse_items(app: &Bloom, movies: bool, series: bool) -> Vec<usize> {
-    if app.live.is_some() { return app.browse.items.clone(); }
-    let kind = if series && (!movies || app.browse.series) { Kind::Series } else { Kind::Movie };
-    let mut items: Vec<usize> = (0..app.library.titles.len()).filter(|&at| app.library.titles[at].offer.is_some() && app.library.titles[at].kind == kind).collect();
-    if app.browse.sort == BrowseSort::ReleaseDate { items.sort_by(|&a, &b| app.library.titles[b].years.cmp(&app.library.titles[a].years)); }
-    items
-}
-
 /// The titles the page of a brand shows.
-pub fn browsing(app: &Bloom, shelf: usize, brand: usize) -> Vec<usize> { browsed(app, shelf, brand).map(|(_, _, movies, series)| browse_items(app, movies, series)).unwrap_or_default() }
+pub fn browsing(app: &Bloom, shelf: Id<Discovery>, brand: Id<Brand>) -> Vec<Id<Title>> { browsed(app, shelf, brand).map(|_| app.browse.items.clone()).unwrap_or_default() }
+
+fn browse_key(title: Id<Title>) -> String { keys::card("browse", title) }
 
 const KINDS: [(&str, &str, bool); 2] = [("browse-movies", "Movies", false), ("browse-shows", "Shows", true)];
 const SORTS: [(&str, &str, BrowseSort); 3] = [("browse-popular", "Popular", BrowseSort::Popularity), ("browse-rated", "Top rated", BrowseSort::VoteAverage), ("browse-newest", "Newest", BrowseSort::ReleaseDate)];
 
-pub fn browse_rows(app: &Bloom, u: &Ui, shelf: usize, brand: usize) -> Vec<Row> {
+pub fn browse_rows(app: &Bloom, u: &Ui, shelf: Id<Discovery>, brand: Id<Brand>) -> Vec<Row> {
     let Some((_, _, movies, series)) = browsed(app, shelf, brand) else { return Vec::new() };
     let kinds = KINDS.iter().filter(|_| movies && series).map(|kind| kind.0.to_owned());
-    let items = browse_items(app, movies, series);
     vec![
         Row::new("browse-tools", kinds.chain(SORTS.iter().map(|sort| sort.0.to_owned()))),
-        Row::grid(format!("browse-{shelf}-{brand}"), items.iter().map(|&at| format!("browse-{}", app.library.titles[at].id)), u.m.grid_columns),
+        Row::grid(format!("browse-{shelf}-{brand}"), app.browse.items.iter().copied().map(browse_key), u.m.grid_columns),
     ]
 }
 
-pub fn browse_view(app: &Bloom, u: &Ui, shelf: usize, brand: usize) -> El {
+pub fn browse_view(app: &Bloom, u: &Ui, shelf: Id<Discovery>, brand: Id<Brand>) -> El {
     let m = &u.m;
     let Some((group, brand, movies, series)) = browsed(app, shelf, brand) else { return el() };
     let mut tools = row().center_y().gap(m.control_gap);
@@ -195,15 +190,14 @@ pub fn browse_view(app: &Bloom, u: &Ui, shelf: usize, brand: usize) -> El {
         .on_focus_change(move |s: &mut Bloom, on, _| s.on_focus(id, on))));
     let header = page::header(u, &brand.name, group.title.trim_end_matches('s'), Some(tools));
     if let Some(waiting) = page::waiting(app, u, "Loading…", "Couldn't load titles") { return page::plain(u, None, header, waiting); }
-    let items = browse_items(app, movies, series);
+    let items = app.browse.items.clone();
     if items.is_empty() {
         return page::plain(u, None, header, col().w_full().h_full().justify_center().child(u.state_message(icons::EXPLORE, "Nothing here yet", "There are no titles to show for this choice.", None)));
     }
-    let key = |at: usize| format!("browse-{}", app.library.titles[at].id);
-    let art = items.iter().find(|&&at| app.focused == key(at)).or(items.first()).map(|&at| &app.library.titles[at]).map(|t| (t.id.as_str(), &t.backdrop));
+    let art = items.iter().find(|&&at| app.focused == browse_key(at)).or(items.first()).map(|&at| &app.library.titles[at]).map(|t| (t.id.tag(), &t.backdrop));
     page::plain(u, art, header, page::card_grid(u, "browse-scroll", items.len(), move |app, u, i, width| {
         if i + 2 * u.m.grid_columns >= items.len() && app.browse.paging.more && app.browse.paging.reading.is_none() && !app.browse.near.replace(true) { crate::live::WAKE.notify(); }
-        title_card(app, u, format!("browse-{}", app.library.titles[items[i]].id), items[i], false, Some(width))
+        title_card(app, u, browse_key(items[i]), items[i], false, Some(width))
     }))
 }
 

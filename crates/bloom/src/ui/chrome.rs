@@ -63,7 +63,7 @@ pub fn bar_keys(app: &Bloom) -> Vec<String> {
 }
 
 /// Two servers may have libraries of the same name, and two accounts on one the same libraries.
-pub fn library_key(view: &View) -> String { if view.connection.is_empty() { format!("nav-lib-{}", view.name) } else { format!("nav-lib-{}-{}", view.connection, view.id) } }
+pub fn library_key(view: &View) -> String { format!("nav-lib-{}", view.id) }
 
 fn nav_icon(u: &Ui, glyph: &str, on: bool) -> El {
     if on { u.icon_filled(glyph, u.m.icon_nav, u.c.accent) } else { u.icon(glyph, u.m.icon_nav, u.c.text_2) }
@@ -121,19 +121,20 @@ pub fn sidebar(u: &Ui, app: &Bloom) -> El {
     for d in destinations(app) { list = list.child(entry(d.page, d.icon, d.label)); }
     let mut library = col().w_full().gap(2.0).child(u.caption("Libraries").color(c.text_3).px(m.space_m).pb(m.space_xs));
     let mut from = "";
-    for (at, view) in shown.views.iter().enumerate() {
-        let View { name, kind, connection, .. } = view;
+    for view in &shown.views {
+        let (id, View { name, kind, .. }) = (view.id, view);
+        let connection = id.connection();
         if from != connection && let Some(source) = app.sources.get(connection) {
             from = connection;
             library = library.child(u.caption(source.as_str()).color(c.text_3).truncate().px(m.space_m).pt(m.space_s));
         }
-        let page = Page::Library(at);
+        let page = Page::Library(id);
         let on = page == current;
         library = library.child(u.ring(row().key(library_key(view)).focusable(true), m.radius_control).press_on_return().role("button").label(name.as_str()).w_full().center_y().h(m.button_s + 2.0).px(m.space_m).gap(m.space_m)
             .radius(m.radius_control).hover_fill(c.fill).cursor(rune::Cursor::Pointer).on_press_tx(go(page))
             .on_secondary_press(move |s: &mut Bloom, point: rune::PointerPress, tx: &mut Tx| {
-                let opener = library_key(&s.library.views[at]);
-                if let Some(menu) = libraries::library_menu(s, at, At::Pointer(point.x, point.y), &opener) { s.open_menu(menu, tx); }
+                let Some(opener) = s.library.view(id).map(library_key) else { return };
+                if let Some(menu) = libraries::library_menu(s, id, At::Pointer(point.x, point.y), &opener) { s.open_menu(menu, tx); }
             })
             .fill(if on { c.selected } else { c.fill.alpha(0.0) })
             .child(u.icon(if *kind == Kind::Movie { icons::MOVIE } else { icons::TV_SHOWS }, m.icon, if on { c.accent } else { c.text_3 }))

@@ -1,6 +1,7 @@
 //! The link between the screens and the servers. A screen asks with [`Bloom::ask`] or
 //! [`Bloom::read`]; the work runs on another thread and its answer is applied by the next poll.
-//! A saved or invented library has no [`Live`], and its screens answer themselves.
+//! A saved or invented library has no [`Live`]. What a screen asks for then is answered by
+//! [`crate::demo`], so that the screens need not know.
 
 pub mod account;
 pub mod convert;
@@ -96,6 +97,8 @@ pub struct Live {
     pub badges: PosterBadges,
     /// The versions of the spaces and badges on screen.
     shown: (u64, u64),
+    /// The name of the space that Bloom started with or that was last switched to.
+    space: String,
     /// The search that is being typed.
     typing: Generation,
     post: Post,
@@ -110,6 +113,8 @@ pub struct Live {
     written: u64,
     /// Changes the server does not have yet, or refused a moment ago.
     writing: HashMap<writes::Changed, Arc<std::sync::Mutex<writes::Line>>>,
+    /// Counts the accounts that were on screen, one after the other.
+    visit: u64,
     updates: bloom_updates::Updates,
     looks: SubtitleAppearanceSync,
     trimmer: PlaybackTrimmer,
@@ -159,13 +164,13 @@ impl Live {
         post.send(crate::screens::settings::tell_unsaved);
         let updates = updates::start(config, transport(), &post);
         let requests = requests::start(config, &auth, transport(), &post);
-        Self { world, looks, trimmer, updates, known_update: u64::MAX, reader: Reader { auth, library, playback, workspace, merged, requests, stored: stored::Stored::open(config) }, discovery, badges, shown: (u64::MAX, u64::MAX), typing: Generation::default(), post, inbox, workers: Executor::new("bloom-read", 8), tickets: HashMap::new(), asked: 0, engine: None, written: 0, writing: HashMap::new() }
+        Self { world, looks, trimmer, updates, known_update: u64::MAX, reader: Reader { auth, library, playback, workspace, merged, requests, stored: stored::Stored::open(config) }, discovery, badges, shown: (u64::MAX, u64::MAX), space: String::new(), typing: Generation::default(), post, inbox, workers: Executor::new("bloom-read", 8), tickets: HashMap::new(), asked: 0, engine: None, written: 0, writing: HashMap::new(), visit: 0 }
     }
 
     fn is_busy(&self) -> bool { self.post.busy.load(Ordering::Acquire) > 0 }
 
     /// Another account: answers for the last one have no place any more. Its changes are still sent.
-    fn forget_questions(&mut self) { self.tickets.clear(); self.writing.clear(); }
+    fn forget_questions(&mut self) { self.tickets.clear(); self.visit += 1; }
 }
 
 /// Nothing is on its way any more. Screenshots wait for it.
@@ -174,7 +179,7 @@ pub fn is_settled(s: &Bloom) -> bool { s.live.as_ref().is_none_or(|live| !live.i
 /// Applies what the workers answered.
 pub fn poll(s: &mut Bloom, tx: &mut Tx) -> bool {
     pages::poll(s);
-    let Some(live) = &s.live else { return false };
+    let Some(live) = &s.live else { return crate::demo::poll(s, tx) };
     let jobs: Vec<Job> = live.inbox.try_iter().collect();
     let answered = !jobs.is_empty();
     for job in jobs { job(s, tx); }

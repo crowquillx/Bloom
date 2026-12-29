@@ -147,7 +147,8 @@ fn a_group_is_entered_at_its_current_choice() {
 fn a_full_hero_stays_clear_of_the_bar() {
     let mut rt = start("home-tv", TV);
     // Everything a hero can hold, at its longest.
-    let title = &mut rt.state.library.titles[0];
+    let first = rt.state.library.titles.ids().next().unwrap();
+    let title = &mut rt.state.library.titles[first];
     title.overview = "A long overview. ".repeat(40);
     title.logo = Some(library::Art::Ready(rune::Pixels::from_rgba(2, 1, vec![255; 8]), (400.0, 400.0)));
     rt.update(|_, _| {});
@@ -187,10 +188,11 @@ fn seasons_change_in_place_and_episodes_fit_the_screen() {
     press(&mut rt, &[Key::Down]);
     assert_eq!(focus(&mut rt), "season-0");
     press(&mut rt, &[Key::Right, Key::Enter]);
-    assert_eq!((rt.state.season, focus(&mut rt).as_str()), (Some(1), "season-1"));
+    let app::Page::Title(at) = rt.state.page else { panic!("a title page") };
+    assert_eq!((rt.state.season, focus(&mut rt).as_str()), (Some(rt.state.library.details[&at].seasons[1].id), "season-1"));
     press(&mut rt, &[Key::Down, Key::Right]);
     let episode = focus(&mut rt);
-    assert!(episode.starts_with("episode-"), "{episode}");
+    assert!(episode.starts_with("episode~"), "{episode}");
     let y = rt.find(&episode).unwrap().1;
     assert!(y > 0.0 && y < TV.1);
     press(&mut rt, &[Key::Up]);
@@ -235,7 +237,7 @@ fn the_menu_key_opens_the_focused_cards_actions() {
 #[test]
 fn filters_that_hide_everything_offer_a_way_back() {
     let mut rt = start("library-tv", TV);
-    for title in &mut rt.state.library.titles { title.watched = true; }
+    for title in rt.state.library.titles.iter_mut() { title.watched = true; }
     press(&mut rt, &[Key::Up, Key::Right, Key::Right, Key::Right, Key::Enter]);
     assert_eq!(focus(&mut rt), "filter-watched", "the panel opens on its first filter");
     press(&mut rt, &[Key::Enter, Key::Down, Key::Enter]);
@@ -297,7 +299,7 @@ fn a_library_can_show_its_shelves_and_collections_instead() {
     press(&mut rt, &[Key::Up, Key::Enter, Key::Down, Key::Enter, Key::Down]);
     assert!(focus(&mut rt).starts_with("libshelf-"), "{}", focus(&mut rt));
     press(&mut rt, &[Key::Up, Key::Enter, Key::Down, Key::Enter, Key::Down, Key::Enter]);
-    assert!(matches!(rt.state.page, app::Page::Collection(0)));
+    assert_eq!(Some(rt.state.page), rt.state.library.collections.ids().next().map(app::Page::Collection));
     press(&mut rt, &[Key::Escape]);
     assert_eq!((rt.state.grid.look, focus(&mut rt).as_str()), (screens::grid::Look::Collections, "libcollection-0"));
 }
@@ -317,7 +319,7 @@ fn removing_from_continue_watching_can_be_undone_from_a_menu() {
     };
     pick(&mut rt, "Remove from Continue Watching");
     assert_eq!(cards(&rt), before[1..]);
-    assert!(focus(&mut rt).starts_with("continue-") && focus(&mut rt) != card);
+    assert!(focus(&mut rt).starts_with("continue~") && focus(&mut rt) != card);
     pick(&mut rt, "Undo removal");
     assert_eq!((cards(&rt), focus(&mut rt)), (before, card));
 }
@@ -345,7 +347,7 @@ fn other_devices_can_be_signed_out() {
 #[test]
 fn taste_needs_a_minimum_of_picks() {
     let mut rt = start("taste-tv", TV);
-    rt.update(|s, _| { s.taste.picked.clear(); for title in &mut s.library.titles { title.favorite = false; } });
+    rt.update(|s, _| { s.taste.picked.clear(); for title in s.library.titles.iter_mut() { title.favorite = false; } });
     press(&mut rt, &[Key::Enter, Key::Right, Key::Enter]);
     assert_eq!(rt.state.taste.picked.len(), 2);
     press(&mut rt, &[Key::Up, Key::Enter]);
@@ -394,10 +396,10 @@ fn a_pad_can_type_into_a_question() {
     press(&mut rt, &[Key::Up, Key::Right, Key::Right, Key::Right, Key::Right, Key::Enter]);
     assert_eq!(focus(&mut rt), "cap-11");
     press(&mut rt, &[Key::Enter, Key::Right, Key::Enter]);
-    let typed = |rt: &Runtime<Bloom>| rt.state.dialog.as_ref().and_then(|dialog| dialog.field.as_ref()).map(|field| field.1.text.clone());
-    assert_eq!(typed(&rt).as_deref(), Some("we"));
+    let typed = |rt: &mut Runtime<Bloom>| rt.state.dialog.as_mut().and_then(ui::dialog::Dialog::field).map(|field| field.text.clone());
+    assert_eq!(typed(&mut rt).as_deref(), Some("we"));
     press(&mut rt, &[Key::Text("b".into())]);
-    assert_eq!((typed(&rt).as_deref(), focus(&mut rt).as_str()), (Some("web"), "dialog-field"), "a real keyboard goes to the field");
+    assert_eq!((typed(&mut rt).as_deref(), focus(&mut rt).as_str()), (Some("web"), "dialog-field"), "a real keyboard goes to the field");
     press(&mut rt, &[Key::Enter]);
     assert_eq!((rt.state.grid.query.search.as_str(), rt.state.dialog.is_none()), ("web", true));
 }
@@ -408,9 +410,10 @@ fn a_series_opens_on_the_season_to_continue_and_never_on_specials() {
     let app::Page::Title(at) = rt.state.page else { panic!("a title page") };
     let detail = rt.state.library.details.get_mut(&at).unwrap();
     detail.seasons[0].number = 0;
-    assert_eq!(detail.opening_season(), 1);
+    let (specials, first) = (detail.seasons[0].id, detail.seasons[1].id);
+    assert_eq!(detail.opening_season().map(|season| season.id), Some(first));
     for episode in &mut detail.seasons[1].episodes { episode.watched = true; }
-    assert!(detail.next().is_none_or(|next| next.0 > 1), "specials are not next");
+    assert!(detail.next().is_none_or(|next| next.0.id != specials && next.0.id != first), "specials are not next");
 }
 
 /// Moves down a settings page until `key` has focus.
@@ -480,11 +483,11 @@ fn removing_a_space_or_an_account_asks_first() {
     press(&mut rt, &[Key::Right]);
     go_down_to(&mut rt, "space-delete");
     press(&mut rt, &[Key::Enter]);
-    assert!(rt.state.dialog.as_ref().is_some_and(|dialog| dialog.destructive));
+    assert!(rt.state.dialog.as_ref().is_some_and(ui::dialog::Dialog::is_destructive));
     press(&mut rt, &[Key::Escape, Key::Escape]);
     go_down_to(&mut rt, "account-c2");
     press(&mut rt, &[Key::Enter]);
-    assert!(rt.state.dialog.as_ref().is_some_and(|dialog| dialog.destructive && dialog.title.contains("silo")));
+    assert!(rt.state.dialog.as_ref().is_some_and(|dialog| dialog.is_destructive() && dialog.title.contains("silo")));
 }
 
 #[test]
@@ -497,7 +500,7 @@ fn a_new_version_is_offered_once_and_not_over_something_else() {
     assert_eq!(focus(&mut rt), screens::settings::rail_key(rt.state.settings.section));
 
     let mut rt = start("player-tv", TV);
-    rt.update(|s, _| s.update = Some(live::updates::demo()));
+    rt.update(|s, _| s.update = Some(crate::demo::update()));
     settle(&mut rt);
     assert!(rt.state.dialog.is_none() && rt.state.update.as_ref().is_some_and(|update| update.show_startup_popup), "it waits until the film is over");
 }
@@ -509,7 +512,7 @@ fn a_new_version_can_be_read_about_and_installed_from_settings() {
     go_down_to(&mut rt, "update-install");
     go_down_to(&mut rt, "update-notes");
     press(&mut rt, &[Key::Enter]);
-    assert!(rt.state.dialog.as_ref().is_some_and(|dialog| dialog.note && dialog.message == "Everything is new."));
+    assert!(rt.state.dialog.as_ref().is_some_and(|dialog| dialog.is_note() && dialog.message == "Everything is new."));
     press(&mut rt, &[Key::Escape]);
     assert_eq!(focus(&mut rt), "update-notes");
     let ids = |rt: &Runtime<Bloom>| screens::settings::form(&rt.state).rows().into_iter().map(|row| row.id).collect::<Vec<_>>();
@@ -674,13 +677,13 @@ fn tv_search_needs_only_a_pad() {
     press(&mut rt, &[Key::Text("sal".into())]);
     assert_eq!(rt.state.search.query.text, "sal", "a real keyboard types from anywhere on the page");
     press(&mut rt, &[Key::Right, Key::Right]);
-    assert_eq!(focus(&mut rt), "search-shows-salt");
+    assert_eq!(focus(&mut rt), "search-shows~salt");
     press(&mut rt, &[Key::Left]);
     assert_eq!(focus(&mut rt), "key-clear", "back to the key that was used");
     press(&mut rt, &[Key::Right, Key::Enter]);
-    assert_eq!(rt.state.page, app::Page::Title(0));
+    assert_eq!(rt.state.page, app::Page::Title(id::Id::new("", "salt")));
     press(&mut rt, &[Key::Escape]);
-    assert_eq!((rt.state.page, focus(&mut rt).as_str()), (app::Page::Search, "search-shows-salt"));
+    assert_eq!((rt.state.page, focus(&mut rt).as_str()), (app::Page::Search, "search-shows~salt"));
 }
 
 #[test]
@@ -719,14 +722,14 @@ fn a_title_the_library_lacks_can_be_requested() {
     press(&mut rt, &[Key::Left, Key::Enter]);
     assert!(rt.state.request.is_none());
     assert_eq!(rt.state.library.titles[title].offer.as_ref().unwrap().status, "Pending");
-    assert_eq!(focus(&mut rt), format!("discover-trending-{}", rt.state.library.titles[title].id));
+    assert_eq!(focus(&mut rt), format!("discover-trending~{title}"));
 }
 
 #[test]
 fn a_category_opens_a_grid_and_back_returns_to_it() {
     let mut rt = start("discover-tv", TV);
     press(&mut rt, &[Key::Down, Key::Down, Key::Right, Key::Enter]);
-    assert_eq!(rt.state.page, app::Page::Browse(2, 1));
+    assert_eq!(rt.state.page, app::Page::Browse(id::Id::new("", "genres"), id::Id::new("", "mystery")));
     press(&mut rt, &[Key::Up, Key::Right, Key::Enter]);
     assert!(rt.state.browse.series);
     press(&mut rt, &[Key::Escape]);
@@ -782,7 +785,7 @@ fn choosing_a_rating_again_clears_it() {
     let rate = rt.state.menu.as_ref().unwrap().items.iter().position(|item| item.label == "Rate…").unwrap();
     press(&mut rt, &vec![Key::Down; rate]);
     press(&mut rt, &[Key::Enter, Key::Right, Key::Enter, Key::Down, Key::Enter]);
-    assert!(rt.state.dialog.is_none() && focus(&mut rt).starts_with("continue-"));
+    assert!(rt.state.dialog.is_none() && focus(&mut rt).starts_with("continue~"));
     assert!(rt.state.library.titles.iter().any(|t| t.own_rating == 2));
 }
 
@@ -905,7 +908,7 @@ fn back_to_episodes_opens_the_series_on_the_next_one() {
     rt.state.back = vec![app::Left::page(app::Page::Home, "hero-play")];
     press(&mut rt, &[Key::Right, Key::Enter]);
     assert_eq!(rt.state.page, app::Page::Title(title));
-    assert!(focus(&mut rt).starts_with("episode-"), "{}", focus(&mut rt));
+    assert!(focus(&mut rt).starts_with("episode~"), "{}", focus(&mut rt));
     press(&mut rt, &[Key::Escape]);
     assert_eq!(rt.state.page, app::Page::Home);
 }
@@ -930,7 +933,8 @@ fn a_long_text_on_a_tv_is_read_with_up_and_down() {
 fn page_keys_take_the_focus_along_on_a_tv() {
     let mut rt = start("library-tv", TV);
     rt.update(|s, tx| {
-        s.grid.found = screens::grid::Found { items: vec![Some(0); 500], letters: Vec::new() };
+        let first = s.library.titles.ids().next();
+        s.grid.found = screens::grid::Found { items: vec![first; 500], letters: Vec::new() };
         s.focus("grid-1".into(), tx);
     });
     settle(&mut rt);
@@ -950,8 +954,8 @@ fn page_keys_take_the_focus_along_on_a_tv() {
 fn the_artwork_behind_a_page_follows_once_the_focus_rests() {
     let mut rt = start("library-tv", TV);
     let behind = |rt: &Runtime<Bloom>| {
-        let title = screens::grid::title_at(&rt.state, &rt.state.focused).expect("a card has the focus");
-        rt.find(&format!("stage-{}", rt.state.library.titles[title].id)).is_some()
+        let title = screens::title_of(&rt.state, &rt.state.focused).expect("a card has the focus");
+        rt.find(&format!("stage-{title}")).is_some()
     };
     wait(&mut rt, 1);
     assert!(behind(&rt));

@@ -106,6 +106,9 @@ impl Colors {
     }
 }
 
+/// Around and behind video, in every theme.
+pub const BLACK: Color = Color::BLACK;
+
 /// On a white disc or button over a picture, in every theme.
 pub fn ink() -> Color { hex(0x17131f) }
 

@@ -3,10 +3,12 @@
 
 use crate::app::{Bloom, Page};
 use crate::icons;
-use crate::library::{Art, pixels};
+use crate::id::Id;
+use crate::library::{Art, Title, pixels};
+use crate::media::Stream;
 use crate::live::subtitles;
 use crate::nav::{Dir, Memory, Move, Row};
-use crate::theme::Colors;
+use crate::theme::{self, Colors};
 use crate::ui::Ui;
 use crate::ui::button::Button;
 use crate::ui::form::{Control, Form};
@@ -32,10 +34,13 @@ pub struct Segment { pub kind: SegmentKind, pub start: f64, pub end: f64 }
 pub struct Chapter { pub name: String, pub start: f64, pub still: Option<Art> }
 pub use crate::library::Track;
 
+/// One of several files of what plays, as the player names it.
+pub struct File { pub id: String, pub name: String }
+
 /// What is playing, as the controls show it.
 #[derive(Default)]
 pub struct Playing {
-    pub title: usize,
+    pub title: Id<Title>,
     /// Season, episode and its name; empty for a movie.
     pub line: String,
     pub position: f64, pub duration: f64, pub buffered: f64,
@@ -45,11 +50,9 @@ pub struct Playing {
     pub volume: i32, pub muted: bool,
     pub chapters: Vec<Chapter>,
     pub segments: Vec<Segment>,
-    pub audio: Vec<Track>, pub audio_at: usize,
-    pub subtitles: Vec<Track>, pub subtitle_at: Option<usize>,
-    pub versions: Vec<String>, pub version_at: usize,
-    /// What the player calls them.
-    pub audio_ids: Vec<i32>, pub subtitle_ids: Vec<i32>, pub version_ids: Vec<String>,
+    pub audio: Vec<Stream>, pub audio_at: usize,
+    pub subtitles: Vec<Stream>, pub subtitle_at: Option<usize>,
+    pub versions: Vec<File>, pub version_at: usize,
     /// The subtitles are part of the picture, so nothing about them can be changed.
     pub burned_in: bool,
     pub subtitle_delay: i32,
@@ -140,41 +143,12 @@ pub enum Command {
 
 impl Playing {
     /// Before the player says more.
-    pub fn opening(title: usize, line: &str) -> Self { Self { title, line: line.into(), waiting: Some("Opening…".into()), volume: 100, ..Self::default() } }
+    pub fn opening(title: Id<Title>, line: &str) -> Self { Self { title, line: line.into(), waiting: Some("Opening…".into()), volume: 100, ..Self::default() } }
 
     fn has_previews(&self) -> bool { self.preview_ms > 0 || !self.previews.is_empty() }
 
     pub fn segment(&self) -> Option<&Segment> { self.segments.iter().find(|segment| segment.start <= self.position && self.position < segment.end) }
-    fn chapter(&self) -> usize { self.chapters.iter().rposition(|chapter| chapter.start <= self.position).unwrap_or(0) }
-
-    pub fn apply(&mut self, command: Command) {
-        match command {
-            Command::TogglePause => self.paused ^= true,
-            Command::SeekBy(by) => self.position = (self.position + by).clamp(0.0, self.duration),
-            Command::SeekTo(to) => self.position = to.clamp(0.0, self.duration),
-            Command::Chapter(by) => {
-                // Back from well inside a chapter goes to its start, as on a disc.
-                let at = self.chapter();
-                let inside = by < 0 && self.chapters.get(at).is_some_and(|chapter| self.position - chapter.start > 3.0);
-                let to = if inside { at } else { at.saturating_add_signed(by) };
-                if let Some(chapter) = self.chapters.get(to) { self.position = chapter.start; }
-            }
-            Command::Skip => if let Some(end) = self.segment().map(|segment| segment.end) { self.position = end; },
-            Command::Volume(to) => (self.volume, self.muted) = (to.clamp(0, 200), false),
-            Command::VolumeBy(by) => (self.volume, self.muted) = ((self.volume + by).clamp(0, 200), false),
-            Command::ToggleMute => self.muted ^= true,
-            Command::Audio(at) => self.audio_at = at,
-            Command::Subtitle(at) => self.subtitle_at = at,
-            Command::Version(at) => self.version_at = at,
-            Command::SubtitleDelay(ms) => self.subtitle_delay = ms,
-            Command::Sleep(timer) => self.sleep = timer,
-            Command::CycleAudio => self.audio_at = (self.audio_at + 1) % self.audio.len().max(1),
-            Command::CycleSubtitle => self.subtitle_at = match self.subtitle_at { None => (!self.subtitles.is_empty()).then_some(0), Some(at) if at + 1 < self.subtitles.len() => Some(at + 1), Some(_) => None },
-            Command::ToggleStats => self.stats ^= true,
-            Command::ToggleDeband => self.deband ^= true,
-            Command::CycleSleep | Command::Next | Command::Previous | Command::Sync | Command::ResetTiming | Command::ToggleStyled | Command::StatsOnce | Command::StatsPage(_) | Command::Retry => {}
-        }
-    }
+    pub fn chapter(&self) -> usize { self.chapters.iter().rposition(|chapter| chapter.start <= self.position).unwrap_or(0) }
 }
 
 impl Player {
@@ -218,16 +192,6 @@ pub fn rows(app: &Bloom) -> Vec<Row> {
 
 fn chapter_key(at: usize) -> String { format!("chapter-{at}") }
 
-/// The end of the picture. Up Next or its like takes over.
-fn ended(s: &mut Bloom, tx: &mut Tx) -> bool {
-    if s.live.is_some() { return false; }
-    let Some(player) = s.player.as_ref().filter(|player| player.playing.position >= player.playing.duration) else { return false };
-    let title = player.playing.title;
-    if player.playing.extra { leave(s, tx); return true; }
-    crate::screens::after::open(s, title, false, tx);
-    true
-}
-
 /// Focus for the state the controls are in.
 fn settle_focus(s: &mut Bloom, tx: &mut Tx) {
     let rows = rows(s);
@@ -236,7 +200,7 @@ fn settle_focus(s: &mut Bloom, tx: &mut Tx) {
     if let Some(key) = main { s.focus(key, tx); }
 }
 
-/// Sends a command. Without a real player it changes what is shown.
+/// Sends a command.
 pub fn send(s: &mut Bloom, command: Command, tx: &mut Tx) {
     let Some(player) = &mut s.player else { return };
     if command == Command::Skip { player.overlay.skipped = player.playing.segment().map(|segment| segment.start); }
@@ -245,7 +209,7 @@ pub fn send(s: &mut Bloom, command: Command, tx: &mut Tx) {
         Command::ResetTiming => subtitles::reset(s, tx),
         _ => {}
     }
-    if !crate::live::engine::send(s, command) && let Some(player) = &mut s.player { player.playing.apply(command); }
+    crate::live::engine::send(s, command);
     let Some(player) = &mut s.player else { return };
     if matches!(command, Command::Volume(_) | Command::VolumeBy(_) | Command::ToggleMute) {
         player.overlay.volume_until = tx.clock() + SEEKING;
@@ -272,7 +236,7 @@ fn hide(s: &mut Bloom, tx: &mut Tx) {
 
 /// Offers to skip what just began, for as long as the settings say, and says which track is on now.
 fn follow(s: &mut Bloom, clock: f64, tx: &mut Tx) -> bool {
-    let Some(player) = &mut s.player else { return false };
+    let Some(player) = &mut s.visit.player else { return false };
     let (overlay, playing) = (&mut player.overlay, &player.playing);
     let segment = playing.segment().map(|segment| segment.start);
     let mut changed = false;
@@ -300,7 +264,6 @@ fn cycle(s: &mut Bloom, subtitles: bool, tx: &mut Tx) {
 }
 
 pub fn poll(s: &mut Bloom, clock: f64, tx: &mut Tx) -> bool {
-    if s.page == Page::Player && ended(s, tx) { return true; }
     let changed = follow(s, clock, tx);
     let Some(player) = &s.player else { return false };
     if s.menu.is_some() || s.dialog.is_some() { return false; }
@@ -408,7 +371,7 @@ pub fn works_unseen(action: Action) -> bool {
 
 fn say_track(s: &mut Bloom, subtitles: bool, tx: &mut Tx) {
     let Some(p) = s.player.as_ref().map(|player| &player.playing) else { return };
-    let name = if subtitles { p.subtitle_at.and_then(|at| p.subtitles.get(at)).map_or("Off", |track| track.name.as_str()) } else { p.audio.get(p.audio_at).map_or("", |track| track.name.as_str()) };
+    let name = if subtitles { p.subtitle_at.and_then(|at| p.subtitles.get(at)).map_or("Off", |stream| stream.track.name.as_str()) } else { p.audio.get(p.audio_at).map_or("", |stream| stream.track.name.as_str()) };
     let message = format!("{}: {name}", if subtitles { "Subtitles" } else { "Audio" });
     s.toast(&message, tx);
 }
@@ -446,7 +409,7 @@ pub fn tracks(s: &mut Bloom, subtitles: bool, tx: &mut Tx) {
     let label = |track: &Track| if track.detail.is_empty() { track.name.clone() } else { format!("{} · {}", track.name, track.detail) };
     let mut items: Vec<Item> = Vec::new();
     if subtitles { items.push(Item::new("Off", |s: &mut Bloom, tx: &mut Tx| send(s, Command::Subtitle(None), tx)).checked(p.subtitle_at.is_none())); }
-    for (at, track) in if subtitles { &p.subtitles } else { &p.audio }.iter().enumerate() {
+    for (at, Stream { track, .. }) in if subtitles { &p.subtitles } else { &p.audio }.iter().enumerate() {
         let on = if subtitles { p.subtitle_at == Some(at) } else { p.audio_at == at };
         items.push(Item::new(label(track), move |s: &mut Bloom, tx: &mut Tx| send(s, if subtitles { Command::Subtitle(Some(at)) } else { Command::Audio(at) }, tx)).checked(on));
     }
@@ -514,16 +477,6 @@ fn finding(form: &mut Form<'_>, search: &Search) {
     }
 }
 
-/// What a search finds without a server.
-pub fn demo_search(search: &mut Search) {
-    let result = |id: &str, title: &str, format: &str, score, downloads| SubtitleSearchResult { id: id.into(), title: title.into(), provider: "OpenSubtitles".into(), format: format.into(), score, downloads, language: search.language.into(), ..Default::default() };
-    let results = vec![
-        SubtitleSearchResult { hash_match: true, ..result("1", "S01E01.2160p.WEB-DL.DV.H.265", "srt", 9.4, 48_210) }, SubtitleSearchResult { hearing_impaired: true, ..result("2", "S01E01.1080p.BluRay.x264", "srt", 8.1, 12_904) },
-        result("3", "S01E01.1080p.WEB.H264", "ass", 7.7, 3_051), SubtitleSearchResult { machine_translated: true, ..result("4", "S01E01.720p.HDTV", "srt", 3.2, 118) },
-    ];
-    (search.results, search.state) = (results, Looking::Done);
-}
-
 /// Everything that is not on the bar.
 pub fn form(app: &Bloom) -> Form<'_> {
     let mut form = Form::new(&app.config);
@@ -531,7 +484,7 @@ pub fn form(app: &Bloom) -> Form<'_> {
     if p.search.open { finding(&mut form, &p.search); return form; }
     let set = |make: fn(usize) -> Command| Rc::new(move |s: &mut Bloom, at: usize, tx: &mut Tx| send(s, make(at), tx));
     form.group("Playback");
-    if p.versions.len() > 1 { form.add("play-version", "Version", "", Control::Choice { options: p.versions.clone(), at: Some(p.version_at), set: set(Command::Version) }); }
+    if p.versions.len() > 1 { form.add("play-version", "Version", "", Control::Choice { options: p.versions.iter().map(|file| file.name.clone()).collect(), at: Some(p.version_at), set: set(Command::Version) }); }
     form.add("play-volume", "Volume", "", Control::Number { value: p.volume, min: 0, max: 200, step: 5, shown: if p.muted { "Muted".into() } else { format!("{}%", p.volume) },
         set: Rc::new(|s, value, tx| send(s, Command::Volume(value), tx)) });
     let (choices, options, at) = crate::screens::settings::outputs(app);
@@ -597,7 +550,7 @@ pub fn view(app: &Bloom, u: &Ui) -> El {
     let up = player.is_up();
     let full = up && !player.overlay.seek_only;
 
-    let picture = el().key("player-surface").role("video").label(title.name.as_str()).absolute(0.0, 0.0).w_full().h_full().fill(if app.controls.is_open() { rune::Color::BLACK.alpha(0.0) } else { rune::Color::BLACK }).focusable(true).no_focus_ring()
+    let picture = el().key("player-surface").role("video").label(title.name.as_str()).absolute(0.0, 0.0).w_full().h_full().fill(if app.controls.is_open() { theme::BLACK.alpha(0.0) } else { theme::BLACK }).focusable(true).no_focus_ring()
         .on_focus_change(|s: &mut Bloom, on, _| s.on_focus("player-surface", on))
         .on_press_tx(|s: &mut Bloom, tx: &mut Tx| toggle(s, tx)).on_double_press_tx(crate::live::controls::toggle_full_screen)
         .on_wheel(|s: &mut Bloom, wheel: WheelEvent, tx: &mut Tx| {
@@ -697,8 +650,8 @@ fn bottom(app: &Bloom, u: &Ui, player: &Player, full: bool) -> El {
             let main = key == "player-pause";
             let size = m.px(match (m.is_desktop(), main) { (true, _) => 38.0, (false, true) => 104.0, (false, false) => 80.0 });
             let detail = match key {
-                "player-subtitles" => Some(p.subtitle_at.and_then(|at| p.subtitles.get(at)).map_or("Off", |track| track.name.as_str())),
-                "player-audio" => p.audio.get(p.audio_at).map(|track| track.name.as_str()),
+                "player-subtitles" => Some(p.subtitle_at.and_then(|at| p.subtitles.get(at)).map_or("Off", |stream| stream.track.name.as_str())),
+                "player-audio" => p.audio.get(p.audio_at).map(|stream| stream.track.name.as_str()),
                 _ => None,
             };
             let button = match detail.filter(|_| !m.is_desktop()) {
@@ -848,30 +801,4 @@ fn panel(app: &Bloom, u: &Ui) -> El {
     let panel = col().key("player-panel").role("dialog").label("Playback settings").hit().size(w, h).pin(None, None, Some(inset), Some(bottom)).radius(m.radius_panel).fill(shade(c, 0.9)).border(1.0, c.border)
         .px(m.space_l).pt(m.space_l).gap(m.space_m).child(head).child(el().w_full().grow(1.0).min_h(0.0).child(list));
     el().key("player-panel-veil").absolute(0.0, 0.0).w_full().h_full().hit().on_press_tx(|s: &mut Bloom, tx: &mut Tx| close_panel(s, tx)).child(panel)
-}
-
-/// Something to look at without a server: an episode partway through.
-pub fn demo(app: &Bloom, title: usize) -> Player {
-    let detail = app.library.details.get(&title);
-    let season = detail.and_then(|detail| detail.seasons.get(detail.opening_season()));
-    let episode = season.and_then(|season| season.episodes.first());
-    let line = season.zip(episode).map_or_else(String::new, |(season, episode)| format!("S{} E{} · {}", season.number, episode.number, episode.name));
-    let track = |name: &str, detail: &str| Track { name: name.into(), detail: detail.into() };
-    let duration = 1445.0;
-    let names = ["Prologue", "Opening", "Part A", "Part B", "Ending", "Preview"];
-    let starts = [0.0, 62.0, 152.0, 702.0, 1310.0, 1400.0];
-    Player {
-        playing: Playing {
-            title, line, position: 768.0, duration, buffered: 960.0, paused: false, waiting: None, volume: 100, muted: false,
-            chapters: names.iter().zip(starts).map(|(name, start)| Chapter { name: (*name).into(), start, still: None }).collect(),
-            segments: vec![Segment { kind: SegmentKind::Intro, start: 62.0, end: 152.0 }, Segment { kind: SegmentKind::Credits, start: 1310.0, end: 1400.0 }],
-            audio: vec![track("Japanese", "FLAC 5.1"), track("English", "E-AC-3 5.1"), track("Commentary", "AAC stereo")], audio_at: 0,
-            subtitles: vec![track("English", "ASS"), track("English, signs", "ASS, forced"), track("Spanish", "SRT")], subtitle_at: Some(0),
-            versions: vec!["4K · Dolby Vision".into(), "1080p".into()], version_at: 0, subtitle_delay: 0, timing: Timing { available: true, status: "Your server listens to the speech and works out the timing".into(), ..Timing::default() }, can_search: true,
-            sleep: SleepTimer::Off, sleep_left: String::new(), has_previous: false, has_next: true, shuffling: false, extra: false, stats: false, deband: false,
-            previews: season.map(|season| season.episodes.iter().filter_map(|episode| pixels(&episode.still).cloned()).collect()).unwrap_or_default(),
-            started: true, ..Playing::default()
-        },
-        overlay: Overlay::default(),
-    }
 }

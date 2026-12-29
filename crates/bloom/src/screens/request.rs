@@ -2,7 +2,8 @@
 
 use crate::app::Bloom;
 use crate::icons;
-use crate::library::{Kind, pixels};
+use crate::id::Id;
+use crate::library::{Kind, Title, pixels};
 use crate::live::requests::{self, Keep};
 use crate::nav::Row;
 use crate::ui::Ui;
@@ -34,7 +35,7 @@ pub struct Options {
 }
 
 pub struct Request {
-    pub title: usize, pub opener: String,
+    pub title: Id<Title>, pub opener: String,
     /// `None` while the server is being asked.
     pub options: Option<Options>,
     pub all_seasons: bool, pub chosen: BTreeSet<u32>,
@@ -51,21 +52,10 @@ impl Request {
     }
 }
 
-pub fn open(s: &mut Bloom, title: usize, tx: &mut Tx) {
-    if s.live.is_some() {
-        s.request = Some(Request { title, opener: s.focused.clone(), options: None, all_seasons: true, chosen: BTreeSet::new(), busy: false, said: None, sent: false });
-        s.focus("request-close".into(), tx);
-        return requests::prepare(s);
-    }
-    let series = s.library.titles[title].kind == Kind::Series;
-    let asked = s.library.titles[title].offer.as_ref().is_some_and(|offer| !offer.status.is_empty());
-    let options = Options {
-        seasons: if series { vec![2, 3] } else { Vec::new() }, covered: if series { vec![1] } else { Vec::new() }, only_missing: true, watchlist: Some(false), following: asked.then_some(false),
-        refused: asked.then(|| "This title has already been requested.".to_owned()), ..Options::default()
-    };
-    s.request = Some(Request { title, opener: s.focused.clone(), options: Some(options), all_seasons: true, chosen: BTreeSet::new(), busy: false, said: None, sent: false });
-    let first = rows(s).last().and_then(|row| row.keys.first().cloned()).unwrap_or_default();
-    s.focus(first, tx);
+pub fn open(s: &mut Bloom, title: Id<Title>, tx: &mut Tx) {
+    s.request = Some(Request { title, opener: s.focused.clone(), options: None, all_seasons: true, chosen: BTreeSet::new(), busy: false, said: None, sent: false });
+    s.focus("request-close".into(), tx);
+    requests::prepare(s, tx);
 }
 
 /// The choices are here: focus goes to the button that asks for the title, unless it moved.
@@ -78,12 +68,7 @@ pub fn ready(s: &mut Bloom, tx: &mut Tx) {
 pub fn close(s: &mut Bloom, tx: &mut Tx) { if let Some(request) = s.request.take() { s.focus(request.opener, tx); } }
 
 fn send(s: &mut Bloom, tx: &mut Tx) {
-    let Some(request) = s.request.as_mut().filter(|request| request.ready()) else { return };
-    if s.live.is_some() { return requests::send(s); }
-    let title = request.title;
-    if let Some(offer) = &mut s.library.titles[title].offer { offer.status = "Pending".into(); }
-    close(s, tx);
-    s.toast("Request sent. It's waiting for approval.", tx);
+    if s.request.as_ref().is_some_and(Request::ready) { requests::send(s, tx); }
 }
 
 fn form(app: &Bloom) -> Form<'_> {

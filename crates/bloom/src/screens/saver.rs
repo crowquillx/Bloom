@@ -34,7 +34,7 @@ pub fn open(s: &mut Bloom, tx: &mut Tx) {
     crate::live::engine::give_display_back(s);
     s.saver_titles.clear();
     tx.wake_at(s.clock);
-    if s.live.is_none() || s.config.screensaver_mode() == ScreensaverMode::Black { return; }
+    if s.config.screensaver_mode() == ScreensaverMode::Black { return; }
     // Until they come, and when they don't, what Bloom already showed has to do.
     s.ask("saver", |reader| reader.library.active()?.screensaver_items(Some(HANDFUL)), |s, _, found| if let Ok(items) = found { s.saver_titles = items.iter().map(crate::live::convert::title).collect(); });
 }
@@ -127,7 +127,7 @@ mod tests {
     #[test]
     fn every_title_gets_its_turn() {
         for count in [1, 7, 10, 70, 80] {
-            let titles: Vec<Title> = (0..count).map(|n| Title { id: n.to_string(), ..Title::default() }).collect();
+            let titles: Vec<Title> = (0..count).map(|n| Title { id: crate::id::Id::new("", &n.to_string()), ..Title::default() }).collect();
             let titles: Vec<&Title> = titles.iter().collect();
             let shown: HashSet<_> = (0..count * 7).map(|turn| &pick(&titles, turn).id).collect();
             assert_eq!(shown.len(), count);

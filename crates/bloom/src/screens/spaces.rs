@@ -91,7 +91,7 @@ fn detail(app: &Bloom, form: &mut Form<'_>, space: &SpaceSummary) {
     let at = app.workspace.spaces.iter().position(|known| known.id == space.id).unwrap_or(0);
     let id = || space.id.clone();
     form.group("This space");
-    if !space.active { let id = id(); form.button("space-switch", "Switch to this space", "", "Switch", move |s, _| account::switch(s, id.clone())); }
+    if !space.active { let id = id(); form.button("space-switch", "Switch to this space", "", "Switch", move |s, tx| account::switch(s, id.clone(), tx)); }
     let (own, name) = (id(), space.name.clone());
     form.button("space-rename", "Name", "", space.name.as_str(), move |s, tx| {
         let id = own.clone();
@@ -222,22 +222,4 @@ pub fn follow(s: &mut Bloom, tx: &mut Tx) {
     if s.page != Page::Settings || s.settings.section != Section::Spaces || !s.on_page() || super::settings::from_rail(&s.focused).is_some() { return; }
     let rows = s.rows();
     if !rows.iter().any(|row| row.keys.contains(&s.focused)) { s.enter_content(tx); }
-}
-
-/// Two servers in one space, and one of them alone in another.
-pub fn demo() -> bloom_profiles::WorkspaceState {
-    let account = |id: &str, name: &str, server: &str, kind: &'static str, live| ConnectionSummary {
-        connection_id: id.into(), label: format!("{name} · {server}"), account_label: name.into(), server_label: server.into(), provider_name: kind, base_url: format!("https://{server}"), live,
-    };
-    let source = |id: &str, connection: &ConnectionSummary, is_default| MemberSummary { member: bloom_profiles::Member { id: id.into(), ..bloom_profiles::Member::new(connection.connection_id.as_str()) }, label: connection.label.clone(), is_default, connection: connection.clone() };
-    let connections = vec![account("c1", "lina", "media.home.arpa", "Jellyfin", true), account("c2", "lina", "silo.home.arpa", "Silo", false), account("c3", "kids", "media.home.arpa", "Jellyfin", false)];
-    let both = vec![source("m1", &connections[0], true), source("m2", &connections[1], false)];
-    let one = vec![source("m3", &connections[2], true)];
-    bloom_profiles::WorkspaceState {
-        spaces: vec![
-            SpaceSummary { id: "s1".into(), name: "Living room".into(), merged: true, active: true, members: both, summary: String::new(), detail: "2 sources: lina · media.home.arpa, lina · silo.home.arpa".into() },
-            SpaceSummary { id: "s2".into(), name: "Kids".into(), merged: false, active: false, members: one, summary: String::new(), detail: "kids · media.home.arpa".into() },
-        ],
-        connections, active_space_id: "s1".into(), active_space_name: "Living room".into(), merged: false, active_connection_id: "c1".into(), switching: false, adding: false,
-    }
 }

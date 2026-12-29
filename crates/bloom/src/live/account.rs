@@ -2,6 +2,8 @@
 
 use super::pages;
 use crate::app::{Bloom, Can, Page, Shuffles};
+use crate::demo;
+use crate::screens::onboarding;
 use crate::screens::account::{Device, Devices};
 use crate::screens::onboarding::{Code, Found, Gate, Onboarding, Profile, ServerKind, Step};
 use crate::screens::session::{Account, Space};
@@ -66,7 +68,8 @@ fn work(s: &mut Bloom, run: impl FnOnce(&super::Reader) -> super::Result<SignIn>
 }
 
 /// Finds out what answers at the typed address, and how to sign in there.
-pub fn check_address(s: &mut Bloom) {
+pub fn check_address(s: &mut Bloom, tx: &mut Tx) {
+    if s.live.is_none() { return onboarding::go_on(s, tx); }
     let Some(setup) = &mut s.onboarding else { return };
     (setup.busy, setup.problem) = (true, String::new());
     let (choice, address) = (kind(setup.server), tidy(&setup.address.text));
@@ -87,7 +90,8 @@ pub fn check_address(s: &mut Bloom) {
     });
 }
 
-pub fn sign_in(s: &mut Bloom) {
+pub fn sign_in(s: &mut Bloom, tx: &mut Tx) {
+    if s.live.is_none() { return onboarding::go_on(s, tx); }
     let Some(setup) = &mut s.onboarding else { return };
     let (address, username, password) = (tidy(&setup.address.text), setup.username.text.trim().to_owned(), Secret::from(setup.password.text.as_str()));
     work(s, move |reader| reader.auth.sign_in(&address, &username, &password));
@@ -107,6 +111,7 @@ pub fn enter_pin(s: &mut Bloom) {
 
 /// A code to approve on another device, instead of typing a password with a remote.
 pub fn start_code(s: &mut Bloom) {
+    if s.live.is_none() { return; }
     let Some(setup) = &mut s.onboarding else { return };
     (setup.gate, setup.code, setup.problem) = (Gate::Code, Code::default(), String::new());
     let address = tidy(&setup.address.text);
@@ -183,14 +188,16 @@ pub fn happened(s: &mut Bloom, event: &AuthEvent, tx: &mut Tx) {
 pub fn switched(s: &mut Bloom, event: &WorkspaceEvent, tx: &mut Tx) {
     if let WorkspaceEvent::SwitchFailed(error) = event { return s.toast(&error.user_message(), tx); }
     // Not when Bloom starts or someone signs in.
-    let before = std::mem::take(&mut s.workspace.active_space_name);
-    let chosen = !before.is_empty() && s.onboarding.is_none();
+    let choosing = s.onboarding.is_none();
     super::requests::viewer_changed(s);
     pages::forget(s, tx);
     // A saved space opened instead of signing in again.
     s.onboarding.take_if(|setup| setup.adding);
     shown(s);
-    if chosen && s.workspace.active_space_name != before { s.toast(&format!("Switched to {}", s.workspace.active_space_name), tx); }
+    // The screen may have had the new name before this was told, so it cannot say where Bloom was.
+    let now = s.workspace.active_space_name.clone();
+    let before = s.live.as_mut().map(|live| std::mem::replace(&mut live.space, now.clone())).unwrap_or_default();
+    if choosing && !before.is_empty() && now != before { s.toast(&format!("Switched to {now}"), tx); }
     pages::load(s, Page::Home);
     what(s);
     s.enter_page(tx);
@@ -211,6 +218,7 @@ pub fn shown(s: &mut Bloom) -> bool {
     if before.1 != now.1 { s.badges = live.badges.state().get(); s.abilities.poster_badges = s.badges.available; }
     if before.0 != now.0 {
         s.workspace = live.reader.workspace.state().get();
+        if live.space.is_empty() { live.space.clone_from(&s.workspace.active_space_name); }
         let state = &s.workspace;
         s.spaces = state.spaces.iter().map(|space| Space { name: space.name.clone(), sources: space.detail.clone(), id: space.id.clone() }).collect();
         s.space = state.spaces.iter().position(|space| space.active).unwrap_or(0);
@@ -252,7 +260,8 @@ fn what(s: &mut Bloom) {
 }
 
 /// Another space.
-pub fn switch(s: &mut Bloom, space: String) {
+pub fn switch(s: &mut Bloom, space: String, tx: &mut Tx) {
+    if s.live.is_none() { return demo::switch(s, &space, tx); }
     s.ask("sign-in", move |reader| Ok(reader.workspace.switch(&space)), |s, tx, result| match result {
         Ok(Ok(SignIn::Done)) | Ok(Err(WorkspaceError::Superseded)) | Err(_) => {}
         Ok(Ok(step)) => { ask_again(s, tx); if let Some(setup) = &mut s.onboarding { setup.required = false; } show(s, step, tx); }
@@ -263,6 +272,7 @@ pub fn switch(s: &mut Bloom, space: String) {
 /// Leaves the session for a while, to sign in to another account. It joins `space`, or gets one
 /// of its own.
 pub fn begin_adding(s: &mut Bloom, space: Option<String>) {
+    if s.live.is_none() { return demo::find_servers(s); }
     s.ask("adding", move |reader| { reader.workspace.begin_add(space.as_deref()); Ok(()) }, |_, _, _| {});
 }
 
@@ -270,7 +280,10 @@ pub fn stop_adding(s: &mut Bloom) {
     s.ask("adding", |reader| Ok(reader.workspace.cancel_add()), |s, tx, result| if let Ok(Err(error)) = result && !matches!(error, WorkspaceError::Superseded) { s.toast(&error.user_message(), tx); });
 }
 
-pub fn sign_out(s: &mut Bloom) { s.ask("sign-in", |reader| { reader.workspace.sign_out(); Ok(()) }, |_, _, _| {}); }
+pub fn sign_out(s: &mut Bloom, tx: &mut Tx) {
+    if s.live.is_none() { return onboarding::add_server(s, tx); }
+    s.ask("sign-in", |reader| { reader.workspace.sign_out(); Ok(()) }, |_, _, _| {});
+}
 
 /// Forgets a saved account for good.
 pub fn remove(s: &mut Bloom, connection: String) {
@@ -318,7 +331,7 @@ pub fn revoke(s: &mut Bloom, id: Option<String>) {
         Ok((left, devices.can_revoke_others()))
     }, |s, tx, result| match result {
         Ok((Some(left), can_revoke)) => list_devices(s, left, can_revoke),
-        Ok((None, _)) => sign_out(s),
+        Ok((None, _)) => sign_out(s, tx),
         Err(error) => { s.toast(error.user_message(), tx); s.load(Page::Devices, tx); }
     });
 }

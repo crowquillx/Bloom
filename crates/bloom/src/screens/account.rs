@@ -4,7 +4,9 @@
 use super::card_with;
 use crate::app::Bloom;
 use crate::icons;
-use crate::library::Library;
+use crate::id::Id;
+use crate::keys::Key;
+use crate::library::{Library, Title};
 use crate::live::{self, pages, writes};
 use crate::nav::Row;
 use crate::ui::Ui;
@@ -14,12 +16,12 @@ use crate::ui::menu::{At, Item, Menu};
 use crate::ui::page;
 use rune::{El, Tx, col, el, row};
 use std::cell::Cell;
-use std::collections::BTreeSet;
+use std::collections::HashSet;
 
 /// One thing that was watched, newest first.
 pub struct Watched {
-    /// Into the library's titles: the movie, or the episode's series.
-    pub title: usize,
+    /// The movie, or the episode's series.
+    pub title: Id<Title>,
     /// "S2 E4 · Low Water".
     pub episode: String,
 }
@@ -54,7 +56,7 @@ pub struct Devices {
 #[derive(Default)]
 pub struct Taste {
     /// Titles that are favorites already count as picked.
-    pub items: Vec<usize>, pub picked: BTreeSet<usize>,
+    pub items: Vec<Id<Title>>, pub picked: HashSet<Id<Title>>,
     /// Where the server's list goes on.
     pub more: Option<String>, pub reading_on: bool, pub near_end: Cell<bool>,
     /// Opened from Settings rather than Home's invitation.
@@ -70,21 +72,6 @@ impl Taste {
     fn liked(&self, library: &Library) -> usize { self.picked.len() + self.items.iter().filter(|&&at| library.titles[at].favorite && !self.picked.contains(&at)).count() }
 }
 
-/// A saved library has no history or devices of its own.
-pub fn demo(s: &mut Bloom) {
-    let owned: Vec<usize> = (0..s.library.titles.len()).filter(|&at| s.library.titles[at].offer.is_none() && s.library.titles[at].poster.is_some()).collect();
-    let seen = |at: &&usize| { let t = &s.library.titles[**at]; t.watched || t.progress > 0.0 || !t.episode.is_empty() };
-    let items = owned.iter().filter(seen).chain(owned.iter().skip(5).step_by(3)).take(40).map(|&title| Watched { title, episode: s.library.titles[title].episode.clone() }).collect();
-    s.history = History { items, more: true, removable: true, ..History::default() };
-    let device = |id: &str, name: &str, detail: &str, current| Device { id: id.into(), name: name.into(), detail: detail.into(), current };
-    s.devices = Devices { can_revoke: true, all_at_once: true, known: None, list: vec![
-        device("this", "Living room", "Bloom · Active now", true), device("phone", "Phone", "Silo for Android · Active 2 hours ago", false),
-        device("web", "Firefox on Linux", "Silo web · Active yesterday", false), device("old", "Bedroom TV", "Bloom · Active 3 weeks ago", false),
-    ] };
-    s.spaces = super::session::demo();
-    s.taste = Taste { items: owned, ..Taste::default() };
-}
-
 fn watch(key: &str) -> impl Fn(&mut Bloom, bool, &mut Tx) + 'static {
     let key = key.to_owned();
     move |s, on, _| s.on_focus(&key, on)
@@ -92,9 +79,9 @@ fn watch(key: &str) -> impl Fn(&mut Bloom, bool, &mut Tx) + 'static {
 
 // History
 
-fn history_key(at: usize) -> String { format!("history-{at}") }
+fn history_key(at: usize) -> String { Key::History(at).to_string() }
 
-fn history_at(key: &str) -> Option<usize> { key.strip_prefix("history-")?.parse().ok() }
+fn history_at(key: &str) -> Option<usize> { if let Key::History(at) = Key::read(key) { Some(at) } else { None } }
 
 /// The list goes on by itself, unless there is nothing to scroll or the server failed.
 fn asks_for_more(history: &History) -> bool { history.more && (history.stuck || history.items.is_empty()) }
@@ -136,7 +123,7 @@ pub fn history_view(app: &Bloom, u: &Ui) -> El {
     let header = page::header(u, "Watch history", &app.account.name, None);
     let first = app.history.items.is_empty() || !matches!(app.reading.get(&app.page), Some(page::Reading::Busy));
     if first && let Some(waiting) = page::waiting(app, u, "Loading your history…", "Couldn't load your history") { return page::plain(u, None, header, waiting); }
-    let more = asks_for_more(&app.history).then(|| Button::new("history-more", if app.history.stuck { "Try again" } else { "Look further back" }).build(u, |s: &mut Bloom, _: &mut Tx| if s.live.is_some() { pages::history(s, true); }).on_focus_change(watch("history-more")));
+    let more = asks_for_more(&app.history).then(|| Button::new("history-more", if app.history.stuck { "Try again" } else { "Look further back" }).build(u, |s: &mut Bloom, _: &mut Tx| pages::history(s, true)).on_focus_change(watch("history-more")));
     if items.is_empty() {
         let text = if app.history.more { "The latest things you watched aren't movies or series. Older ones may be." } else { "Movies and episodes you watch show up here." };
         return page::plain(u, None, header, col().w_full().h_full().justify_center().child(u.state_message(icons::HISTORY, "Nothing here yet", text, more)));
@@ -149,7 +136,7 @@ pub fn history_view(app: &Bloom, u: &Ui) -> El {
         card_with(app, u, history_key(at), watched.title, false, Some(width), Some(subtitle))
     });
     let body = col().absolute(0.0, 0.0).w_full().h_full().child(el().w_full().grow(1.0).min_h(0.0).child(grid)).children(more.map(|more| row().w_full().justify_center().pt(u.m.space_s).pb(u.m.page_bottom).child(more)));
-    page::plain(u, focused.map(|t| (t.id.as_str(), &t.backdrop)), header, body)
+    page::plain(u, focused.map(|t| (t.id.tag(), &t.backdrop)), header, body)
 }
 
 // Devices
@@ -231,8 +218,8 @@ fn taste_done(s: &mut Bloom, tx: &mut Tx) {
     let need = PICKS.saturating_sub(s.taste.liked(&s.library));
     if need > 0 { return s.toast(&format!("Pick {need} more first"), tx); }
     let count = s.taste.picked.len();
-    let picked: Vec<usize> = s.taste.picked.iter().copied().collect();
-    let new: Vec<usize> = picked.iter().copied().filter(|&at| !std::mem::replace(&mut s.library.titles[at].favorite, true)).collect();
+    let picked: Vec<Id<Title>> = s.taste.items.iter().copied().filter(|title| s.taste.picked.contains(title)).collect();
+    let new: Vec<Id<Title>> = picked.iter().copied().filter(|&at| !std::mem::replace(&mut s.library.titles[at].favorite, true)).collect();
     // Favorites from before need no sending; Home still has its answer.
     if picked.is_empty() { writes::taste_later(s); } else { writes::taste(s, &picked, new); }
     s.taste.picked.clear();

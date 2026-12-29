@@ -2,7 +2,8 @@
 
 use crate::app::{Bloom, Page};
 use crate::icons;
-use crate::library::Kind;
+use crate::id::Id;
+use crate::library::{Kind, View};
 use crate::live::account;
 use crate::screens::libraries;
 use crate::ui::chrome;
@@ -17,16 +18,15 @@ pub static RESTART: AtomicBool = AtomicBool::new(false);
 
 /// One server account, or several browsed together.
 #[derive(Default)]
-pub struct Space { pub name: String, pub sources: String, /// How the settings know it.
-    pub id: String }
+pub struct Space {
+    pub name: String, pub sources: String,
+    /// How the settings know it.
+    pub id: String,
+}
 
 /// Who is signed in, and where.
 #[derive(Default)]
 pub struct Account { pub name: String, pub server: String, pub kind: String }
-
-pub fn demo() -> Vec<Space> {
-    [("Living room", "Jellyfin and Silo"), ("Kids", "Jellyfin")].map(|(name, sources)| Space { name: name.into(), sources: sources.into(), ..Space::default() }).into()
-}
 
 fn below(key: &str) -> At { At::Below(key.to_owned()) }
 
@@ -35,7 +35,8 @@ fn power_key(s: &Bloom) -> &'static str { if s.is_desktop() { "nav-space" } else
 
 pub fn space_menu(s: &mut Bloom, tx: &mut Tx) {
     let spaces = s.spaces.iter().enumerate().map(|(at, space)| {
-        Item::new(space.name.as_str(), move |s: &mut Bloom, tx: &mut Tx| if s.space != at { if s.live.is_some() { let to = s.spaces[at].id.clone(); return account::switch(s, to); } s.space = at; let said = format!("Switched to {}", s.spaces[at].name); s.toast(&said, tx); })
+        let id = space.id.clone();
+        Item::new(space.name.as_str(), move |s: &mut Bloom, tx: &mut Tx| if s.space != at { account::switch(s, id.clone(), tx); })
             .detail(space.sources.as_str()).icon(icons::GROUP).checked(s.space == at)
     });
     let items = spaces.chain([
@@ -47,7 +48,7 @@ pub fn space_menu(s: &mut Bloom, tx: &mut Tx) {
 }
 
 pub fn sign_out(s: &mut Bloom, tx: &mut Tx) {
-    let dialog = Dialog::confirm("Sign out?", "You need your server address and password to sign in again.", "Sign out", &s.focused.clone(), |s: &mut Bloom, tx: &mut Tx| if s.live.is_some() { account::sign_out(s); } else { crate::screens::onboarding::add_server(s, tx); }).destructive();
+    let dialog = Dialog::confirm("Sign out?", "You need your server address and password to sign in again.", "Sign out", &s.focused.clone(), account::sign_out).destructive();
     s.open_dialog(dialog, tx);
 }
 
@@ -74,7 +75,7 @@ pub fn power_menu(s: &mut Bloom, tx: &mut Tx) {
 /// With more than one library of a kind, its tab asks which one.
 pub fn choose_library(s: &mut Bloom, page: Page, tx: &mut Tx) {
     let kind = match page { Page::Movies => Kind::Movie, Page::Series => Kind::Series, _ => return s.open(page, tx) };
-    let views: Vec<usize> = (0..s.library.views.len()).filter(|&at| s.library.views[at].kind == kind).collect();
+    let views: Vec<&View> = s.library.views.iter().filter(|view| view.kind == kind).collect();
     if views.len() < 2 { return s.open(page, tx); }
     // A library is counted when it is first opened.
     let titles = |n: usize| match n { 0 => String::new(), 1 => "1 title".to_owned(), n => format!("{n} titles") };
@@ -83,22 +84,22 @@ pub fn choose_library(s: &mut Bloom, page: Page, tx: &mut Tx) {
     let all = if kind == Kind::Movie { "All movies" } else { "All series" };
     let mut items = Vec::new();
     let mut from: Option<&str> = None;
-    for &at in &views {
-        let view = &s.library.views[at];
-        if from != Some(&view.connection) {
-            from = Some(&view.connection);
-            let own: Vec<usize> = views.iter().copied().filter(|&at| s.library.views[at].connection == view.connection).collect();
+    for &view in &views {
+        let (id, connection) = (view.id, view.id.connection());
+        if from != Some(connection) {
+            from = Some(connection);
+            let own: Vec<&View> = views.iter().copied().filter(|view| view.id.connection() == connection).collect();
             // Servers stay apart: each has its own list of everything.
-            let (page, source) = if s.workspace.merged { (Page::Combined(at), s.sources.get(&view.connection).cloned().unwrap_or_default()) } else { (page, String::new()) };
-            let total = own.iter().map(|&at| s.library.views[at].total).collect::<Vec<_>>();
+            let (page, source) = if s.workspace.merged { (Page::Combined(id), s.sources.get(connection).cloned().unwrap_or_default()) } else { (page, String::new()) };
+            let total = own.iter().map(|view| view.total).collect::<Vec<_>>();
             let detail = [source, if total.contains(&0) { String::new() } else { titles(total.iter().sum()) }].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" · ");
             if own.len() > 1 { items.push(Item::new(all, move |s: &mut Bloom, tx: &mut Tx| s.open(page, tx)).detail(detail).icon(icon).checked(current == page)); }
         }
-        let detail = match s.sources.get(&view.connection) { Some(source) if view.total == 0 => source.clone(), Some(source) => format!("{source} · {}", titles(view.total)), None => titles(view.total) };
-        items.push(Item::new(view.name.as_str(), move |s: &mut Bloom, tx: &mut Tx| s.open(Page::Library(at), tx)).detail(detail).icon(icon).checked(current == Page::Library(at)));
+        let detail = match s.sources.get(connection) { Some(source) if view.total == 0 => source.clone(), Some(source) => format!("{source} · {}", titles(view.total)), None => titles(view.total) };
+        items.push(Item::new(view.name.as_str(), move |s: &mut Bloom, tx: &mut Tx| s.open(Page::Library(id), tx)).detail(detail).icon(icon).checked(current == Page::Library(id)));
     }
     if !s.is_desktop() && libraries::can_arrange(s) {
-        let opener = opener.clone();
+        let (opener, views): (_, Vec<Id<View>>) = (opener.clone(), views.iter().map(|view| view.id).collect());
         items.push(Item::new("Change the order…", move |s: &mut Bloom, tx: &mut Tx| libraries::arrange(s, &views, At::Below(opener.clone()), opener.clone(), tx)).icon(icons::SWAP_VERT));
     }
     s.open_menu(Menu { title: if kind == Kind::Movie { "Movies".into() } else { "Series".into() }, at: At::Below(opener.clone()), items, opener }, tx);

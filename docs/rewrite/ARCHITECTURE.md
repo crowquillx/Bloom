@@ -63,6 +63,14 @@ Only `bloom` may depend on Rune.
    Rune. What an opaque overlay covers is not drawn: the screensaver gives the page an opacity of 0.
 10. **In a list with a soft edge, an element draws one thing.** Rune draws one that has a fill and a
    picture into a layer of its own there. Give each its own element, or leave out what is covered.
+11. **Name things in `bloom` by who they are, not by where they are.** `Id<T>` (`id.rs`) is a server's
+   connection and its id for the thing, as two servers may use the same one. Pages, answers, writes and
+   closures keep an `Id`, never a place in a list. A focus key that is read again to find something is
+   made and read by `keys.rs`; a fixed button keeps its plain string.
+12. **What belongs to an account is in `Visit`** (`app.rs`). A switch replaces it as a whole.
+   Only changes that are still being sent (`live/writes.rs`) outlive it, each under its own account.
+13. **Screens do not ask whether there is a server.** They call `live/`, which hands over to `demo.rs`
+   when there is none (`--test-mode`, screenshots, tests).
 
 ## Parity ledger
 

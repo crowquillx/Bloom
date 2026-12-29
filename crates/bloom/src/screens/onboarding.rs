@@ -89,11 +89,6 @@ impl Default for Onboarding {
 }
 
 impl Onboarding {
-    /// Servers that nobody has, for trying the setup without a network.
-    pub fn demo() -> Self {
-        let found = |name: &str, shown: &str, kind| Found { name: name.into(), address: format!("http://{shown}"), kind, shown: shown.into(), saved: false };
-        Self { found: vec![found("Living room", "192.168.1.20:8096", ServerKind::Jellyfin), found("Attic", "192.168.1.31:7000", ServerKind::Silo)], ..Self::default() }
-    }
 }
 
 const SERVERS: [(ServerKind, &str, &str, &str, &str); 3] = [
@@ -189,7 +184,7 @@ impl Onboarding {
 fn saved_spaces(s: &mut Bloom, tx: &mut Tx) {
     let items = s.spaces.iter().map(|space| {
         let id = space.id.clone();
-        Item::new(space.name.as_str(), move |s: &mut Bloom, _: &mut Tx| account::switch(s, id.clone())).detail(space.sources.as_str()).icon(icons::GROUP)
+        Item::new(space.name.as_str(), move |s: &mut Bloom, tx: &mut Tx| account::switch(s, id.clone(), tx)).detail(space.sources.as_str()).icon(icons::GROUP)
     }).collect();
     s.open_menu(Menu { title: "Saved spaces".into(), at: At::Below("setup-saved".into()), items, opener: "setup-saved".into() }, tx);
 }
@@ -198,17 +193,19 @@ fn setup(s: &mut Bloom) -> &mut Onboarding { s.onboarding.get_or_insert_default(
 
 fn advance(s: &mut Bloom, tx: &mut Tx) {
     if setup(s).blocked().is_some() || setup(s).busy { return; }
-    let last = setup(s).steps().last().map(|step| step.0) == Some(setup(s).step);
-    if s.live.is_some() {
-        // The server's answer leads on.
-        match (setup(s).step, setup(s).gate.clone()) {
-            (Step::Address, _) => return account::check_address(s),
-            (Step::SignIn, Gate::Password) => return account::sign_in(s),
-            (Step::SignIn, Gate::Pin(_)) => return account::enter_pin(s),
-            (Step::SignIn, _) => return,
-            _ => {}
-        }
+    // The server's answer leads on from an address and a sign-in.
+    match (setup(s).step, setup(s).gate.clone()) {
+        (Step::Address, _) => account::check_address(s, tx),
+        (Step::SignIn, Gate::Password) => account::sign_in(s, tx),
+        (Step::SignIn, Gate::Pin(_)) => account::enter_pin(s),
+        (Step::SignIn, _) => {}
+        _ => go_on(s, tx),
     }
+}
+
+/// To the next step, or into Bloom after the last one.
+pub fn go_on(s: &mut Bloom, tx: &mut Tx) {
+    let last = setup(s).steps().last().map(|step| step.0) == Some(setup(s).step);
     if last {
         s.onboarding = None;
         s.config.set_onboarding_completed(true);
@@ -223,8 +220,7 @@ pub fn add_server(s: &mut Bloom, tx: &mut Tx) { add_account(s, None, tx); }
 
 /// The new account joins `space`, or gets one of its own.
 pub fn add_account(s: &mut Bloom, space: Option<String>, tx: &mut Tx) {
-    let blank = if s.live.is_some() { Onboarding::default() } else { Onboarding::demo() };
-    s.onboarding = Some(Onboarding { adding: true, step: Step::Server, ..blank });
+    s.onboarding = Some(Onboarding { adding: true, step: Step::Server, ..Onboarding::default() });
     account::begin_adding(s, space);
     s.enter_page(tx);
 }
@@ -287,8 +283,8 @@ pub fn view(app: &Bloom, setup: &Onboarding, u: &Ui) -> El {
         .child(col().key("setup-body").grow(1.0).min_h(0.0).w_full().child(body))
         .child(actions);
     let window = Ui { m: crate::metrics::Metrics { sidebar_w: 0.0, ..*m }, ..*u };
-    let art = app.library.titles.first();
-    el().key("onboarding").w_full().h_full().child(crate::ui::page::ambient(&window, art.map(|t| (t.id.as_str(), &t.backdrop)))).child(content)
+    let art = app.library.titles.iter().next();
+    el().key("onboarding").w_full().h_full().child(crate::ui::page::ambient(&window, art.map(|t| (t.id.tag(), &t.backdrop)))).child(content)
 }
 
 fn progress(setup: &Onboarding, u: &Ui) -> El {
@@ -439,7 +435,7 @@ fn address(app: &Bloom, state: &Onboarding, u: &Ui) -> El {
 
 fn sign_in(app: &Bloom, state: &Onboarding, u: &Ui) -> El {
     let (c, m) = (&u.c, &u.m);
-    let start = |s: &mut Bloom, tx: &mut Tx| { if s.live.is_some() { account::start_code(s); s.enter_page(tx); } };
+    let start = |s: &mut Bloom, tx: &mut Tx| { account::start_code(s); s.enter_page(tx); };
     match &state.gate {
         Gate::Password => col().gap(m.space_l)
             .child(field(app, u, "username", "Username", "", &state.username, false, |o| &mut o.username))

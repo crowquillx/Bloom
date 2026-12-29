@@ -3,7 +3,9 @@
 
 use super::pictures::Picture;
 use super::{Answer, Live, Reader, WAKE, convert};
-use crate::app::{Bloom, Page};
+use crate::app::{Bloom, Page, Visit};
+use crate::demo;
+use crate::id::Id;
 use crate::library::{Art, Brand, Discovery, Kind, Library, Offer, Title};
 use crate::screens::discover::{Browse, Paging};
 use crate::screens::request::{Options, Pick, Request};
@@ -103,7 +105,7 @@ fn label(status: &str) -> String { status_label(&status.into()).to_owned() }
 
 fn title(item: &DiscoveryItem) -> Title {
     Title {
-        id: item.item_id(), name: item.name.clone(), kind: if item.request_media_type == RequestMediaType::Movie { Kind::Movie } else { Kind::Series },
+        id: Id::new("", &item.item_id()), name: item.name.clone(), kind: if item.request_media_type == RequestMediaType::Movie { Kind::Movie } else { Kind::Series },
         years: if item.production_year > 0 { item.production_year.to_string() } else { String::new() }, overview: item.overview.clone(),
         poster: picture(&item.image_url, POSTER), backdrop: picture(&item.backdrop_url, BACKDROP),
         offer: Some(Offer { status: label(item.status.as_str()), ask: Some((item.request_media_type, item.tmdb_id)), owned: item.library_item_id.clone(), mine: None }), ..Title::default()
@@ -112,16 +114,16 @@ fn title(item: &DiscoveryItem) -> Title {
 
 impl Library {
     /// Leaves out what `shown` has already.
-    pub fn put_offers(&mut self, items: &[DiscoveryItem], shown: &[usize]) -> Vec<usize> {
+    pub fn put_offers(&mut self, items: &[DiscoveryItem], shown: &[Id<Title>]) -> Vec<Id<Title>> {
         let mut new = Vec::new();
         for item in items { let at = self.keep(title(item)); if !shown.contains(&at) && !new.contains(&at) { new.push(at); } }
         new
     }
 
     /// A card for each request, as one title can have several.
-    fn put_request(&mut self, item: &RequestItem) -> usize {
+    fn put_request(&mut self, item: &RequestItem) -> Id<Title> {
         let mut title = title(&item.item);
-        title.id = format!("{}#{}", title.id, item.request_id);
+        title.id = Id::new("", &format!("{}#{}", title.id.id(), item.request_id));
         if let Some(offer) = &mut title.offer {
             offer.mine = Some((item.request_id.clone(), item.can_cancel));
             if offer.status.is_empty() { offer.status = label(&item.request_state); }
@@ -132,8 +134,8 @@ impl Library {
 
 // Discover
 
-/// The shelf of requests comes first, also while it is empty: Browse finds its category by place.
-const MINE: usize = 0;
+/// The shelf of one's own requests, which comes first, also while it is empty.
+const MINE: &str = "mine";
 
 pub fn discover(s: &mut Bloom) {
     let Some(live) = &s.live else { return };
@@ -159,8 +161,8 @@ fn shelves(s: &mut Bloom, mine: &[RequestItem], rows: Result<Vec<LayoutRow>, Req
     match rows {
         Ok(rows) => for row in rows {
             let shelf = match row {
-                LayoutRow::Titles(row) => Discovery { items: s.library.put_offers(&row.items, &[]), paging: Paging::after(&row), id: row.key, title: row.title, ..Discovery::default() },
-                LayoutRow::Brands { key, title, browse_kind } => Discovery { id: key, title, kind: Some(browse_kind), ..Discovery::default() },
+                LayoutRow::Titles(row) => Discovery { items: s.library.put_offers(&row.items, &[]), paging: Paging::after(&row), id: Id::new("", &row.key), title: row.title, ..Discovery::default() },
+                LayoutRow::Brands { key, title, browse_kind } => Discovery { id: Id::new("", &key), title, kind: Some(browse_kind), ..Discovery::default() },
             };
             s.library.discover.push(shelf);
         },
@@ -172,7 +174,7 @@ fn shelves(s: &mut Bloom, mine: &[RequestItem], rows: Result<Vec<LayoutRow>, Req
 
 fn requests_shelf(s: &mut Bloom, mine: &[RequestItem]) -> Discovery {
     let title = if s.offers.backend == Some(RequestBackend::Seerr) { "Recent requests" } else { "My requests" };
-    Discovery { id: "mine".into(), title: title.into(), items: mine.iter().map(|item| s.library.put_request(item)).collect(), ..Discovery::default() }
+    Discovery { id: Id::new("", MINE), title: title.into(), items: mine.iter().map(|item| s.library.put_request(item)).collect(), ..Discovery::default() }
 }
 
 fn categories(s: &mut Bloom, groups: Result<Vec<BrowseGroup>, RequestError>, tx: &mut Tx) {
@@ -187,15 +189,15 @@ fn categories(s: &mut Bloom, groups: Result<Vec<BrowseGroup>, RequestError>, tx:
 
 fn brand(entry: BrowseEntry) -> Brand {
     let pick = entry.name.bytes().fold(7_usize, |sum, byte| sum.wrapping_mul(31).wrapping_add(byte.into()));
-    Brand { colors: entry.logo_url.is_empty().then(|| BRANDS[pick % BRANDS.len()]), logo: picture(&entry.logo_url, LOGO), id: entry.id, name: entry.name, kind: Some(entry.kind), movies: entry.movie_id, series: entry.tv_id }
+    Brand { colors: entry.logo_url.is_empty().then(|| BRANDS[pick % BRANDS.len()]), logo: picture(&entry.logo_url, LOGO), id: Id::new("", &entry.id), name: entry.name, kind: Some(entry.kind), movies: entry.movie_id, series: entry.tv_id }
 }
 
 /// Puts the categories where the page has a place for them.
-fn fill(s: &mut Bloom) {
-    let (shelves, groups) = (&mut s.library.discover, &s.browsing);
+fn fill(Visit { library, browsing: groups, reading, .. }: &mut Visit) {
+    let shelves = &mut library.discover;
     // The rows failed, or have not come yet: the categories stand alone.
-    if shelves.len() == 1 && matches!(s.reading.get(&Page::Discover), Some(Reading::Failed(_)) | None) {
-        for (kind, title, _) in groups { shelves.push(Discovery { id: format!("browse:{kind}"), title: title.clone(), kind: Some(*kind), ..Discovery::default() }); }
+    if shelves.len() == 1 && matches!(reading.get(&Page::Discover), Some(Reading::Failed(_)) | None) {
+        for (kind, title, _) in groups.iter() { shelves.push(Discovery { id: Id::new("", &format!("browse:{kind}")), title: title.clone(), kind: Some(*kind), ..Discovery::default() }); }
     }
     for shelf in shelves.iter_mut() {
         let Some((_, title, brands)) = shelf.kind.and_then(|kind| groups.iter().find(|group| group.0 == kind)) else { continue };
@@ -205,25 +207,25 @@ fn fill(s: &mut Bloom) {
 }
 
 /// Reads the next titles of a shelf.
-pub fn more(s: &mut Bloom, shelf: usize) {
-    let Some((key, page)) = s.library.discover.get_mut(shelf).and_then(|shelf| Some((shelf.id.clone(), shelf.paging.begin()?))) else { return };
-    let slot = format!("discover-{key}");
-    let id = key.clone();
-    ask(s, &slot, move |requests| requests.discover_row(&key, page), move |s, _, result| {
+pub fn more(s: &mut Bloom, id: Id<Discovery>) {
+    let Some(page) = s.library.discover.iter_mut().find(|shelf| shelf.id == id).and_then(|shelf| shelf.paging.begin()) else { return };
+    ask(s, &format!("discover-{id}"), move |requests| requests.discover_row(id.id(), page), move |s, _, result| {
         let Some(at) = s.library.discover.iter().position(|shelf| shelf.id == id) else { return };
         let Ok(row) = result else { s.library.discover[at].paging.failed(); return };
-        let new = s.library.put_offers(&row.items, &s.library.discover[at].items.clone());
+        let shown = s.library.discover[at].items.clone();
+        let new = s.library.put_offers(&row.items, &shown);
         let again = s.library.discover[at].paging.read(new.len(), &row);
         s.library.discover[at].items.extend(new);
-        if again { more(s, at); }
+        if again { more(s, id); }
     });
 }
 
 /// Reads a category's titles, from the start or on from those shown.
 pub fn browse(s: &mut Bloom, on: bool) {
+    if s.live.is_none() { return demo::browse(s); }
     let page = s.page;
-    let Page::Browse(shelf, at) = page else { return };
-    let Some(brand) = s.library.discover.get(shelf).and_then(|shelf| shelf.brands.get(at)) else { return };
+    let Page::Browse(shelf, brand) = page else { return };
+    let Some(brand) = s.library.discover.iter().find(|one| one.id == shelf).and_then(|shelf| shelf.brands.iter().find(|one| one.id == brand)) else { return };
     let series = brand.series.is_some() && (brand.movies.is_none() || s.browse.series);
     let (Some(kind), Some(id)) = (brand.kind, if series { &brand.series } else { &brand.movies }.clone()) else { return };
     if !on { s.browse = Browse { series: s.browse.series, sort: s.browse.sort, paging: Paging::start(), ..Browse::default() }; s.reading.insert(page, Reading::Busy); }
@@ -233,7 +235,7 @@ pub fn browse(s: &mut Bloom, on: bool) {
         if s.page != page { return; }
         let row: DiscoverRow = match result { Ok(row) => row, Err(reason) => { s.browse.paging.failed(); if !on { s.failed_with(page, &reason, tx); } return } };
         s.reading.remove(&page);
-        let new = s.library.put_offers(&row.items, &s.browse.items);
+        let new = s.visit.library.put_offers(&row.items, &s.visit.browse.items);
         let again = s.browse.paging.read(new.len(), &row);
         s.browse.items.extend(new);
         if again { browse(s, true); }
@@ -247,7 +249,7 @@ pub fn search(reader: &Reader, answer: &Answer, term: &str) {
     answer.send(move |s, _| s.search.found.offers = s.library.put_offers(&items, &[]));
 }
 
-pub fn similar(s: &mut Bloom, at: usize) {
+pub fn similar(s: &mut Bloom, at: Id<Title>) {
     if s.offers.backend.is_none() || s.library.titles[at].kind != Kind::Series { return; }
     let Some(tmdb) = s.library.titles[at].item.as_ref().and_then(|item| convert::tmdb(item)) else { return };
     ask(s, &format!("ask-{at}"), move |requests| requests.similar(RequestMediaType::Tv, tmdb), move |s, _, result| {
@@ -259,7 +261,7 @@ pub fn similar(s: &mut Bloom, at: usize) {
 
 // One title's request
 
-fn asked(s: &Bloom) -> Option<(usize, RequestMediaType, i64)> {
+fn asked(s: &Bloom) -> Option<(Id<Title>, RequestMediaType, i64)> {
     let title = s.request.as_ref()?.title;
     let (media, tmdb) = s.library.titles[title].offer.as_ref()?.ask?;
     Some((title, media, tmdb))
@@ -298,16 +300,17 @@ fn choices(preparation: Preparation) -> Options {
 }
 
 /// Reads what can be chosen for the open request.
-pub fn prepare(s: &mut Bloom) {
+pub fn prepare(s: &mut Bloom, tx: &mut Tx) {
+    if s.live.is_none() { return demo::prepare_request(s, tx); }
     let Some((title, media, tmdb)) = asked(s) else { return };
     let name = s.library.titles[title].name.clone();
     let mine = s.library.titles[title].offer.as_ref().and_then(|offer| offer.mine.clone()).filter(|mine| mine.1).map(|mine| mine.0);
     ask(s, "request", move |requests| requests.prepare(media, tmdb, &name), move |s, tx, result| {
-        let Some(request) = s.request.as_mut().filter(|request| request.title == title) else { return };
+        let Some(request) = s.visit.request.as_mut().filter(|request| request.title == title) else { return };
         let mut options = result.map(choices).unwrap_or_else(|reason| Options { refused: Some(reason), ..Options::default() });
         if mine.is_some() { options.withdraw = mine; }
         // Seerr leaves it to the asker to see that a movie is on its way.
-        let status = s.library.titles[title].offer.as_ref().map_or("", |offer| offer.status.as_str());
+        let status = s.visit.library.titles[title].offer.as_ref().map_or("", |offer| offer.status.as_str());
         if media == RequestMediaType::Movie && options.refused.is_none() && matches!(status, "Pending" | "Approved" | "Processing" | "Available") { options.refused = Some(not_requestable_text(if status == "Available" { "already_available" } else { "already_requested" }).to_owned()); }
         request.options = Some(options);
         crate::screens::request::ready(s, tx);
@@ -326,7 +329,8 @@ pub fn server(s: &mut Bloom, at: usize) {
     });
 }
 
-pub fn send(s: &mut Bloom) {
+pub fn send(s: &mut Bloom, tx: &mut Tx) {
+    if s.live.is_none() { return demo::send_request(s, tx); }
     let (Some((title, media, tmdb)), Some(request)) = (asked(s), &mut s.request) else { return };
     let Request { options: Some(options), all_seasons, chosen, busy, said, .. } = request else { return };
     let number = |pick: &Pick| pick.options.get(pick.at).and_then(|option| option.0.parse().ok());
@@ -365,7 +369,7 @@ pub fn keep(s: &mut Bloom, what: Keep, on: bool) {
     let requests = s.request.as_ref().and_then(|request| request.options.as_ref()).is_some_and(|options| options.watchlist_requests);
     ask(s, if what == Keep::Following { "request-follow" } else { "request-watchlist" }, move |requests| if what == Keep::Following { requests.set_following(media, tmdb, on) } else { requests.set_watchlisted(media, tmdb, on) }, move |s, tx, result| {
         // It may have been requested by that.
-        if result.is_ok() && what == Keep::Watchlist && on && requests { mine(s); if s.request.as_ref().is_some_and(|request| request.title == title) { prepare(s); } }
+        if result.is_ok() && what == Keep::Watchlist && on && requests { mine(s); if s.request.as_ref().is_some_and(|request| request.title == title) { prepare(s, tx); } }
         let Err(reason) = result else { return };
         let Some(request) = s.request.as_mut().filter(|request| request.title == title) else { return s.toast(&reason, tx) };
         if let Some(options) = &mut request.options { *(if what == Keep::Following { &mut options.following } else { &mut options.watchlist }) = Some(!on); }
@@ -373,13 +377,13 @@ pub fn keep(s: &mut Bloom, what: Keep, on: bool) {
     });
 }
 
-fn done(s: &mut Bloom, title: usize, said: &str, tx: &mut Tx) {
+fn done(s: &mut Bloom, title: Id<Title>, said: &str, tx: &mut Tx) {
     if s.request.as_ref().is_some_and(|request| request.title == title) { crate::screens::request::close(s, tx); }
     s.toast(said, tx);
     mine(s);
 }
 
-fn failed(s: &mut Bloom, title: usize, reason: String, tx: &mut Tx) {
+fn failed(s: &mut Bloom, title: Id<Title>, reason: String, tx: &mut Tx) {
     match s.request.as_mut().filter(|request| request.title == title) { Some(request) => (request.busy, request.said) = (false, Some((reason, true))), None => s.toast(&reason, tx) }
 }
 
@@ -394,7 +398,7 @@ fn mine(s: &mut Bloom) {
     ask(s, "requests", MediaRequests::my_requests, |s, tx, result| {
         let Ok(list) = result else { return };
         let shelf = requests_shelf(s, &list);
-        if let Some(old) = s.library.discover.get_mut(MINE) { *old = shelf; }
+        if let Some(old) = s.library.discover.iter_mut().find(|known| known.id == shelf.id) { *old = shelf; }
         // The card of a withdrawn request is gone.
         if s.page == Page::Discover && s.on_page() && !s.rows().iter().any(|row| row.keys.contains(&s.focused)) { s.enter_page(tx); }
     });

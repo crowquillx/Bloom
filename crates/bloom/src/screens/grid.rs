@@ -4,7 +4,9 @@
 use super::{actions, title_card};
 use crate::app::{Bloom, Page};
 use crate::icons;
-use crate::library::{self, Kind, Library, sort_name};
+use crate::id::Id;
+use crate::keys::{self, Key};
+use crate::library::{self, Collection, Kind, Library, Title, View};
 use crate::nav::Row;
 use crate::ui::Ui;
 use crate::ui::button::Button;
@@ -72,7 +74,7 @@ impl Query {
 /// What the server answered. A place that has not been read yet is `None`.
 #[derive(Default)]
 pub struct Found {
-    pub items: Vec<Option<usize>>,
+    pub items: Vec<Option<Id<Title>>>,
     /// Where each letter starts, in title order.
     pub letters: Vec<(char, usize)>,
 }
@@ -94,8 +96,7 @@ pub struct Grid {
     pub more: BTreeSet<String>, pub shelves_busy: bool,
     /// The shelves whose other titles could not be read. Each ends in a button to ask again.
     pub broken: BTreeSet<String>,
-    /// Into [`Library::collections`].
-    pub collections: Vec<usize>,
+    pub collections: Vec<Id<Collection>>,
     /// They are the whole server's, as it cannot say which touch this library; and why they could not be read.
     pub server_wide: bool, pub no_collections: Option<String>,
     /// The sorts and filters the server has.
@@ -114,21 +115,21 @@ pub struct Grid {
 }
 
 /// The page's name, how many titles it has, the kind of them, and whether it is one library.
-struct Place { name: String, total: usize, kind: Kind, single: bool }
+pub struct Place { name: String, total: usize, kind: Kind, pub single: bool }
 
-fn place(library: &Library, page: Page) -> Place {
+pub fn place(library: &Library, page: Page) -> Place {
     let views = views(library, page);
-    let kind = views.first().map_or(if page == Page::Series { Kind::Series } else { Kind::Movie }, |&at| library.views[at].kind);
-    let name = match page { Page::Library(at) => library.views.get(at).map_or("", |view| view.name.as_str()), _ if kind == Kind::Movie => "Movies", _ => "Series" };
-    Place { name: name.into(), total: views.iter().map(|&at| library.views[at].total).sum(), kind, single: views.len() == 1 }
+    let kind = views.first().map_or(if page == Page::Series { Kind::Series } else { Kind::Movie }, |view| view.kind);
+    let name = match page { Page::Library(id) => library.view(id).map_or("", |view| view.name.as_str()), _ if kind == Kind::Movie => "Movies", _ => "Series" };
+    Place { name: name.into(), total: views.iter().map(|view| view.total).sum(), kind, single: views.len() == 1 }
 }
 
 /// The libraries a page shows. They always are on one server.
-pub fn views(library: &Library, page: Page) -> Vec<usize> {
-    let first = |kind| library.views.iter().position(|view| view.kind == kind);
-    let first = match page { Page::Library(at) => return (at < library.views.len()).then_some(at).into_iter().collect(), Page::Combined(at) => Some(at), Page::Movies => first(Kind::Movie), _ => first(Kind::Series) };
-    let Some(first) = first.and_then(|at| library.views.get(at)) else { return Vec::new() };
-    (0..library.views.len()).filter(|&at| library.views[at].kind == first.kind && library.views[at].connection == first.connection).collect()
+pub fn views(library: &Library, page: Page) -> Vec<&View> {
+    let first = |kind| library.views.iter().find(|view| view.kind == kind);
+    let first = match page { Page::Library(id) => return library.view(id).into_iter().collect(), Page::Combined(id) => library.view(id), Page::Movies => first(Kind::Movie), _ => first(Kind::Series) };
+    let Some(first) = first else { return Vec::new() };
+    library.views.iter().filter(|view| view.kind == first.kind && view.id.connection() == first.id.connection()).collect()
 }
 
 /// The sorts that make sense here: only series gain episodes.
@@ -139,87 +140,33 @@ fn sorts(app: &Bloom, place: &Place) -> Vec<(LibrarySort, &'static str)> {
 }
 
 /// Asks for the page anew, after it opened or its query changed.
-pub fn read(s: &mut Bloom) {
-    if s.live.is_some() { return crate::live::pages::library(s); }
-    let place = place(&s.library, s.page);
-    s.grid.found = local(&s.library, s.page, &s.grid.query);
-    s.grid.answer = s.next_list();
-    let members = members(&s.library, s.page);
-    let words = |of: &dyn Fn(usize) -> Vec<String>| members.iter().flat_map(|&at| of(at)).collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>();
-    s.grid.words = [words(&|at| s.library.details.get(&at).map(|d| d.genres.clone()).unwrap_or_default()), Vec::new(), Vec::new()];
-    // A saved library has no shelves of its own, so they are made from its genres.
-    s.grid.shelves = if place.single { s.grid.words[0].iter().filter_map(|genre| {
-        let items: Vec<usize> = members.iter().copied().filter(|at| s.library.details.get(at).is_some_and(|d| d.genres.contains(genre))).collect();
-        (items.len() > 2).then(|| library::Row { id: genre.to_lowercase().replace(' ', "-"), title: genre.clone(), landscape: false, items })
-    }).collect() } else { Vec::new() };
-    s.grid.collections = if place.single { (0..s.library.collections.len()).collect() } else { Vec::new() };
-}
+pub fn read(s: &mut Bloom) { crate::live::pages::library(s); }
 
 /// Runs the query again and shows its best answer first.
 fn change(s: &mut Bloom, edit: impl FnOnce(&mut Query)) { edit(&mut s.grid.query); read(s); }
 
-fn members(library: &Library, page: Page) -> Vec<usize> {
+pub fn members(library: &Library, page: Page) -> Vec<Id<Title>> {
     let views = views(library, page);
-    if let [only] = views[..] { return library.views[only].items.clone(); }
-    let mut items: Vec<usize> = views.into_iter().flat_map(|at| library.views[at].items.iter().copied()).collect();
-    items.sort_unstable();
+    if let [only] = views[..] { return only.items.clone(); }
+    let mut items: Vec<Id<Title>> = views.into_iter().flat_map(|view| view.items.iter().copied()).collect();
+    items.sort_unstable_by_key(|&id| library.titles.place(id));
     items.dedup();
     items
 }
 
-/// Answers a query from what is at hand, for a saved library.
-fn local(library: &Library, page: Page, query: &Query) -> Found {
-    let titles = &library.titles;
-    let year = |at: usize| titles[at].years.get(..4).and_then(|year| year.parse::<i32>().ok());
-    let score = |at: usize| titles[at].score.parse::<f32>().unwrap_or(0.0);
-    let is = |wanted: TriState, on: bool| match wanted { TriState::Any => true, TriState::Yes => on, TriState::No => !on };
-    let needle = query.search.to_lowercase();
-    let mut items = members(library, page);
-    items.retain(|&at| {
-        let t = &titles[at];
-        t.name.to_lowercase().contains(&needle) && is(query.watched, t.watched) && is(query.favorite, t.favorite) && score(at) >= query.rating as f32 / 2.0
-            && query.years.is_none_or(|(from, to)| year(at).is_some_and(|year| (from..=to).contains(&year)))
-            && query.resolution.is_none_or(|wanted| t.quality.iter().any(|q| q == "4K" || wanted == ResolutionFilter::Hd && q.contains("1080")))
-            && query.status.is_none_or(|wanted| t.years.ends_with("Present") == (wanted == SeriesStatusFilter::Continuing))
-            && (query.picked[0].is_empty() || library.details.get(&at).is_some_and(|d| d.genres.iter().any(|genre| query.picked[0].contains(genre))))
-    });
-    match query.sort {
-        LibrarySort::Year | LibrarySort::ReleaseDate => items.sort_by_key(|&at| year(at)),
-        LibrarySort::Rating => items.sort_by(|&a, &b| score(a).total_cmp(&score(b))),
-        LibrarySort::Random => items.sort_by_key(|&at| at.wrapping_mul(2_654_435_761) % 1009),
-        _ => items.sort_by_cached_key(|&at| sort_name(&titles[at].name)),
-    }
-    if query.is_descending() { items.reverse(); }
-    let mut letters: Vec<(char, usize)> = Vec::new();
-    if matches!(query.sort, LibrarySort::Title | LibrarySort::LibraryOrder) {
-        for (at, &item) in items.iter().enumerate() {
-            let letter = sort_name(&titles[item].name).chars().next().filter(char::is_ascii_alphabetic).map_or('#', |c| c.to_ascii_uppercase());
-            if !letters.iter().any(|known| known.0 == letter) { letters.push((letter, at)); }
-        }
-    }
-    Found { items: items.into_iter().map(Some).collect(), letters }
-}
-
-fn key(at: usize) -> String { format!("grid-{at}") }
-
-/// The place in the grid of a card, by its key.
-fn index(key: &str) -> Option<usize> { key.strip_prefix("grid-")?.parse().ok() }
-
-/// Where any card of this page's grids is.
-fn slot(key: &str) -> Option<usize> { index(key).or_else(|| key.strip_prefix("libcollection-")?.parse().ok()) }
-
-/// The title of the card with this key.
-pub(crate) fn title_at(app: &Bloom, key: &str) -> Option<usize> { *app.grid.found.items.get(index(key)?)? }
+fn key(at: usize) -> String { Key::Grid(at).to_string() }
 
 /// The rail is for title order, where a letter is a place in the list.
 fn has_rail(app: &Bloom) -> bool { app.grid.look == Look::Titles && app.grid.found.items.len() > 20 && !app.grid.found.letters.is_empty() }
 
-fn retry_key(shelf: &str) -> String { format!("libshelf-{shelf}-retry") }
+fn shelf_id(shelf: &str) -> String { format!("libshelf-{shelf}") }
+
+fn retry_key(shelf: &str) -> String { format!("{}-retry", shelf_id(shelf)) }
 
 /// Asks for the rest of a shelf again. The button goes away, so focus moves to the last title.
 fn retry_shelf(s: &mut Bloom, shelf: &str, tx: &mut Tx) {
     s.grid.broken.remove(shelf);
-    let last = s.grid.shelves.iter().find(|row| row.id == shelf).and_then(|row| Some(shelf_key(s, row, *row.items.last()?)));
+    let last = s.grid.shelves.iter().find(|row| row.id == shelf).and_then(|row| Some(shelf_key(row, *row.items.last()?)));
     match last { Some(key) => s.focus(key, tx), None => s.enter_page(tx) }
     crate::live::pages::whole_shelf(s, shelf.to_owned());
 }
@@ -232,9 +179,9 @@ fn retry_card(u: &Ui, shelf: &str) -> El {
 }
 
 /// The titles of this page's shelves, with what their cards' keys start with.
-pub fn shelved(app: &Bloom) -> impl Iterator<Item = (String, &[usize])> { app.grid.shelves.iter().map(|shelf| (format!("libshelf-{}", shelf.id), &shelf.items[..])) }
+pub fn shelved(app: &Bloom) -> impl Iterator<Item = (String, &[Id<Title>])> { app.grid.shelves.iter().map(|shelf| (shelf_id(&shelf.id), &shelf.items[..])) }
 
-fn shelf_key(app: &Bloom, shelf: &library::Row, at: usize) -> String { format!("libshelf-{}-{}", shelf.id, app.library.titles[at].id) }
+fn shelf_key(shelf: &library::Row, title: Id<Title>) -> String { keys::card(&shelf_id(&shelf.id), title) }
 
 /// The ways to look at this library. The server's shelves and collections belong to one library.
 fn looks(app: &Bloom, place: &Place) -> Vec<(Look, &'static str)> {
@@ -247,7 +194,7 @@ fn looks(app: &Bloom, place: &Place) -> Vec<(Look, &'static str)> {
 fn show(s: &mut Bloom, look: Look) {
     s.grid.look = look;
     let views = views(&s.library, s.page);
-    if let [only] = views[..] && look != Look::Collections { s.config.set_library_shelves_shown(&s.library.views[only].id, look == Look::Shelves); }
+    if let [only] = views[..] && look != Look::Collections { s.config.set_library_shelves_shown(only.id.id(), look == Look::Shelves); }
 }
 
 /// The shelf whose end is near, by its focused card or, with a mouse, by how far it was moved.
@@ -255,11 +202,11 @@ pub fn ending(app: &Bloom) -> Option<String> {
     let grid = &app.grid;
     if grid.look != Look::Shelves || grid.more.is_empty() { return None; }
     grid.shelves.iter().filter(|shelf| grid.more.contains(&shelf.id) && !grid.broken.contains(&shelf.id)).find(|shelf| {
-        shelf.items.iter().rev().take(5).any(|&at| app.focused == shelf_key(app, shelf, at)) || app.is_desktop() && app.shelf_offsets.borrow().get(&format!("libshelf-{}-track", shelf.id)).is_some_and(|x| *x > 0.0)
+        shelf.items.iter().rev().take(5).any(|&at| app.focused == shelf_key(shelf, at)) || app.is_desktop() && app.shelf_offsets.borrow().get(&format!("{}-track", shelf_id(&shelf.id))).is_some_and(|x| *x > 0.0)
     }).map(|shelf| shelf.id.clone())
 }
 
-fn collection_key(at: usize) -> String { format!("libcollection-{at}") }
+fn collection_key(at: usize) -> String { Key::GridCollection(at).to_string() }
 
 fn tools(app: &Bloom, place: &Place) -> Vec<String> {
     let titles = app.grid.look == Look::Titles;
@@ -267,8 +214,8 @@ fn tools(app: &Bloom, place: &Place) -> Vec<String> {
     if looks(app, place).len() > 1 { keys.push("grid-look"); }
     if titles { keys.extend(["grid-sort", "grid-order", "grid-filters", "grid-search"]); }
     // A shuffle is of one library.
-    let can = views(&app.library, app.page).first().is_none_or(|&at| app.can_on(&app.library.views[at].connection).shuffle.library);
-    if titles && (app.live.is_none() || place.single && can && !app.grid.found.items.is_empty()) { keys.push("grid-shuffle"); }
+    let can = views(&app.library, app.page).first().is_none_or(|view| app.can_on(view.id.connection()).shuffle.library);
+    if titles && place.single && can && !app.grid.found.items.is_empty() { keys.push("grid-shuffle"); }
     keys.into_iter().map(String::from).collect()
 }
 
@@ -282,7 +229,7 @@ pub fn rows(app: &Bloom, u: &Ui, page: Page) -> Vec<Row> {
             let clear = (grid.found.items.is_empty() && narrowed(&grid.query)).then(|| "grid-clear".to_owned());
             rows.push(Row::grid(format!("grid-{page:?}-{}", grid.answer), (0..grid.found.items.len()).map(key).chain(clear), u.m.grid_columns));
         }
-        Look::Shelves => rows.extend(grid.shelves.iter().map(|shelf| Row::new(format!("libshelf-{}", shelf.id), shelf.items.iter().map(|&at| shelf_key(app, shelf, at)).chain(grid.broken.contains(&shelf.id).then(|| retry_key(&shelf.id)))))),
+        Look::Shelves => rows.extend(grid.shelves.iter().map(|shelf| Row::new(shelf_id(&shelf.id), shelf.items.iter().map(|&at| shelf_key(shelf, at)).chain(grid.broken.contains(&shelf.id).then(|| retry_key(&shelf.id)))))),
         Look::Collections => rows.push(Row::grid("libcollections", (0..app.grid.collections.len()).map(collection_key).chain(grid.no_collections.is_some().then(|| "libcollections-retry".to_owned())), u.m.grid_columns)),
     }
     rows
@@ -293,24 +240,24 @@ fn narrowed(query: &Query) -> bool { query.filters() > 0 || !query.search.is_emp
 /// The letters, as a column of their own beside the grid.
 pub fn rail(app: &Bloom) -> Vec<String> {
     if !has_rail(app) { return Vec::new(); }
-    app.grid.found.letters.iter().map(|(letter, _)| format!("letter-{letter}")).collect()
+    app.grid.found.letters.iter().map(|(letter, _)| Key::Letter(*letter).to_string()).collect()
 }
 
 /// The letter of a card, to enter the rail beside it.
 pub fn letter_key(app: &Bloom, card: &str) -> Option<String> {
-    let at = index(card)?;
-    app.grid.found.letters.iter().rev().find(|(_, from)| *from <= at).map(|(letter, _)| format!("letter-{letter}"))
+    let Key::Grid(at) = Key::read(card) else { return None };
+    app.grid.found.letters.iter().rev().find(|(_, from)| *from <= at).map(|(letter, _)| Key::Letter(*letter).to_string())
 }
 
 /// Moves focus to the first title under a letter.
-fn jump(s: &mut Bloom, letter_key: &str, tx: &mut Tx) {
-    let place = letter_key.chars().last().and_then(|wanted| s.grid.found.letters.iter().find(|(letter, _)| *letter == wanted)).map(|found| found.1);
+fn jump(s: &mut Bloom, wanted: char, tx: &mut Tx) {
+    let place = s.grid.found.letters.iter().find(|(letter, _)| *letter == wanted).map(|found| found.1);
     if let Some(at) = place { s.focus(key(at), tx); }
 }
 
 /// What the scroller has to look for to show a card that may not be built yet.
 pub fn path(app: &Bloom, key: &str) -> Option<String> {
-    let at = slot(key)?;
+    let (Key::Grid(at) | Key::GridCollection(at)) = Key::read(key) else { return None };
     Some(page::card_path(at / app.ui(app.window.get()).m.grid_columns.max(1), key))
 }
 
@@ -333,21 +280,21 @@ pub fn view(app: &Bloom, u: &Ui, page: Page) -> El {
         _ => count(place.total),
     };
     // In a merged space, whose library it is.
-    let source = views(&app.library, app.page).first().and_then(|&at| app.sources.get(&app.library.views[at].connection)).map(String::as_str);
+    let source = views(&app.library, app.page).first().and_then(|view| app.sources.get(view.id.connection())).map(String::as_str);
     let detail = source.into_iter().chain([detail.as_str()]).filter(|part| !part.is_empty()).collect::<Vec<_>>().join("  ·  ");
     let header = page::header(u, &place.name, &detail, Some(toolbar(app, u, &place)));
     // The titles before a change stay until the new ones are here.
     let busy = matches!(app.reading.get(&app.page), Some(page::Reading::Busy));
     if (!busy || items.is_empty()) && let Some(waiting) = page::waiting(app, u, "Loading titles…", "Couldn't load this library") { return page::plain(u, None, header, waiting); }
-    let art = |at: Option<usize>| at.map(|at| &app.library.titles[at]).map(|t| (t.id.as_str(), &t.backdrop));
+    let art = |title: Option<Id<Title>>| title.map(|title| (title.tag(), &app.library.titles[title].backdrop));
     if grid.look == Look::Shelves && grid.shelves.is_empty() { return page::plain(u, None, header, page::busy(u, "Loading shelves…")); }
     if grid.look == Look::Shelves {
         let shown = grid.shelves.iter().flat_map(|shelf| shelf.items.iter().map(move |&at| (shelf, at)));
-        let focused = shown.clone().find(|(shelf, at)| app.focused == shelf_key(app, shelf, *at)).or_else(|| shown.clone().next()).map(|(_, at)| at);
+        let focused = shown.clone().find(|(shelf, at)| app.focused == shelf_key(shelf, *at)).or_else(|| shown.clone().next()).map(|(_, at)| at);
         let list = page::scroller(u, "grid-shelves").scroll_margin(m.header * 2.0).scroll_edge_fade(m.shelf_room).pt(m.space_l).gap(m.section_gap - m.shelf_room).children(grid.shelves.iter().map(|shelf| {
             // The whole of one may be hundreds of titles.
-            let (id, name) = (format!("libshelf-{}", shelf.id), shelf.id.clone());
-            let find = move |s: &Bloom, place: usize| { let shelf = s.grid.shelves.iter().find(|shelf| shelf.id == name)?; let at = *shelf.items.get(place)?; Some((shelf_key(s, shelf, at), at)) };
+            let (id, name) = (shelf_id(&shelf.id), shelf.id.clone());
+            let find = move |s: &Bloom, place: usize| { let shelf = s.grid.shelves.iter().find(|shelf| shelf.id == name)?; let at = *shelf.items.get(place)?; Some((shelf_key(shelf, at), at)) };
             let (named, u) = (find.clone(), *u);
             // One more than there are titles where the rest could not be read.
             let (again, other) = (shelf.id.clone(), shelf.id.clone());
@@ -363,8 +310,9 @@ pub fn view(app: &Bloom, u: &Ui, page: Page) -> El {
     }
     if grid.look == Look::Collections {
         let list = page::card_grid(u, "grid-collections", grid.collections.len(), |app, u, at, width| super::collection::card_sized(app, u, collection_key(at), app.grid.collections[at], Some(width)));
-        let focused = app.focused.strip_prefix("libcollection-").and_then(|at| grid.collections.get(at.parse::<usize>().ok()?)).or(grid.collections.first()).map(|&at| &app.library.collections[at]);
-        return page::plain(u, focused.map(|collection| (collection.id.as_str(), &collection.backdrop)), header, list);
+        let on = match Key::read(&app.focused) { Key::GridCollection(at) => grid.collections.get(at), _ => None };
+        let focused = on.or(grid.collections.first()).map(|&id| (id.tag(), &app.library.collections[id].backdrop));
+        return page::plain(u, focused, header, list);
     }
     if items.is_empty() {
         let clear = Button::new("grid-clear", "Show everything").build(u, |s: &mut Bloom, tx: &mut Tx| { change(s, |query| *query = query.unfiltered()); s.enter_page(tx); });
@@ -375,14 +323,14 @@ pub fn view(app: &Bloom, u: &Ui, page: Page) -> El {
     let list = page::card_grid(u, "grid-scroll", items.len(), |app, u, at, width| match app.grid.found.items.get(at).copied().flatten() {
         Some(title) => {
             // It is from the last time, so the server is asked about it as well.
-            if app.live.is_some() && app.grid.combined.is_none() && !app.grid.asked.contains(&(at / crate::live::pages::PAGE)) { app.grid.missing.set(Some(at)); }
+            if app.grid.combined.is_none() && !app.grid.asked.contains(&(at / crate::live::pages::PAGE)) { app.grid.missing.set(Some(at)); }
             title_card(app, u, key(at), title, false, Some(width))
         }
         None => { app.grid.missing.set(Some(at)); empty_card(u, at, width) }
     });
     let mut body = el().w_full().h_full().child(list);
     if has_rail(app) { body = body.child(rail_view(app, u)); }
-    page::plain(u, art(title_at(app, &app.focused).or_else(|| items.iter().copied().flatten().next())), header, body)
+    page::plain(u, art(super::title_of(app, &app.focused).or_else(|| items.iter().copied().flatten().next())), header, body)
 }
 
 /// A place whose title is still on its way. It takes focus, so the arrows never stop.
@@ -434,31 +382,24 @@ fn toolbar(app: &Bloom, u: &Ui, place: &Place) -> El {
 
 /// Plays the titles that are shown, in a random order.
 fn shuffle(s: &mut Bloom, tx: &mut Tx) {
-    if s.live.is_some() {
-        // A kind with one library is that library.
-        let views = &s.library.views;
-        let kind = match s.page { Page::Movies => Some(Kind::Movie), Page::Series => Some(Kind::Series), _ => None };
-        let at = match s.page { Page::Library(at) => Some(at), _ => views.iter().position(|view| Some(view.kind) == kind) };
-        if let Some(at) = at { actions::shuffle(s, actions::Pool::Library(at), tx); }
-        return;
-    }
-    let seed = (s.clock * 1000.0) as usize;
-    let items: Vec<usize> = s.grid.found.items.iter().copied().flatten().collect();
-    if let Some(&first) = items.get(seed % items.len().max(1)) { s.play(first, tx); }
+    // A kind with one library is that library.
+    let kind = match s.page { Page::Movies => Some(Kind::Movie), Page::Series => Some(Kind::Series), _ => None };
+    let id = match s.page { Page::Library(id) => Some(id), _ => s.library.views.iter().find(|view| Some(view.kind) == kind).map(|view| view.id) };
+    if let Some(id) = id { actions::shuffle(s, actions::Pool::Library(id), tx); }
 }
 
 fn rail_view(app: &Bloom, u: &Ui) -> El {
     let (c, m) = (&u.c, &u.m);
     let here = letter_key(app, &app.focused);
     let size = (m.caption * 1.7).round();
-    let letters = rail(app).into_iter().map(|key| {
+    let letters = app.grid.found.letters.iter().map(|&(letter, _)| {
+        let key = Key::Letter(letter).to_string();
         let on = here.as_ref() == Some(&key) || app.focused == key;
-        let label = key.chars().last().unwrap_or('#').to_string();
-        let (target, watched) = (key.clone(), key.clone());
+        let (label, watched) = (letter.to_string(), key.clone());
         let e = row().key(key).role("button").label(format!("Jump to {label}")).size(size, size).center().radius(size / 2.0).hover_fill(c.fill_hover)
             .cursor(rune::Cursor::Pointer).child(u.caption(label).color(if on { c.accent } else { c.text_3 }));
         u.ring(e.focusable(true), size / 2.0).press_on_return().on_focus_change(move |s: &mut Bloom, on, _| s.on_focus(&watched, on))
-            .on_press_tx(move |s: &mut Bloom, tx: &mut Tx| jump(s, &target, tx))
+            .on_press_tx(move |s: &mut Bloom, tx: &mut Tx| jump(s, letter, tx))
     });
     let inset = ((m.page_x - size) / 2.0).max(0.0);
     col().key("rail").pin(None, Some(0.0), Some(inset), Some(0.0)).justify_center().role("navigation").label("Letters").children(letters)

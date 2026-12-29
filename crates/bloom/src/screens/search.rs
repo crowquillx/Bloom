@@ -7,7 +7,9 @@ use super::title::person_card;
 use super::title_card;
 use crate::app::Bloom;
 use crate::icons;
-use crate::library::Kind;
+use crate::id::Id;
+use crate::keys;
+use crate::library::{Person, Title};
 use crate::nav::{Dir, Move, Row};
 use crate::ui::Ui;
 use crate::ui::button::Button;
@@ -27,7 +29,7 @@ pub struct Search {
 
 /// What the current query matches. Empty queries show suggestions instead.
 #[derive(Default)]
-pub struct Found { pub shows: Vec<usize>, pub movies: Vec<usize>, pub people: Vec<usize>, pub offers: Vec<usize> }
+pub struct Found { pub shows: Vec<Id<Title>>, pub movies: Vec<Id<Title>>, pub people: Vec<Id<Person>>, pub offers: Vec<Id<Title>> }
 
 impl Found {
     fn is_empty(&self) -> bool { self.shows.is_empty() && self.movies.is_empty() && self.people.is_empty() && self.offers.is_empty() }
@@ -37,19 +39,8 @@ impl Search { fn term(&self) -> &str { self.query.text.trim() } }
 
 /// Runs after every change to the query.
 pub fn run(s: &mut Bloom) {
-    if s.live.is_some() {
-        let term = s.search.term().to_owned();
-        if term.is_empty() { s.search.found = Found::default(); }
-        return crate::live::pages::search(s, term);
-    }
-    let words: Vec<String> = s.search.term().to_lowercase().split_whitespace().map(str::to_owned).collect();
-    let library = &s.library;
-    let matches = |name: &str| { let name = name.to_lowercase(); !words.is_empty() && words.iter().all(|word| name.contains(word.as_str())) };
-    let titles = |keep: &dyn Fn(&crate::library::Title) -> bool| library.titles.iter().enumerate().filter(|(_, t)| keep(t) && matches(&t.name)).map(|(at, _)| at).collect();
-    s.search.found = Found {
-        shows: titles(&|t| t.offer.is_none() && t.kind == Kind::Series), movies: titles(&|t| t.offer.is_none() && t.kind == Kind::Movie),
-        offers: titles(&|t| t.offer.is_some()), people: (0..library.people.len()).filter(|&at| matches(&library.people[at].name)).collect(),
-    };
+    let term = s.search.term().to_owned();
+    crate::live::pages::search(s, term);
 }
 
 /// Typing anywhere on the page, or on the keyboard on screen.
@@ -72,33 +63,34 @@ fn set(s: &mut Bloom, query: &str) {
     run(s);
 }
 
-enum Shelf { Titles(Vec<usize>), People(Vec<usize>) }
+enum Shelf { Titles(Vec<Id<Title>>), People(Vec<Id<Person>>) }
 
 fn shelves(app: &Bloom) -> Vec<(&'static str, String, Shelf)> {
     let found = &app.search.found;
     if app.search.term().is_empty() {
         // A stride through the library: varied, and the same while the page is open.
-        let own: Vec<usize> = if app.live.is_some() { app.library.picks.clone() } else { (0..app.library.titles.len()).collect() }.into_iter().filter(|&at| app.library.titles[at].offer.is_none() && app.library.titles[at].poster.is_some()).collect();
-        let picks: Vec<usize> = (0..own.len().min(12)).map(|i| own[i * 7 % own.len()]).fold(Vec::new(), |mut all, at| { if !all.contains(&at) { all.push(at); } all });
+        let own: Vec<Id<Title>> = app.library.picks.iter().copied().filter(|&at| app.library.titles[at].offer.is_none() && app.library.titles[at].poster.is_some()).collect();
+        let picks: Vec<Id<Title>> = (0..own.len().min(12)).map(|i| own[i * 7 % own.len()]).fold(Vec::new(), |mut all, at| { if !all.contains(&at) { all.push(at); } all });
         return if picks.is_empty() { Vec::new() } else { vec![("suggested", "Suggestions".into(), Shelf::Titles(picks))] };
     }
     [("shows", "Shows", Shelf::Titles(found.shows.clone())), ("movies", "Movies", Shelf::Titles(found.movies.clone())),
         ("people", "People", Shelf::People(found.people.clone())), ("offers", "Not in your library", Shelf::Titles(found.offers.clone()))]
-        .into_iter().filter(|(_, _, shelf)| match shelf { Shelf::Titles(list) | Shelf::People(list) => !list.is_empty() })
+        .into_iter().filter(|(_, _, shelf)| match shelf { Shelf::Titles(list) => !list.is_empty(), Shelf::People(list) => !list.is_empty() })
         .map(|(id, title, shelf)| (id, title.to_owned(), shelf)).collect()
 }
 
 /// The titles on each shelf.
-pub fn titles(app: &Bloom) -> Vec<(&'static str, Vec<usize>)> { shelves(app).into_iter().filter_map(|(id, _, shelf)| match shelf { Shelf::Titles(list) => Some((id, list)), Shelf::People(_) => None }).collect() }
+pub fn titles(app: &Bloom) -> Vec<(&'static str, Vec<Id<Title>>)> { shelves(app).into_iter().filter_map(|(id, _, shelf)| match shelf { Shelf::Titles(list) => Some((id, list)), Shelf::People(_) => None }).collect() }
 
-fn key(app: &Bloom, id: &str, shelf: &Shelf, at: usize) -> String {
-    format!("search-{id}-{}", if matches!(shelf, Shelf::People(_)) { &app.library.people[at].id } else { &app.library.titles[at].id })
-}
+pub fn key(shelf: &str, title: Id<Title>) -> String { keys::card(&format!("search-{shelf}"), title) }
+
+/// Not a title's key, so nothing looks for a title under it.
+fn person_key(person: Id<Person>) -> String { format!("search-people-{person}") }
 
 fn result_rows(app: &Bloom) -> Vec<Row> {
     shelves(app).iter().map(|(id, _, shelf)| {
-        let (Shelf::Titles(list) | Shelf::People(list)) = shelf;
-        Row::new(format!("search-{id}"), list.iter().map(|&at| key(app, id, shelf, at)))
+        let keys: Vec<String> = match shelf { Shelf::Titles(list) => list.iter().map(|&title| key(id, title)).collect(), Shelf::People(list) => list.iter().copied().map(person_key).collect() };
+        Row::new(format!("search-{id}"), keys)
     }).collect()
 }
 
@@ -140,7 +132,7 @@ pub fn arrow(s: &mut Bloom, focused: &str, dir: Dir) -> Option<String> {
 pub fn view(app: &Bloom, u: &Ui) -> El {
     let (m, term) = (&u.m, app.search.term());
     let focused = super::title_of(app, &app.focused).map(|at| &app.library.titles[at]);
-    let art = focused.map(|t| (t.id.as_str(), &t.backdrop));
+    let art = focused.map(|t| (t.id.tag(), &t.backdrop));
     if m.is_desktop() {
         let header = page::header(u, "Search", &detail(app), None);
         let body = col().absolute(0.0, 0.0).w_full().h_full().gap(m.space_m).pt(m.space_m).child(row().px(m.page_x).child(field(app, u, m.px(560.0))))
@@ -176,8 +168,8 @@ fn results(app: &Bloom, u: &Ui, term: &str) -> El {
     if shelves.is_empty() { return message(icons::SEARCH, "Find something to watch", "Type a title or a name."); }
     page::scroller(u, "search-scroll").scroll_margin(m.header * 2.0).pt(if m.is_desktop() { 0.0 } else { m.space_l }).gap(m.section_gap - m.shelf_room).children(shelves.iter().map(|(id, title, shelf)| {
         let cards = match shelf {
-            Shelf::Titles(list) => list.iter().map(|&at| title_card(app, u, key(app, id, shelf, at), at, false, None)).collect(),
-            Shelf::People(list) => list.iter().map(|&at| person_card(app, u, key(app, id, shelf, at), at, app.sources.get(&app.library.people[at].connection).map_or("", String::as_str))).collect(),
+            Shelf::Titles(list) => list.iter().map(|&at| title_card(app, u, key(id, at), at, false, None)).collect(),
+            Shelf::People(list) => list.iter().map(|&at| person_card(app, u, person_key(at), at, app.sources.get(at.connection()).map_or("", String::as_str))).collect(),
         };
         page::shelf(u, app, &format!("search-{id}"), title, "", cards)
     }))

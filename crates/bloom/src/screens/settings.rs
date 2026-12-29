@@ -178,10 +178,10 @@ fn playback(app: &Bloom, form: &mut Form<'_>) {
         .number("cache", "Video buffer", "Memory used to read ahead.", (50, 2048, 50), c.playback_cache_size_mb(), |n| format!("{n} MB"), Config::set_playback_cache_size_mb)
         .choice("buffering", "Startup buffering", "Remote mount waits for more video before it starts.", options(&BUFFERING), c.startup_buffering_mode(), Config::set_startup_buffering_mode);
     for view in &app.library.views {
-        let id = view.id.clone();
+        let id = view.id.id();
         let choices = std::iter::once(("Use default".to_owned(), None)).chain(BUFFERING.map(|(label, mode)| (label.to_owned(), Some(mode)))).collect();
-        form.choice(format!("buffering-{id}"), &format!("Startup buffering for {}", view.name), "", choices, c.library_startup_buffering_mode(&view.id),
-            move |c, mode| c.set_library_startup_buffering_mode(&id, mode));
+        form.choice(format!("buffering-{id}"), &format!("Startup buffering for {}", view.name), "", choices, c.library_startup_buffering_mode(id),
+            move |c, mode| c.set_library_startup_buffering_mode(id, mode));
     }
 }
 
@@ -357,9 +357,9 @@ fn mpv(app: &Bloom, form: &mut Form<'_>) {
     form.group("Which profile plays").note("A profile is a set of options for mpv, the player Bloom uses.")
         .choice("mpv-default", "Default profile", "", named.clone(), c.default_mpv_profile(), |c, name| c.set_default_mpv_profile(&name));
     for view in &app.library.views {
-        let id = view.id.clone();
+        let id = view.id.id();
         let choices = std::iter::once(("Use default".to_owned(), None)).chain(names.iter().map(|name| (name.clone(), Some(name.clone())))).collect();
-        form.choice(format!("mpv-library-{id}"), &view.name, "", choices, c.library_mpv_profile(&view.id), move |c, name| c.set_library_mpv_profile(&id, name.as_deref()));
+        form.choice(format!("mpv-library-{id}"), &view.name, "", choices, c.library_mpv_profile(id), move |c, name| c.set_library_mpv_profile(id, name.as_deref()));
     }
     let name = app.settings.profile.clone().filter(|name| names.contains(name)).unwrap_or_else(|| c.default_mpv_profile());
     let built_in = bloom_config::config::BUILT_IN_PROFILES.contains(&name.as_str());
@@ -673,6 +673,6 @@ pub fn view(app: &Bloom, u: &Ui) -> El {
     let list = if app.settings.section == Section::Subtitles { col().absolute(0.0, 0.0).w_full().h_full().gap(m.space_m).pt(m.shelf_room).child(row().px(m.space_m).child(subtitle_preview(app, u))).child(rune::el().w_full().grow(1.0).min_h(0.0).child(list)) } else { list };
     let body = row().w_full().h_full().px(m.page_x).gap(m.space_xl).child(rail.pt(m.shelf_room))
         .child(rune::el().grow(1.0).min_w(0.0).h_full().child(list));
-    let art = app.library.titles.first();
-    page::plain(u, art.map(|t| (t.id.as_str(), &t.backdrop)), col().w_full().child(page::header(u, "Settings", "", None)).children(unsaved(app, u)), body)
+    let art = app.library.titles.iter().next();
+    page::plain(u, art.map(|t| (t.id.tag(), &t.backdrop)), col().w_full().child(page::header(u, "Settings", "", None)).children(unsaved(app, u)), body)
 }

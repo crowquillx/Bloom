@@ -5,8 +5,11 @@
 mod app;
 mod clock;
 mod art;
+mod demo;
 mod icons;
+mod id;
 mod input;
+mod keys;
 mod library;
 mod live;
 mod media;
@@ -22,6 +25,8 @@ use bloom_config::security::CredentialStore;
 use bloom_config::logging::{LogOptions, Logger};
 use bloom_config::{Config, Paths};
 use bloom_rt::Timers;
+use id::Id;
+use library::Title;
 use metrics::LayoutMode;
 use rune::{App, AppSpec, TextEdit};
 use screens::onboarding::{ServerKind, Step};
@@ -40,20 +45,20 @@ const SCENES: &[(&str, fn(&mut Bloom))] = &[
     ("home-tv", |s| { s.config.set_layout_mode(LayoutMode::TenFoot); s.onboarding = None; }),
     ("home-desk", |s| { s.onboarding = None; s.config.set_layout_mode(LayoutMode::Desktop); }),
     ("library-tv", |s| library(s, app::Page::Series)),
-    ("library-desk", |s| { desk(s, app::Page::Library(0)); screens::grid::read(s); }),
-    ("filters-tv", |s| { library(s, app::Page::Library(1)); s.grid.panel = Some(screens::grid::Panel::Filters); }),
-    ("filters-desk", |s| { desk(s, app::Page::Library(0)); screens::grid::read(s); s.grid.panel = Some(screens::grid::Panel::Filters); }),
-    ("shelves-tv", |s| { library(s, app::Page::Library(0)); s.grid.look = screens::grid::Look::Shelves; }),
-    ("collections-tv", |s| { library(s, app::Page::Library(0)); s.grid.look = screens::grid::Look::Collections; }),
-    ("shelves-desk", |s| { desk(s, app::Page::Library(0)); screens::grid::read(s); s.grid.look = screens::grid::Look::Shelves; }),
+    ("library-desk", |s| { let page = nth_library(s, 0); desk(s, page); screens::grid::read(s); }),
+    ("filters-tv", |s| { let page = nth_library(s, 1); library(s, page); s.grid.panel = Some(screens::grid::Panel::Filters); }),
+    ("filters-desk", |s| { let page = nth_library(s, 0); desk(s, page); screens::grid::read(s); s.grid.panel = Some(screens::grid::Panel::Filters); }),
+    ("shelves-tv", |s| { let page = nth_library(s, 0); library(s, page); s.grid.look = screens::grid::Look::Shelves; }),
+    ("collections-tv", |s| { let page = nth_library(s, 0); library(s, page); s.grid.look = screens::grid::Look::Collections; }),
+    ("shelves-desk", |s| { let page = nth_library(s, 0); desk(s, page); screens::grid::read(s); s.grid.look = screens::grid::Look::Shelves; }),
     ("history-tv", |s| (s.onboarding, s.page) = (None, app::Page::History)),
     ("history-desk", |s| desk(s, app::Page::History)),
     ("devices-tv", |s| (s.onboarding, s.page) = (None, app::Page::Devices)),
     ("devices-desk", |s| desk(s, app::Page::Devices)),
     ("taste-tv", |s| { (s.onboarding, s.page) = (None, app::Page::Taste); s.taste.picked = s.taste.items.iter().copied().skip(1).step_by(2).take(3).collect(); }),
     ("taste-desk", |s| { desk(s, app::Page::Taste); s.taste.picked = s.taste.items.iter().copied().skip(1).step_by(2).take(5).collect(); }),
-    ("shelf-failed-tv", |s| { library(s, app::Page::Library(0)); broken_shelf(s); }),
-    ("shelf-failed-desk", |s| { desk(s, app::Page::Library(0)); screens::grid::read(s); broken_shelf(s); }),
+    ("shelf-failed-tv", |s| { let page = nth_library(s, 0); library(s, page); broken_shelf(s); }),
+    ("shelf-failed-desk", |s| { let page = nth_library(s, 0); desk(s, page); screens::grid::read(s); broken_shelf(s); }),
     ("seasons-failed-tv", |s| (s.onboarding, s.page) = (None, app::Page::Title(without_seasons(s)))),
     ("seasons-failed-desk", |s| { let at = without_seasons(s); desk(s, app::Page::Title(at)); }),
     ("title-tv", |s| (s.onboarding, s.page) = (None, app::Page::Title(detailed(s)))),
@@ -62,8 +67,8 @@ const SCENES: &[(&str, fn(&mut Bloom))] = &[
     ("movie-desk", |s| desk(s, app::Page::Title(movie(s)))),
     ("episode-tv", |s| (s.onboarding, s.page) = (None, episode(s))),
     ("episode-desk", |s| { let page = episode(s); desk(s, page); }),
-    ("collection-tv", |s| (s.onboarding, s.page) = (None, app::Page::Collection(0))),
-    ("collection-desk", |s| desk(s, app::Page::Collection(0))),
+    ("collection-tv", |s| (s.onboarding, s.page) = (None, collection(s))),
+    ("collection-desk", |s| { let page = collection(s); desk(s, page); }),
     ("next-tv", |s| ending(s, 0, false)),
     ("next-ask-tv", |s| ending(s, 0, true)),
     ("next-desk", |s| { s.config.set_layout_mode(LayoutMode::Desktop); ending(s, 0, false); }),
@@ -78,8 +83,8 @@ const SCENES: &[(&str, fn(&mut Bloom))] = &[
     ("upcoming-desk", |s| desk(s, app::Page::Upcoming)),
     ("discover-tv", |s| (s.onboarding, s.page) = (None, app::Page::Discover)),
     ("discover-desk", |s| desk(s, app::Page::Discover)),
-    ("person-tv", |s| (s.onboarding, s.page) = (None, app::Page::Person(0))),
-    ("person-desk", |s| desk(s, app::Page::Person(0))),
+    ("person-tv", |s| (s.onboarding, s.page) = (None, person(s))),
+    ("person-desk", |s| { let page = person(s); desk(s, page); }),
     ("settings-tv", |s| (s.onboarding, s.page) = (None, app::Page::Settings)),
     ("update-tv", |s| about(s, true)), ("about-tv", |s| about(s, false)),
     ("spaces-tv", |s| spaces(s, "")), ("space-tv", |s| spaces(s, "s1")),
@@ -103,7 +108,7 @@ const SCENES: &[(&str, fn(&mut Bloom))] = &[
 
 fn playing(s: &mut Bloom, controls: bool) {
     let title = detailed(s);
-    let mut player = screens::player::demo(s, title);
+    let mut player = demo::player(s, title);
     // Screenshots keep the controls up however long they take.
     (player.overlay.shown, player.overlay.until) = (controls, f64::MAX);
     (s.onboarding, s.page, s.player) = (None, app::Page::Player, Some(player));
@@ -113,9 +118,8 @@ fn playing(s: &mut Bloom, controls: bool) {
 fn ending(s: &mut Bloom, nth: usize, asks: bool) {
     use screens::after::{After, Ending};
     let series = detailed(s);
-    let movie = s.library.details.keys().copied().filter(|&at| s.library.titles[at].kind == library::Kind::Movie).min().unwrap_or(0);
-    let detail = &s.library.details[&series];
-    let next = screens::after::Next::at(detail, detail.opening_season(), 1).filter(|_| nth == 0);
+    let movie = movie(s);
+    let next = s.library.details[&series].opening_season().and_then(|season| Some(screens::after::Next::at(season, season.episodes.get(1)?))).filter(|_| nth == 0);
     let what = next.map_or(Ending::Movie, |next| Ending::Next(Box::new(next)));
     // Screenshots show the countdown under way.
     let counting = (nth == 0 && !asks).then_some((7.0, 10));
@@ -127,13 +131,13 @@ fn ending(s: &mut Bloom, nth: usize, asks: bool) {
 /// With a new version to install, and the notice about it.
 fn about(s: &mut Bloom, notice: bool) {
     (s.onboarding, s.page, s.settings.section) = (None, app::Page::Settings, screens::settings::Section::About);
-    s.update = Some(bloom_updates::UpdateState { show_startup_popup: notice, ..live::updates::demo() });
+    s.update = Some(bloom_updates::UpdateState { show_startup_popup: notice, ..demo::update() });
 }
 
 fn spaces(s: &mut Bloom, open: &str) {
-    use screens::spaces::{self, Level};
+    use screens::spaces::Level;
     (s.onboarding, s.page, s.settings.section) = (None, app::Page::Settings, screens::settings::Section::Spaces);
-    s.workspace = spaces::demo();
+    s.workspace = demo::workspace();
     if !open.is_empty() { s.settings.level = Level::Space(open.into()); }
 }
 
@@ -150,18 +154,26 @@ fn library(s: &mut Bloom, page: app::Page) {
 /// A shelf whose other titles could not be read, short enough to show its end.
 fn broken_shelf(s: &mut Bloom) {
     s.grid.look = screens::grid::Look::Shelves;
-    if let Some(shelf) = s.grid.shelves.first_mut() { shelf.items.truncate(2); s.grid.more.insert(shelf.id.clone()); s.grid.broken.insert(shelf.id.clone()); }
+    let grid = &mut s.grid;
+    if let Some(shelf) = grid.shelves.first_mut() { shelf.items.truncate(2); grid.more.insert(shelf.id.clone()); grid.broken.insert(shelf.id.clone()); }
 }
 
 /// A series whose seasons the server did not say.
-fn without_seasons(s: &mut Bloom) -> usize {
+fn without_seasons(s: &mut Bloom) -> Id<Title> {
     let at = detailed(s);
     let detail = s.library.details.entry(at).or_default();
     (detail.seasons, detail.no_seasons) = (Vec::new(), Some(ui::page::Reading::Failed("The server took too long to answer.".into())));
     at
 }
 
-fn movie(s: &Bloom) -> usize { s.library.details.keys().copied().filter(|&at| s.library.titles[at].kind == library::Kind::Movie).min().unwrap_or(0) }
+fn movie(s: &Bloom) -> Id<Title> { s.library.titles.ids().find(|&id| s.library.details.contains_key(&id) && s.library.titles[id].kind == library::Kind::Movie).unwrap_or_default() }
+
+fn collection(s: &Bloom) -> app::Page { app::Page::Collection(s.library.collections.ids().next().unwrap_or_default()) }
+
+fn person(s: &Bloom) -> app::Page { app::Page::Person(s.library.people.ids().next().unwrap_or_default()) }
+
+/// The nth library in the sidebar.
+fn nth_library(s: &Bloom, nth: usize) -> app::Page { app::Page::Library(s.library.views[nth].id) }
 
 /// The episode to continue of the first series.
 fn episode(s: &Bloom) -> app::Page {
@@ -171,12 +183,12 @@ fn episode(s: &Bloom) -> app::Page {
 }
 
 /// The first series whose own page has seasons.
-fn detailed(s: &Bloom) -> usize {
-    s.library.details.iter().filter(|(_, detail)| !detail.seasons.is_empty()).map(|(&at, _)| at).min().unwrap_or(0)
+fn detailed(s: &Bloom) -> Id<Title> {
+    s.library.titles.ids().find(|id| s.library.details.get(id).is_some_and(|detail| !detail.seasons.is_empty())).unwrap_or_default()
 }
 
 fn step(s: &mut Bloom, step: Step) {
-    let setup = s.onboarding.get_or_insert_with(screens::onboarding::Onboarding::demo);
+    let setup = s.onboarding.get_or_insert_default();
     (setup.step, setup.server) = (step, ServerKind::Jellyfin);
     if step >= Step::Address { setup.address = TextEdit::new(&setup.found[0].address); }
     if step >= Step::SignIn { setup.username = TextEdit::new("lina"); }

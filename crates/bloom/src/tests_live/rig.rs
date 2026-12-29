@@ -2,6 +2,8 @@
 //! keyring in memory and an mpv that only remembers. The rest is what the app runs.
 
 use crate::app::{Bloom, Page};
+use crate::id::Id;
+use crate::library::Title;
 use crate::live::{self, Live, World};
 use crate::tests::{TV, focus, press};
 use crate::{App, fresh, scratch_config, spec};
@@ -146,6 +148,7 @@ fn respond(state: &mut State, request: &Request) -> Reply {
         return match url.path() {
             "/System/Info/Public" => Reply::json(200, json!({ "Id": "server-1", "ServerName": "Media", "Version": "10.11.0", "ProductName": "Jellyfin Server", "StartupWizardCompleted": true }).to_string()),
             "/QuickConnect/Enabled" => Reply::json(200, "false"),
+            "/Users/AuthenticateByName" => Reply::json(200, json!({ "AccessToken": "token-alice", "ServerId": "server-1", "User": { "Id": "u-alice", "Name": "alice", "Policy": {} } }).to_string()),
             _ => Reply::json(401, "{}"),
         };
     };
@@ -349,7 +352,7 @@ impl Rig {
 
     /// The title with this id, which the pages have shown.
     #[track_caller]
-    pub fn title(&self, id: &str) -> usize { self.rt.state.library.titles.iter().position(|title| title.id == id).unwrap_or_else(|| panic!("{id} is not known")) }
+    pub fn title(&self, id: &str) -> Id<Title> { self.rt.state.library.titles.ids().find(|title| title.id() == id).unwrap_or_else(|| panic!("{id} is not known")) }
 
     /// Exactly one element has focus, it is on screen, and Bloom and the window agree on it.
     #[track_caller]
