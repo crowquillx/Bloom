@@ -14,9 +14,13 @@ mod linux;
 #[cfg(windows)]
 mod native;
 mod rates;
+#[cfg(any(windows, test))]
+mod several;
 mod worker;
 
 use std::fmt;
+#[cfg(windows)]
+use std::sync::PoisonError;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -119,7 +123,14 @@ pub struct DisplayDiagnostics {
     pub captured_stderr_bytes: usize,
 }
 
-pub struct DisplayManager { options: DisplayOptions, baseline: f64, state: Mutex<State> }
+pub struct DisplayManager {
+    options: DisplayOptions,
+    baseline: f64,
+    state: Mutex<State>,
+    /// Bloom's own HDR switches, by display.
+    #[cfg(windows)]
+    switched: native::Switched,
+}
 
 #[derive(Default)]
 struct State {
@@ -211,7 +222,11 @@ impl DisplayManager {
             ..options
         };
         let baseline = current_rate(&options);
-        Self { options, baseline, state: Mutex::new(State { settings, ..State::default() }) }
+        Self {
+            options, baseline, state: Mutex::new(State { settings, ..State::default() }),
+            #[cfg(windows)]
+            switched: native::Switched::default(),
+        }
     }
 
     /// Takes effect with the next operation.
@@ -257,8 +272,10 @@ impl DisplayManager {
             self.desktop_without(&state.settings.hdr_command)
         };
         if let Some(desktop) = desktop { return self.set_desktop_hdr(&turn, desktop, enabled); }
+        // Without a command only the displays that Bloom switches go back, so one that had HDR
+        // before does not count.
         #[cfg(windows)]
-        let system_state = Some(native::is_hdr_enabled());
+        let system_state = (!self.lock().settings.hdr_command.trim().is_empty()).then(native::is_hdr_enabled);
         #[cfg(not(windows))]
         let system_state = None;
 
@@ -606,11 +623,12 @@ impl DisplayManager {
 #[cfg(windows)]
 impl DisplayManager {
     fn set_native_hdr(&self, turn: &Turn, switch: HdrSwitch) -> Result<HdrSwitch, DisplayError> {
-        let (enabled, deadline) = (switch.requested, self.options.deadline);
-        // Asked again on the worker, where an earlier switch can no longer be under way.
+        let (enabled, deadline, switched) = (switch.requested, self.options.deadline, self.switched.clone());
         worker::run(&turn.cancel, deadline, move |guard| {
-            let before = native::is_hdr_enabled();
-            native::set_hdr(enabled, deadline, guard).map(|()| HdrSwitch { requested: enabled, before })
+            native::set_hdr(enabled, &switched, deadline, guard)?;
+            // With nothing switched there is nothing to go back to.
+            let is_ours = !switched.lock().unwrap_or_else(PoisonError::into_inner).is_empty();
+            Ok(HdrSwitch { requested: enabled, before: enabled && !is_ours })
         })
     }
 
@@ -626,12 +644,13 @@ impl DisplayManager {
         let (original_hdr, settings, limits) = (state.original_hdr, state.settings.clone(),
             RunLimits { deadline: self.options.deadline, output: 0, placement: Placement::Isolated });
         let rate = state.needs_refresh_restore().then(|| state.original_rate.unwrap_or(self.baseline));
+        let switched = self.switched.clone();
         worker::queue(move || {
             if let Some(original) = original_hdr {
                 let command = command::hdr_command(&settings.hdr_command, original);
                 match command::parse(&command) {
                     Some(command) => { let _ = run_split(command, limits, &Cancel::default()); }
-                    None => { let _ = native::set_hdr(original, limits.deadline, &|| true); }
+                    None => { let _ = native::set_hdr(original, &switched, limits.deadline, &|| true); }
                 }
             }
             if let Some(rate) = rate { let _ = native::restore_refresh_rate(rate, &|| true); }

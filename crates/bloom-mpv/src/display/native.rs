@@ -1,5 +1,6 @@
 //! The Windows display API.
 
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Devices::Display::{
@@ -8,13 +9,14 @@ use windows::Win32::Devices::Display::{
     DISPLAYCONFIG_PATH_INFO, DISPLAYCONFIG_SET_ADVANCED_COLOR_STATE, DisplayConfigGetDeviceInfo, DisplayConfigSetDeviceInfo,
     GetDisplayConfigBufferSizes, QDC_ONLY_ACTIVE_PATHS, QueryDisplayConfig,
 };
-use windows::Win32::Foundation::ERROR_SUCCESS;
+use windows::Win32::Foundation::{ERROR_SUCCESS, LUID};
 use windows::Win32::Graphics::Gdi::{
     CDS_FULLSCREEN, CDS_TYPE, ChangeDisplaySettingsExW, DEVMODEW, DISP_CHANGE_SUCCESSFUL, DM_DISPLAYFREQUENCY,
     ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW,
 };
 use windows_core::PCWSTR;
 
+use super::several::{self, Refusal};
 use super::worker::{Guard, SETTLE_POLL, check};
 use super::{DisplayError, rates};
 
@@ -34,63 +36,74 @@ fn active_paths() -> Result<Vec<DISPLAYCONFIG_PATH_INFO>, DisplayError> {
     Ok(path_list)
 }
 
-/// Whether the display runs in advanced colour, which is how Windows does HDR.
-fn hdr_state(path: &DISPLAYCONFIG_PATH_INFO) -> Option<bool> {
+/// A display as Windows names it: the adapter's id in two parts, and the target on it.
+type Target = (u32, i32, u32);
+/// The displays Bloom turned HDR on for. Shared with the worker, which may outlive the call.
+pub(super) type Switched = Arc<Mutex<Vec<Target>>>;
+
+fn target(path: &DISPLAYCONFIG_PATH_INFO) -> Target { (path.targetInfo.adapterId.LowPart, path.targetInfo.adapterId.HighPart, path.targetInfo.id) }
+
+fn adapter(target: &Target) -> LUID { LUID { LowPart: target.0, HighPart: target.1 } }
+
+/// Whether the display can run in advanced colour, which is how Windows does HDR, and whether it does.
+fn hdr_state(target: &Target) -> Option<(bool, bool)> {
     let mut info = DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO {
         header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
             r#type: DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO,
             size: size_of::<DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO>() as u32,
-            adapterId: path.targetInfo.adapterId,
-            id: path.targetInfo.id,
+            adapterId: adapter(target),
+            id: target.2,
         },
         ..Default::default()
     };
     // SAFETY: the header starts a structure of the size and type it names; the union is plain bits.
-    // The second bit is `advancedColorEnabled`.
-    unsafe { (DisplayConfigGetDeviceInfo(&mut info.header) == 0).then(|| info.Anonymous.value & 0b10 != 0) }
+    // The first bit is `advancedColorSupported`, the second `advancedColorEnabled`.
+    unsafe { (DisplayConfigGetDeviceInfo(&mut info.header) == 0).then_some((info.Anonymous.value & 0b01 != 0, info.Anonymous.value & 0b10 != 0)) }
 }
 
-pub(super) fn is_hdr_enabled() -> bool { active_paths().is_ok_and(|paths| paths.iter().any(|path| hdr_state(path) == Some(true))) }
+fn is_on(target: &Target) -> Option<bool> { hdr_state(target).map(|(_, on)| on) }
 
-/// Switches every active display and waits until each one reports the new state.
-pub(super) fn set_hdr(enabled: bool, deadline: Duration, guard: Guard) -> Result<(), DisplayError> {
+pub(super) fn is_hdr_enabled() -> bool { active_paths().is_ok_and(|paths| paths.iter().any(|path| is_on(&target(path)) == Some(true))) }
+
+/// Turns HDR on for every active display that can do it, or off for those in `switched`, and waits
+/// until each one reports the new state.
+pub(super) fn set_hdr(enabled: bool, switched: &Switched, deadline: Duration, guard: Guard) -> Result<(), DisplayError> {
     check(guard)?;
     let until = Instant::now() + deadline;
-    let paths = active_paths()?;
-    let (mut handled, mut failure) = (false, None);
-    for path in &paths {
-        check(guard)?;
-        let target = path.targetInfo.id;
-        let before = hdr_state(path);
-        if before == Some(enabled) { handled = true; continue; }
-        if before.is_none() { failure = Some(format!("display {target} does not tell its HDR state")); }
+    let displays: Vec<(Target, Option<bool>)> = active_paths()?.iter().map(target).filter_map(|target| match hdr_state(&target) {
+        Some((false, false)) => None,
+        state => Some((target, state.map(|(_, on)| on))),
+    }).collect();
+    if enabled && displays.is_empty() { return Err(DisplayError::Failed("no active display does HDR".into())); }
+    // Only this thread changes the list.
+    let mut switched = switched.lock().unwrap_or_else(PoisonError::into_inner);
+    let result = several::switch(&displays, &mut switched, enabled, |target| set_display_hdr(target, enabled, until, guard));
+    check(guard)?;
+    result.map_err(DisplayError::Failed)
+}
 
-        let mut request = DISPLAYCONFIG_SET_ADVANCED_COLOR_STATE {
-            header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
-                r#type: DISPLAYCONFIG_DEVICE_INFO_SET_ADVANCED_COLOR_STATE,
-                size: size_of::<DISPLAYCONFIG_SET_ADVANCED_COLOR_STATE>() as u32,
-                adapterId: path.targetInfo.adapterId,
-                id: target,
-            },
-            ..Default::default()
-        };
-        request.Anonymous.value = u32::from(enabled);
-        // SAFETY: the header starts a structure of the size and type it names.
-        let result = unsafe { DisplayConfigSetDeviceInfo(&request.header) };
-        log::info!("HDR {} for display {target}: result {result}", if enabled { "on" } else { "off" });
-        if result != 0 { failure = Some(format!("display {target} refused the HDR switch: error {result}")); continue; }
-        handled = true;
-        while hdr_state(path) != Some(enabled) {
-            check(guard)?;
-            if Instant::now() >= until { failure = Some(format!("display {target} did not settle after the HDR switch")); break; }
-            std::thread::sleep(SETTLE_POLL);
-        }
+fn set_display_hdr(target: &Target, enabled: bool, until: Instant, guard: Guard) -> Result<(), Refusal> {
+    let name = target.2;
+    if !guard() { return Err(Refusal::Unchanged(format!("display {name} was not switched any more"))); }
+    let mut request = DISPLAYCONFIG_SET_ADVANCED_COLOR_STATE {
+        header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
+            r#type: DISPLAYCONFIG_DEVICE_INFO_SET_ADVANCED_COLOR_STATE,
+            size: size_of::<DISPLAYCONFIG_SET_ADVANCED_COLOR_STATE>() as u32,
+            adapterId: adapter(target),
+            id: name,
+        },
+        ..Default::default()
+    };
+    request.Anonymous.value = u32::from(enabled);
+    // SAFETY: the header starts a structure of the size and type it names.
+    let result = unsafe { DisplayConfigSetDeviceInfo(&request.header) };
+    log::info!("HDR {} for display {name}: result {result}", if enabled { "on" } else { "off" });
+    if result != 0 { return Err(Refusal::Unchanged(format!("display {name} refused the HDR switch: error {result}"))); }
+    while is_on(target) != Some(enabled) {
+        if !guard() || Instant::now() >= until { return Err(Refusal::Unclear(format!("display {name} did not settle after the HDR switch"))); }
+        std::thread::sleep(SETTLE_POLL);
     }
-    match failure {
-        Some(reason) => Err(DisplayError::Failed(reason)),
-        None if handled => Ok(()),
-        None => Err(DisplayError::Failed("no active display".into())),
-    }
+    Ok(())
 }
 
 fn current_mode() -> Option<DEVMODEW> {

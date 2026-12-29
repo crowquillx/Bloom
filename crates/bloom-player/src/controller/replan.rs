@@ -251,6 +251,10 @@ impl Controller {
                 log::warn!(target: "bloom.playback", "The server did not change the stream: {}", error.user_message);
                 self.undo_replan(previous);
             }
+            Ok(_) if self.state().is_running() && self.state() != PlaybackState::Loading => {
+                log::warn!(target: "bloom.playback", "The server answered without a stream");
+                self.undo_replan(previous);
+            }
             Ok(_) => {
                 self.replans.queued = None;
                 self.forget_refused_seek();

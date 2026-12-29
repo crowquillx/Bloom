@@ -88,7 +88,7 @@ display, GPU, HDR screen or receiver; the desktops were tried in a virtual machi
 | Current refresh rate on Linux | supplied by the UI through `DisplayOptions::current_refresh_rate`; 60 Hz without it | `src/display.rs` |
 | Linux without commands (new): KDE, GNOME, Cinnamon, Sway, Hyprland, Mango, Umbriel, Jay, gamescope, X11 and any `wlr-output-management` desktop | done, tried in a virtual machine with a virtual HDR screen, see `docs/linux-hdr.md` | `src/display/desktop.rs`, `src/display/linux/` |
 | A switch counts once the desktop reports it; the screen, its mode and its HDR go back, also on quitting and when a switch could not be checked (new) | done, with a stand-in desktop and as above | `src/display.rs` |
-| Windows refresh and HDR | done, unverified: no Windows machine | `src/display/native.rs` |
+| Windows refresh and HDR. Only the displays Bloom switched to HDR go back, and those without HDR are left alone (new; C++ switched every display) | done, unverified: no Windows machine; which displays to switch is tested | `src/display/native.rs`, `src/display/several.rs` |
 
 ## Audio output
 

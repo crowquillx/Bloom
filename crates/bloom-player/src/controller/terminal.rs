@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use bloom_mpv::DisplayClaim;
+use bloom_mpv::{DisplayClaim, DisplayError};
 use bloom_policy::completion::{EndedPlayback, PostPlaybackScreen};
 
 use super::phase::{Event, Failure};
@@ -15,6 +15,9 @@ use crate::state::{AfterMovie, PlaybackState, PlayerEvent};
 const AFTER_MOVIE_LIMIT: Duration = Duration::from_secs(5 * 60);
 /// A display needs a moment after leaving HDR before it takes another mode.
 const HDR_SETTLES: Duration = Duration::from_millis(300);
+/// When a display that did not go back is asked again. After the last one only the next title or
+/// quitting does.
+const RESTORE_AGAIN: [Duration; 3] = [Duration::from_secs(5), Duration::from_secs(30), Duration::from_secs(120)];
 
 /// Why playback ends. A later reason wins when it is worse.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -77,6 +80,8 @@ pub(crate) struct DisplayRestore {
     /// The movie whose screen holds the display, and when it must let go.
     after_movie: Option<(u64, Timer)>,
 }
+
+fn is_worth_another_try(result: &Result<(), DisplayError>) -> bool { matches!(result, Err(DisplayError::TimedOut | DisplayError::Failed(_))) }
 
 impl DisplayRestore {
     pub fn is_under_way(&self) -> bool { self.under_way }
@@ -280,34 +285,46 @@ impl Controller {
 
     fn restore_display(&mut self, needs: Needs) {
         self.cancel_display_restore();
+        self.give_display_back(needs, 0);
+    }
+
+    /// `tried` counts the earlier tries.
+    fn give_display_back(&mut self, needs: Needs, tried: usize) {
         if needs == Needs::default() { return; }
         let turn = self.restore.turn.load(Ordering::Acquire);
         self.restore.under_way = true;
         // Queued, so that a title that starts right now still keeps the display.
         self.later(move |c| {
             if c.restore.turn.load(Ordering::Acquire) != turn { return; }
-            if !needs.hdr { return c.restore_refresh_rate(); }
+            if !needs.hdr { return c.restore_refresh_rate(false, tried); }
             // HDR goes first: leaving it may set another mode.
             c.display_work(|display| display.set_hdr(false), move |c, result| {
                 if let Err(error) = &result { log::warn!(target: "bloom.display", "HDR was not turned off: {error:?}"); }
+                let failed = is_worth_another_try(&result);
                 if !needs.refresh_rate {
-                    c.restore.under_way = false;
-                    return;
-                }
-                if result.is_ok() {
-                    c.restore.settle_timer = Some(c.after(HDR_SETTLES, |c| c.restore_refresh_rate()));
+                    c.display_given_back(Needs { hdr: failed, refresh_rate: false }, tried);
+                } else if result.is_ok() {
+                    c.restore.settle_timer = Some(c.after(HDR_SETTLES, move |c| c.restore_refresh_rate(false, tried)));
                 } else {
-                    c.restore_refresh_rate();
+                    c.restore_refresh_rate(failed, tried);
                 }
             });
         });
     }
 
-    fn restore_refresh_rate(&mut self) {
-        self.display_work(DisplayClaim::restore_refresh_rate, |c, result| {
-            c.restore.under_way = false;
+    fn restore_refresh_rate(&mut self, hdr_failed: bool, tried: usize) {
+        self.display_work(DisplayClaim::restore_refresh_rate, move |c, result| {
+            c.display_given_back(Needs { hdr: hdr_failed, refresh_rate: is_worth_another_try(&result) }, tried);
             if let Err(error) = result { log::warn!(target: "bloom.display", "The refresh rate was not restored: {error:?}"); }
         });
+    }
+
+    /// One round is over, and `left` did not go back. Quitting has a way of its own for that.
+    fn display_given_back(&mut self, left: Needs, tried: usize) {
+        self.restore.under_way = false;
+        if left == Needs::default() || self.is_closing() { return; }
+        let Some(&pause) = RESTORE_AGAIN.get(tried) else { return };
+        self.restore.settle_timer = Some(self.after(pause, move |c| c.give_display_back(left, tried + 1)));
     }
 
     pub fn restore_parked_display(&mut self) {

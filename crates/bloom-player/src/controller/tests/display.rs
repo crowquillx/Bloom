@@ -107,6 +107,58 @@ fn a_display_that_fails_does_not_stop_playback() {
     assert_eq!(rig.mpv.starts(), 1);
 }
 
+/// The display takes nothing back while this file is there.
+fn stubborn() -> (Rig, std::path::PathBuf) {
+    let mut rig = with_display("true", "true");
+    let stuck = rig.directory.path().join("stuck");
+    let log = rig.directory.path().join("display.txt");
+    let command = |note: &str| format!("/bin/sh -c \"echo {note} >> {}; test ! -e {}\"", log.display(), stuck.display());
+    rig.config.set_linux_hdr_command(&command("hdr {STATE}"));
+    rig.config.set_linux_refresh_rate_command(&command("rate {RATE}"));
+    rig.play(movie_request("movie-1"));
+    rig.start_pictures();
+    rig.at(20.0);
+    std::fs::write(&stuck, "").unwrap();
+    rig.told();
+    rig.act(|player| player.stop());
+    assert_eq!(rig.told(), BACK, "the rate does not wait for HDR");
+    (rig, stuck)
+}
+
+#[test]
+fn a_display_that_did_not_go_back_is_asked_again() {
+    let (mut rig, stuck) = stubborn();
+    rig.pass(4);
+    assert!(rig.told().is_empty());
+    rig.pass(1);
+    assert_eq!(rig.told(), BACK);
+    std::fs::remove_file(stuck).unwrap();
+    rig.pass(30);
+    rig.pass(1);
+    assert_eq!(rig.told(), BACK);
+    assert!(!rig.display.needs_hdr_restore() && !rig.display.needs_refresh_restore());
+    rig.pass(600);
+    assert!(rig.told().is_empty());
+}
+
+#[test]
+fn a_display_that_never_goes_back_is_not_asked_for_ever() {
+    let (mut rig, _stuck) = stubborn();
+    for _ in 0..100 { rig.pass(30); }
+    assert_eq!(rig.told(), [BACK; 3].concat());
+}
+
+#[test]
+fn a_new_title_ends_the_tries_to_give_the_display_back() {
+    let (mut rig, stuck) = stubborn();
+    std::fs::remove_file(stuck).unwrap();
+    rig.play(movie_request("movie-1"));
+    rig.start_pictures();
+    rig.told();
+    rig.pass(300);
+    assert!(rig.told().is_empty(), "the film keeps its display");
+}
+
 #[test]
 fn a_changed_rate_gets_time_to_settle() {
     let mut rig = with_display("true", "true");

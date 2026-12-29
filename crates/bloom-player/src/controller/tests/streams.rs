@@ -383,3 +383,15 @@ fn a_seek_in_a_stream_that_was_replaced_can_be_refused() {
     rig.act(|player| player.seek_relative(10.0));
     assert_eq!(rig.server.replans().last().map(|replan| replan.position_ms), Some(510_000));
 }
+
+#[test]
+fn an_answer_without_a_stream_puts_the_choice_back() {
+    let mut rig = watching_packaged(0, 0);
+    rig.at(10.0);
+    let before = rig.state().audio_track;
+    rig.act(|player| player.set_audio_track(Some(1)));
+    assert_ne!(rig.state().audio_track, before);
+    rig.answer_replan(PlaybackDescriptor::default());
+    assert!(rig.mpv.named("loadfile").is_empty(), "the old stream plays on");
+    assert_eq!(rig.state().audio_track, before);
+}
