@@ -15,6 +15,7 @@ Nothing here was tried on Windows, with a real controller, on a TV, or against a
 |---|---|---|---|
 | `Main` | Navigation, Back, focus return, full screen, key map, M between page and bar | `app.rs`, `nav.rs`, `input.rs` | T S R |
 | | Only Home stays behind a page of the bar, so Back leads there however many were visited | `Bloom::visit_section` in `app.rs` | T |
+| | One running Bloom for each user; another launch brings its window forward, also from Flatpak, after a crash and while the first one quits. New: the old app allowed several | `alone.rs` | T for the lock; the launches by hand on a virtual X11 display. Not on Wayland, in a real Flatpak or on Windows |
 | | Power menu, quit question, restart, restart and shut down the computer | `screens/session.rs` | T; the power commands were not run |
 | | Sign-out question, expired session, space-switch notices | `live/account.rs` | S |
 | | Another account closes every page, menu and question, and stops playback | `live/pages.rs`, `Visit` in `app.rs` | T |

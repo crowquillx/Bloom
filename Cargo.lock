@@ -560,6 +560,7 @@ dependencies = [
  "serde_json",
  "url",
  "winresource",
+ "zbus",
 ]
 
 [[package]]

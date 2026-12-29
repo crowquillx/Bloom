@@ -186,10 +186,11 @@ non-reversible user token, the Bloom PID, a random instance token, and a launch
 sequence. Unix sockets live under `QStandardPaths::RuntimeLocation` in an
 owner-only directory, with an owner-only cache/runtime or unique temporary
 directory fallback when required; overlong Unix socket paths are rejected.
-Windows uses an equivalently unique named pipe. Bloom intentionally supports
-multiple application instances and therefore does not enforce an app-wide
-single-instance lock; independent endpoints prevent their external mpv
-processes from colliding.
+Windows uses an equivalently unique named pipe. The Qt
+app allows several instances of itself; independent endpoints prevent their
+external mpv processes from colliding. The Rust app runs once per user: another
+launch brings the first window forward and ends (`crates/bloom/src/alone.rs`).
+Profiles for trying things out (`--test-mode`, `BLOOM_PROFILE_DIR`) are exempt.
 
 When Linux embedded rendering fails, `PlayerController` keeps that backend
 alive until its asynchronous stopped signal arrives, then replaces it with the

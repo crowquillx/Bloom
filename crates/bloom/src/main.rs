@@ -2,6 +2,7 @@
 // No console window beside Bloom on Windows.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod alone;
 mod app;
 mod clock;
 mod art;
@@ -203,7 +204,9 @@ fn main() {
     if args.first().is_some_and(|arg| arg == bloom_mpv::seek_preview::HELPER_FLAG) { std::process::exit(bloom_mpv::seek_preview::run_helper(&args[1..])); }
     if let Some(unknown) = unknown_option(&args) { eprintln!("Unknown option '{unknown}'.\n\n{HELP}"); std::process::exit(1); }
     if let Some(answer) = command_line(&args) { println!("{answer}"); return; }
-    rune::tooling::set_app_id("com.github.crowquillx.Bloom");
+    // Pictures, tests and profiles for trying things out have settings of their own.
+    let alone = if is_rehearsal() || live::scratch::dir().is_some() { None } else { let Some(alone) = alone::claim(Paths::system().as_ref()) else { return }; Some(alone) };
+    rune::tooling::set_app_id(alone::APP_ID);
     let app = App::new(spec()).compositor(ui::stretch::Stretch::default()).on_visibility(live::engine::visible).on_focus(|s, on, _| s.in_front = on).on_window_key(|key| live::controls::hold(key.repeat()));
     let handle = app.handle();
     let wake = handle.clone();
@@ -223,6 +226,8 @@ fn main() {
     }).run();
     live::engine::quit();
     if let Some(log) = LOG.get() { log.shut_down(); }
+    // Everything is written, so the next one may start.
+    drop(alone);
     if screens::session::RESTART.load(std::sync::atomic::Ordering::Relaxed) && let Ok(own) = std::env::current_exe()
         && let Err(error) = std::process::Command::new(own).args(std::env::args_os().skip(1)).spawn() { eprintln!("Bloom could not start again: {error}"); }
 }
