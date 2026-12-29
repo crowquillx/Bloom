@@ -106,6 +106,23 @@ impl Colors {
     }
 }
 
+/// On a white disc or button over a picture, in every theme.
+pub fn ink() -> Color { hex(0x17131f) }
+
+/// The player's controls are white on whatever plays, whatever the theme.
+pub fn on_video(c: &Colors) -> Colors {
+    let white = hex(0xffffff);
+    Colors { text: white, text_2: white.alpha(0.82), text_3: white.alpha(0.62), fill: white.alpha(0.12), fill_hover: white.alpha(0.2), fill_press: white.alpha(0.28),
+        border: white.alpha(0.14), border_strong: white.alpha(0.3), track: white.alpha(0.24), ring: white, base: hex(0x000000),
+        primary: white, primary_hover: white.alpha(0.9), primary_press: white.alpha(0.8), on_primary: hex(0x111016), ..*c }
+}
+
+/// Stands for a film's picture behind the preview of subtitles, from top to bottom.
+pub fn scene() -> [(f32, Color); 2] { [(0.0, hex(0x51606f)), (1.0, hex(0x1d2229))] }
+
+/// Behind the names of studios, networks and genres that have no logo.
+pub const BRANDS: [[u32; 2]; 8] = [[0x7c3aed, 0x312e81], [0x0f766e, 0x134e4a], [0xb45309, 0x78350f], [0xbe123c, 0x4c0519], [0x1d4ed8, 0x172554], [0x4d7c0f, 0x1a2e05], [0xa21caf, 0x4a044e], [0x0e7490, 0x083344]];
+
 /// `0xRRGGBB`. Rune colours are linear light; palettes are written in sRGB.
 pub fn hex(rgb: u32) -> Color {
     let channel = |shift: u32| ((rgb >> shift) & 0xff) as f32 / 255.0;

@@ -109,7 +109,7 @@ pub fn page<'a>(app: &'a Bloom, u: &'a Ui, at: usize) -> Option<Staged<'a>> {
     let ready = detail.filter(|_| !app.reading.contains_key(&app.page));
     let mut sections = Vec::new();
     if let Some(detail) = ready {
-        if !detail.seasons.is_empty() { sections.push(episodes::section(app, u, at, title, detail)); }
+        if !detail.seasons.is_empty() { sections.push(episodes::section(app, u, at, title, detail)); } else if let Some(reading) = &detail.no_seasons { sections.push(episodes::unread(u, at, reading)); }
         let movie = Target { title: at, episode: None };
         sections.extend(chapters(app, u, &title.id, movie, &detail.media, title.backdrop.as_ref(), title.progress));
         if !detail.extras.is_empty() {

@@ -81,7 +81,7 @@ impl<'a> Card<'a> {
             frame = frame.child(row().absolute(0.0, 0.0).w_full().h_full().center().radius(m.radius_art).group_opacity(0.0, 1.0)
                 .fill(c.art_scrim.alpha(0.35))
                 .child(row().center().size(hint, hint).radius(hint / 2.0).fill(c.on_art)
-                    .child(u.icon_filled(if self.missing { crate::icons::ADD } else { crate::icons::PLAY_ARROW }, m.px(26.0), crate::theme::hex(0x17131f)))));
+                    .child(u.icon_filled(if self.missing { crate::icons::ADD } else { crate::icons::PLAY_ARROW }, m.px(26.0), crate::theme::ink()))));
         }
         frame = u.ring(frame, m.radius_art).focus_ring_for(self.key.clone(), m.ring_w, m.ring_gap, c.ring);
         if self.focused { frame = frame.scale(m.focus_scale).raise(); }

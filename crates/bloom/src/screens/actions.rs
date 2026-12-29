@@ -3,7 +3,8 @@
 
 use crate::app::{Bloom, Page};
 use crate::library::{Kind, Target, Track, minutes};
-use crate::live::{engine, writes};
+use crate::live::engine;
+use crate::live::writes::{self, Field};
 use crate::screens::{player, tracks};
 use crate::ui::rating;
 use bloom_models::ShuffleScopeKind;
@@ -126,7 +127,7 @@ fn count(s: &mut Bloom, title: usize) {
 }
 
 pub fn set_favorite(s: &mut Bloom, title: usize, on: bool, tx: &mut Tx) {
-    writes::title(s, title, on, !on, |library, id, on| library.set_favorite(id, on), |t, on| t.favorite = on);
+    writes::title(s, title, Field::Favorite, on.into(), (!on).into(), |library, id, on| library.set_favorite(id, on != 0), |t, on| t.favorite = on != 0);
     s.library.titles[title].favorite = on;
     s.toast(if on { "Added to favorites" } else { "Removed from favorites" }, tx);
 }
@@ -138,13 +139,13 @@ pub fn set_episode_favorite(s: &mut Bloom, what: Target, on: bool, tx: &mut Tx) 
 }
 
 pub fn set_watchlist(s: &mut Bloom, title: usize, on: bool, tx: &mut Tx) {
-    writes::title(s, title, on, !on, |library, id, on| library.set_in_watchlist(id, on), |t, on| t.in_watchlist = on);
+    writes::title(s, title, Field::Watchlist, on.into(), (!on).into(), |library, id, on| library.set_in_watchlist(id, on != 0), |t, on| t.in_watchlist = on != 0);
     s.library.titles[title].in_watchlist = on;
     s.toast(if on { "Added to your watchlist" } else { "Removed from your watchlist" }, tx);
 }
 
 pub fn set_interested(s: &mut Bloom, title: usize, on: bool, tx: &mut Tx) {
-    writes::title(s, title, !on, on, |library, id, hidden| library.set_not_interested(id, hidden), |t, hidden| t.not_interested = hidden);
+    writes::title(s, title, Field::Hidden, (!on).into(), on.into(), |library, id, hidden| library.set_not_interested(id, hidden != 0), |t, hidden| t.not_interested = hidden != 0);
     s.library.titles[title].not_interested = !on;
     s.toast(if on { "This can be recommended again" } else { "You'll see less like this" }, tx);
 }
@@ -153,7 +154,7 @@ pub fn set_interested(s: &mut Bloom, title: usize, on: bool, tx: &mut Tx) {
 pub fn set_rating(s: &mut Bloom, title: usize, value: i8, _: &mut Tx) {
     debug_assert!(value == 0 || rating::keys(s, title).len() >= usize::from(value.unsigned_abs()));
     let before = std::mem::replace(&mut s.library.titles[title].own_rating, value);
-    writes::title(s, title, value, before, |library, id, value| library.set_rating(id, i32::from(value)), |t, value| t.own_rating = value);
+    writes::title(s, title, Field::Rating, value.into(), before.into(), |library, id, value| library.set_rating(id, value), |t, value| t.own_rating = i8::try_from(value).unwrap_or(0));
 }
 
 pub fn set_version(s: &mut Bloom, what: Target, name: Option<String>, _: &mut Tx) { if let Some(choice) = s.library.choice_mut(what) { choice.version = name; } }

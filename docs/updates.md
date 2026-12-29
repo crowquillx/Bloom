@@ -24,6 +24,15 @@
 Automatic startup checks remain opt-in through
 `settings.updates.auto_check_enabled`. Manual checks are always available.
 
+Only one thing happens at a time: a check, a download, or the hand-over to the
+installer. A channel chosen during a check or download is followed when that
+ends, and is saved without a check when the installer has started. Changing the
+channel forgets what the other one offered.
+
+In the Rust version `UpdateState` (`crates/bloom-updates/src/service.rs`) holds
+all of this under one lock as a phase, the build found and the last error; the
+UI turns it into text.
+
 Within a build's own channel, stable compares versions and dev compares build
 IDs. When the selected channel differs from the build channel, Bloom offers the
 other channel's build only when its base version is not older than the current

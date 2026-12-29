@@ -590,7 +590,7 @@ fn toggle(s: &mut Bloom, tx: &mut Tx) { send(s, Command::TogglePause, tx); show(
 pub fn view(app: &Bloom, u: &Ui) -> El {
     let Some(player) = &app.player else { return el() };
     // Controls sit on a moving picture of any brightness, so they do not follow the theme's surfaces.
-    let u = &Ui { c: on_video(&u.c), ..*u };
+    let u = &Ui { c: crate::theme::on_video(&u.c), ..*u };
     let (c, m) = (&u.c, &u.m);
     let p = &player.playing;
     let title = &app.library.titles[p.title];
@@ -652,13 +652,6 @@ fn failed(u: &Ui, title: &str, message: &str, again: bool) -> El {
 
 /// Colours blend in linear light, where an ordinary alpha hardly darkens white. `amount` is how dark it should look.
 fn shade(c: &Colors, amount: f32) -> rune::Color { c.base.alpha(1.0 - (1.0 - amount).powf(2.2)) }
-
-fn on_video(c: &Colors) -> Colors {
-    let white = crate::theme::hex(0xffffff);
-    Colors { text: white, text_2: white.alpha(0.82), text_3: white.alpha(0.62), fill: white.alpha(0.12), fill_hover: white.alpha(0.2), fill_press: white.alpha(0.28),
-        border: white.alpha(0.14), border_strong: white.alpha(0.3), track: white.alpha(0.24), ring: white, base: crate::theme::hex(0x000000),
-        primary: white, primary_hover: white.alpha(0.9), primary_press: white.alpha(0.8), on_primary: crate::theme::hex(0x111016), ..*c }
-}
 
 fn top(app: &Bloom, u: &Ui, p: &Playing) -> El {
     let (c, m) = (&u.c, &u.m);

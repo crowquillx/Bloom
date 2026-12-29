@@ -26,11 +26,11 @@ pub enum InstallEligibility {
 pub trait Installer: Send + Sync {
     fn eligibility(&self) -> InstallEligibility;
 
-    /// Downloads, verifies and starts the installer, and returns the text to show. Bloom must quit
-    /// then. `progress` gets the bytes received and the expected total.
+    /// Downloads, verifies and starts the installer. Bloom must quit then.
+    /// `progress` gets the bytes received and the expected total.
     fn install(
         &self, manifest: &Manifest, channel: UpdateChannel, cancel: &CancelToken, progress: &mut dyn FnMut(u64, Option<u64>),
-    ) -> Result<String, UpdateError>;
+    ) -> Result<(), UpdateError>;
 }
 
 const LIMITS: Limits = Limits {
@@ -112,11 +112,11 @@ impl Installer for NsisInstaller {
 
     fn install(
         &self, manifest: &Manifest, channel: UpdateChannel, cancel: &CancelToken, progress: &mut dyn FnMut(u64, Option<u64>),
-    ) -> Result<String, UpdateError> {
+    ) -> Result<(), UpdateError> {
         let installer = self.fetch(manifest, channel, cancel, progress)?;
         #[cfg(windows)]
         return match crate::windows::launch(&installer) {
-            Ok(()) => Ok("Launching Bloom installer update.".into()),
+            Ok(()) => Ok(()),
             Err(error) => {
                 let _ = fs::remove_file(&installer);
                 Err(error)

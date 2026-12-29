@@ -20,6 +20,7 @@ use bloom_config::input::{Action, ActionGroup, Device, InputBindings};
 use bloom_config::language::TRACK_LANGUAGES;
 use bloom_config::logging::LogLevel;
 use bloom_models::audio::AudioPassthroughMode;
+use bloom_updates::Phase;
 use bloom_models::subtitle_appearance::{
     SubtitleAppearance, SubtitleAppearancePatch, SubtitleBackground, SubtitleColor, SubtitleFont, SubtitleOutline, SubtitleShadow,
 };
@@ -557,11 +558,17 @@ fn updates(app: &Bloom, form: &mut Form<'_>) {
     form.group("Bloom").info("version", "Version", version);
     let Some(update) = &app.update else { return };
     let checked = jiff::Timestamp::from_str(&c.last_update_check_at()).ok().map(|at| at.to_zoned(jiff::tz::TimeZone::system()).strftime(if crate::clock::is_12_hour() { "%-d %B %Y, %-I:%M %p" } else { "%-d %B %Y, %H:%M" }).to_string());
-    form.button("update-check", "Check for a new version", if update.status.is_empty() { "Bloom has not looked yet this time." } else { update.status.as_str() }, if update.checking { "Checking…" } else { "Check now" }, |s, _| updates::check(s));
-    if update.update_available && let Some(manifest) = &update.manifest {
+    form.button("update-check", "Check for a new version", updates::status(update), if update.phase == Phase::Checking { "Checking…" } else { "Check now" }, |s, _| updates::check(s));
+    if let Some(manifest) = update.found() {
         let name = format!("Bloom {}", manifest.version);
         if update.can_install() {
-            let label = if update.installer_launched { "Closing Bloom…".to_owned() } else if update.downloading && update.progress > 0.0 { format!("Downloading {:.0}%", update.progress * 100.0) } else if update.downloading { "Downloading…".to_owned() } else { "Install".to_owned() };
+            let label = match update.phase {
+                Phase::Idle => "Install".to_owned(),
+                Phase::Checking => "Checking…".to_owned(),
+                Phase::Downloading { progress } if progress > 0.0 => format!("Downloading {:.0}%", progress * 100.0),
+                Phase::Downloading { .. } => "Downloading…".to_owned(),
+                Phase::Launched => "Closing Bloom…".to_owned(),
+            };
             form.button("update-install", format!("Install {name}"), "Bloom closes, and opens again when it is installed.", label, |s, _| updates::install(s));
         } else if !update.is_package_managed() && cfg!(windows) {
             if !manifest.installer.url.is_empty() { form.button("update-installer", format!("Installer for {name}"), "", "Download", |s, _| updates::open_installer(s)); }
@@ -574,8 +581,12 @@ fn updates(app: &Bloom, form: &mut Form<'_>) {
         form.button("update-page", "Release page", "Opens in your browser.", "Open", |s, _| updates::open_page(s));
     }
     form.toggle("auto-update", "Check when Bloom starts", "At most twice a day.", Config::auto_update_check_enabled, Config::set_auto_update_check_enabled)
-        .add("channel", "Channel", "Development builds get changes first, and break more often.", Control::Choice {
-            options: vec!["Stable".into(), "Development".into()], at: Some(usize::from(c.update_channel() == UpdateChannel::Dev)),
+        .add("channel", "Channel", match update.next_channel {
+            Some(UpdateChannel::Dev) => "Changes to development builds once the check or download is over.",
+            Some(UpdateChannel::Stable) => "Changes to stable versions once the check or download is over.",
+            None => "Development builds get changes first, and break more often.",
+        }, Control::Choice {
+            options: vec!["Stable".into(), "Development".into()], at: Some(usize::from(update.channel == UpdateChannel::Dev)),
             set: Rc::new(|s, at, _| updates::set_channel(s, if at == 1 { UpdateChannel::Dev } else { UpdateChannel::Stable })),
         })
         .info("last-check", "Last checked", checked.unwrap_or_else(|| "Never".to_owned()));
@@ -614,9 +625,9 @@ fn subtitle_preview(app: &Bloom, u: &Ui) -> El {
     let mut cue = col().items_center().child(line("I never said it would be easy.")).child(line("Only that it would be worth it."));
     if boxed { cue = cue.px(border.max(1.0)).py(border.max(1.0)).fill(color("sub-border-color", 0)); }
     rune::el().key("subtitle-preview").role("img").label("Subtitle preview").size(w, h).clip_rounded(m.radius_control).border(1.0, c.border)
-        .linear_gradient(std::f32::consts::PI, [(0.0, crate::theme::hex(0x51606f)), (1.0, crate::theme::hex(0x1d2229))])
+        .linear_gradient(std::f32::consts::PI, crate::theme::scene())
         .child(row().pin(Some(0.0), None, Some(0.0), Some(bottom)).justify_center().child(cue))
-        .child(u.caption(format!("Preview · {name}")).color(crate::theme::hex(0xffffff).alpha(0.8)).absolute(m.space_m, m.space_s))
+        .child(u.caption(format!("Preview · {name}")).color(c.on_art.alpha(0.8)).absolute(m.space_m, m.space_s))
 }
 
 /// "#RRGGBB" or "#AARRGGBB".
@@ -624,6 +635,20 @@ fn mpv_color(text: &str) -> Option<rune::Color> {
     let digits = text.strip_prefix('#').filter(|digits| matches!(digits.len(), 6 | 8))?;
     let value = u32::from_str_radix(digits, 16).ok()?;
     Some(crate::theme::hex(value & 0xff_ffff).alpha(if digits.len() == 8 { (value >> 24) as f32 / 255.0 } else { 1.0 }))
+}
+
+/// Says once that settings are lost when Bloom closes. A failure after they could be saved again is news.
+pub fn tell_unsaved(s: &mut Bloom, tx: &mut Tx) {
+    let failed = s.config.last_persistence_error();
+    if let Some(why) = failed.as_ref().filter(|_| !s.told_unsaved) { s.toast_for(&format!("Your settings can't be saved. {why}"), 10.0, tx); }
+    s.told_unsaved = failed.is_some();
+}
+
+/// Above every section while the settings can't be saved.
+fn unsaved(app: &Bloom, u: &Ui) -> Option<El> {
+    let (c, m, why) = (&u.c, &u.m, app.config.last_persistence_error()?);
+    let copy = col().shrink().min_w(0.0).gap(m.space_xs).child(u.strong("Your settings can't be saved")).child(u.body(why).color(c.text_2).wrap());
+    Some(row().w_full().px(m.page_x).pb(m.space_m).child(row().key("settings-unsaved").role("alert").w_full().center_y().gap(m.space_m).px(m.space_m).py(m.space_m).radius(m.radius_control).fill(c.fill).border(1.0, c.border).child(u.icon(icons::ERROR, m.icon_nav, c.error)).child(copy)))
 }
 
 pub fn view(app: &Bloom, u: &Ui) -> El {
@@ -649,5 +674,5 @@ pub fn view(app: &Bloom, u: &Ui) -> El {
     let body = row().w_full().h_full().px(m.page_x).gap(m.space_xl).child(rail.pt(m.shelf_room))
         .child(rune::el().grow(1.0).min_w(0.0).h_full().child(list));
     let art = app.library.titles.first();
-    page::plain(u, art.map(|t| (t.id.as_str(), &t.backdrop)), page::header(u, "Settings", "", None), body)
+    page::plain(u, art.map(|t| (t.id.as_str(), &t.backdrop)), col().w_full().child(page::header(u, "Settings", "", None)).children(unsaved(app, u)), body)
 }

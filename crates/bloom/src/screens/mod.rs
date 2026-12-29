@@ -48,6 +48,30 @@ pub fn progress(u: &Ui, at: f32) -> El {
         .child(el().h_full().w_frac(at).radius(m.progress_h).fill(u.c.indicator))
 }
 
+/// The title whose card on this page has the key. A card is named after its shelf and its title's
+/// id, and only this page's cards count: elsewhere another server may use the same id.
+pub fn title_of(app: &Bloom, key: &str) -> Option<usize> {
+    let find = |shelf: &str, items: &[usize]| {
+        let id = key.strip_prefix(shelf)?.strip_prefix('-')?;
+        items.iter().copied().find(|&at| app.library.titles[at].id == id)
+    };
+    match app.page {
+        Page::Home => app.library.rows.iter().find_map(|row| find(&row.id, &row.items)),
+        Page::Movies | Page::Series | Page::Library(_) | Page::Combined(_) => grid::title_at(app, key).or_else(|| grid::shelved(app).find_map(|(shelf, items)| find(&shelf, items))),
+        Page::Title(at) => {
+            let (id, detail) = (&app.library.titles[at].id, app.library.details.get(&at)?);
+            find(&format!("similar-{id}"), &detail.similar).or_else(|| find(&format!("ask-{id}"), &detail.requests))
+        }
+        Page::Collection(at) => find("in-collection", &app.library.collections.get(at)?.items),
+        Page::Person(at) => ["person-movies", "person-shows"].into_iter().find_map(|shelf| find(shelf, &app.library.people[at].titles)),
+        Page::Search => search::titles(app).iter().find_map(|(shelf, items)| find(&format!("search-{shelf}"), items)),
+        Page::Discover => app.library.discover.iter().find_map(|shelf| find(&format!("discover-{}", shelf.id), &shelf.items)),
+        Page::Browse(shelf, brand) => find("browse", &discover::browsing(app, shelf, brand)),
+        Page::After => app.after.as_ref().and_then(|after| find("after-similar", &after::similar_to(app, after))),
+        Page::Upcoming | Page::Episode(..) | Page::History | Page::Devices | Page::Taste | Page::Settings | Page::Player => None,
+    }
+}
+
 /// A title on any shelf or grid. It opens its page, and its menu has the same actions everywhere.
 pub fn title_card(app: &Bloom, u: &Ui, key: String, item: usize, landscape: bool, width: Option<f32>) -> El {
     card_with(app, u, key, item, landscape, width, None)

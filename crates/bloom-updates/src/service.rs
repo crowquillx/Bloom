@@ -1,4 +1,5 @@
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use bloom_config::config::Config;
 use bloom_http::{CancelToken, HttpTransport};
@@ -17,38 +18,68 @@ pub trait UpdateHost: Send + Sync {
     fn quit(&self);
 }
 
+/// What Bloom does about updates right now: one thing at a time.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Phase {
+    #[default]
+    Idle,
+    Checking,
+    /// 0 to 1; stays 0 while the size is unknown.
+    Downloading { progress: f64 },
+    /// The installer waits for Bloom to exit.
+    Launched,
+}
+
+/// What the last check of the channel found.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Known {
+    /// Nothing was read yet, or reading it failed.
+    #[default]
+    Nothing,
+    /// The startup check was left out, because the last one is recent.
+    Skipped,
+    UpToDate,
+    Newer(Box<Manifest>),
+}
+
+/// Everything there is to know about updates, in one place and under one lock. The words for it
+/// are the UI's.
 #[derive(Clone, Debug, PartialEq)]
 pub struct UpdateState {
+    /// The channel Bloom follows. `known` is always about this one.
     pub channel: UpdateChannel,
-    pub checking: bool,
-    pub update_available: bool,
-    /// What the last successful check read, newer or not.
-    pub manifest: Option<Manifest>,
+    /// Chosen during a check or download, and followed when that ends.
+    pub next_channel: Option<UpdateChannel>,
+    pub phase: Phase,
+    pub known: Known,
+    /// Why the last check or install failed.
+    pub error: Option<UpdateError>,
     pub eligibility: InstallEligibility,
     pub show_startup_popup: bool,
-    pub downloading: bool,
-    /// 0 to 1; stays 0 while the size is unknown.
-    pub progress: f64,
-    /// Bloom is about to quit.
-    pub installer_launched: bool,
-    /// One line about where updates stand. Holds the error after a failure.
-    pub status: String,
-    pub error: String,
 }
 
 impl UpdateState {
+    pub fn new(channel: UpdateChannel, eligibility: InstallEligibility) -> Self {
+        Self { channel, next_channel: None, phase: Phase::Idle, known: Known::Nothing, error: None, eligibility, show_startup_popup: false }
+    }
+
+    /// The newer build on offer.
+    pub fn found(&self) -> Option<&Manifest> { if let Known::Newer(manifest) = &self.known { Some(manifest) } else { None } }
+
     /// Whether Bloom can install the update itself.
     pub fn can_install(&self) -> bool { self.eligibility == InstallEligibility::Supported }
     pub fn is_package_managed(&self) -> bool { matches!(self.eligibility, InstallEligibility::PackageManaged(_)) }
 
-    fn set_error(&mut self, error: &str) {
-        self.error = error.to_owned();
-        if !error.is_empty() { self.status = error.to_owned(); }
+    fn start_check(&mut self) { (self.phase, self.error, self.show_startup_popup) = (Phase::Checking, None, false); }
+
+    /// What was known belongs to the channel left behind.
+    fn follow(&mut self, channel: UpdateChannel) {
+        (self.channel, self.next_channel, self.known, self.error, self.show_startup_popup) = (channel, None, Known::Nothing, None, false);
     }
 
     fn page_url(&self) -> String {
         const RELEASES: &str = "https://github.com/crowquillx/Bloom/releases";
-        match self.manifest.as_ref().map(|manifest| manifest.release_tag.as_str()) {
+        match self.found().map(|manifest| manifest.release_tag.as_str()) {
             Some(tag) if !tag.is_empty() => format!("{RELEASES}/tag/{tag}"),
             _ => RELEASES.into(),
         }
@@ -69,15 +100,11 @@ struct Shared {
     installer: Box<dyn Installer>,
     executor: Executor,
     host: Box<dyn UpdateHost>,
-    work: Mutex<Work>,
-}
-
-#[derive(Default)]
-struct Work {
-    startup_done: bool,
-    /// Chosen while a check ran; applied when it ends.
-    pending_channel: Option<UpdateChannel>,
-    cancel: CancelToken,
+    startup_done: AtomicBool,
+    /// Bloom quits: whatever runs ends, and nothing else starts.
+    quitting: CancelToken,
+    /// Held while the channel is saved, so that the last one chosen is the one that stays.
+    saving: Mutex<()>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -94,14 +121,10 @@ impl Updates {
         source: impl ManifestSource + 'static, installer: impl Installer + 'static, build: Build, config: Config,
         executor: Executor, notifier: Notifier, host: impl UpdateHost + 'static,
     ) -> Self {
-        let state = UpdateState {
-            channel: config.update_channel(), checking: false, update_available: false, manifest: None,
-            eligibility: installer.eligibility(), show_startup_popup: false, downloading: false, progress: 0.0,
-            installer_launched: false, status: String::new(), error: String::new(),
-        };
+        let state = UpdateState::new(config.update_channel(), installer.eligibility());
         Self(Arc::new(Shared {
             state: Observable::new(state, notifier), config, build, source: Box::new(source), installer: Box::new(installer),
-            executor, host: Box::new(host), work: Mutex::default(),
+            executor, host: Box::new(host), startup_done: AtomicBool::new(false), quitting: CancelToken::new(), saving: Mutex::default(),
         }))
     }
 
@@ -113,49 +136,61 @@ impl Updates {
     /// The check at startup: once per run, if the user opted in, and at most every 12 hours. It may
     /// raise the popup.
     pub fn check_at_startup(&self) {
-        if std::mem::replace(&mut self.0.lock().startup_done, true) || !self.0.config.auto_update_check_enabled() { return; }
+        if self.0.startup_done.swap(true, Ordering::Relaxed) || !self.0.config.auto_update_check_enabled() { return; }
         if self.0.checked_recently() {
-            return self.0.state.update(|state| state.status = "Update check skipped recently.".into());
+            self.0.state.update_if(|state| {
+                let is_new = state.phase == Phase::Idle && state.known == Known::Nothing && state.error.is_none();
+                if is_new { state.known = Known::Skipped; }
+                is_new
+            });
+            return;
         }
         self.0.check(Origin::Startup);
     }
 
-    /// The check the user asks for.
+    /// The check the user asks for. Dropped while something else runs.
     pub fn check(&self) { self.0.check(Origin::Manual); }
 
-    /// Follows another channel and checks it. A running check finishes first.
+    /// Follows another channel and checks it. A running check or download finishes first.
     pub fn set_channel(&self, channel: UpdateChannel) {
-        let mut work = self.0.lock();
-        if channel == self.0.config.update_channel() { work.pending_channel = None; return; }
-        if self.0.state.read(|state| state.checking) { work.pending_channel = Some(channel); return; }
-        drop(work);
-        self.0.switch_channel(channel);
+        let (mut followed, mut checking) = (false, false);
+        self.0.state.update_if(|state| {
+            if matches!(state.phase, Phase::Checking | Phase::Downloading { .. }) {
+                let next = Some(channel).filter(|channel| *channel != state.channel);
+                return std::mem::replace(&mut state.next_channel, next) != next;
+            }
+            if channel == state.channel { return false; }
+            state.follow(channel);
+            (followed, checking) = (true, state.phase == Phase::Idle);
+            if checking { state.start_check(); }
+            true
+        });
+        if followed { self.0.save_channel(); }
+        if checking { self.0.fetch(channel, Origin::Manual); }
     }
 
     /// Installs the update, or opens its page where Bloom cannot. Bloom quits once the installer runs.
     pub fn install(&self) {
-        let mut manifest = None;
+        let (mut job, mut elsewhere) = (None, false);
         self.0.state.update_if(|state| {
-            if state.installer_launched || state.downloading { return false; }
-            if !state.update_available { state.set_error("No update is currently available."); return true; }
-            manifest = state.manifest.clone();
-            if !state.can_install() { return false; }
-            (state.downloading, state.progress) = (true, 0.0);
-            state.set_error("");
-            state.status = "Downloading update installer...".into();
+            if state.phase != Phase::Idle { return false; }
+            let Some(manifest) = state.found() else { state.error = Some(UpdateError::NothingToInstall); return true };
+            if !state.can_install() { elsewhere = true; return false; }
+            job = Some((manifest.clone(), state.channel));
+            (state.phase, state.error) = (Phase::Downloading { progress: 0.0 }, None);
             true
         });
-        let Some(manifest) = manifest else { return };
-        if !self.0.state.read(UpdateState::can_install) { return self.open_download_page(); }
-        let (shared, cancel) = (self.0.clone(), self.0.lock().cancel.clone());
-        self.0.executor.spawn(move || shared.install(&manifest, &cancel));
+        if elsewhere { return self.open_download_page(); }
+        let Some((manifest, channel)) = job else { return };
+        let shared = self.0.clone();
+        self.0.executor.spawn(move || shared.install(&manifest, channel));
     }
 
     /// Hides the popup and does not raise it for this build again.
     pub fn dismiss_startup_popup(&self) {
         let marker = self.0.state.update(|state| {
             state.show_startup_popup = false;
-            state.manifest.as_ref().filter(|_| state.update_available).map(Manifest::marker)
+            state.found().map(Manifest::marker)
         });
         if let Some(marker) = marker { self.0.config.set_skipped_update_version(&marker); }
     }
@@ -167,45 +202,46 @@ impl Updates {
     pub fn open_portable_download(&self) { self.open_asset(|manifest| &manifest.portable.url); }
 
     fn open_asset(&self, url: fn(&Manifest) -> &String) {
-        match self.0.state.read(|state| state.manifest.as_ref().map(|manifest| url(manifest).clone())).filter(|url| !url.is_empty()) {
+        match self.0.state.read(|state| state.found().map(|manifest| url(manifest).clone())).filter(|url| !url.is_empty()) {
             Some(url) => self.0.host.open_url(&url),
             None => self.open_download_page(),
         }
     }
 
-    /// Stops a running check or download, which removes its partial file. For when Bloom quits.
-    pub fn cancel(&self) { std::mem::take(&mut self.0.lock().cancel).cancel(); }
+    /// Stops a running check or download, which removes its partial file, and lets no other start.
+    /// For when Bloom quits.
+    pub fn cancel(&self) { self.0.quitting.cancel(); }
 }
 
 impl Shared {
-    fn lock(&self) -> MutexGuard<'_, Work> { self.work.lock().unwrap() }
-
     fn checked_recently(&self) -> bool {
         let last = self.config.last_update_check_at().parse::<Timestamp>();
         last.is_ok_and(|last| Timestamp::now().duration_since(last) < STARTUP_CHECK_INTERVAL)
     }
 
-    fn switch_channel(self: &Arc<Self>, channel: UpdateChannel) {
-        self.config.set_update_channel(channel);
-        self.state.update(|state| state.channel = channel);
-        self.check(Origin::Manual);
+    fn save_channel(&self) {
+        let _one = self.saving.lock().unwrap();
+        self.config.set_update_channel(self.state.read(|state| state.channel));
     }
 
     fn check(self: &Arc<Self>, origin: Origin) {
         let eligibility = self.installer.eligibility();
-        let started = self.state.update_if(|state| {
-            if state.checking || state.downloading || state.installer_launched { return false; }
-            (state.checking, state.show_startup_popup, state.progress) = (true, false, 0.0);
+        let mut channel = None;
+        self.state.update_if(|state| {
+            if state.phase != Phase::Idle || self.quitting.is_canceled() { return false; }
             state.eligibility = eligibility;
-            state.set_error("");
-            state.status = "Checking for updates...".into();
+            state.start_check();
+            channel = Some(state.channel);
             true
         });
-        if !started { return; }
-        let (shared, cancel) = (self.clone(), self.lock().cancel.clone());
+        if let Some(channel) = channel { self.fetch(channel, origin); }
+    }
+
+    /// Reads the channel's manifest. The phase is `Checking` already.
+    fn fetch(self: &Arc<Self>, channel: UpdateChannel, origin: Origin) {
+        let shared = self.clone();
         self.executor.spawn(move || {
-            let channel = shared.config.update_channel();
-            let outcome = shared.source.fetch(channel, &cancel);
+            let outcome = shared.source.fetch(channel, &shared.quitting);
             shared.finish_check(channel, outcome, origin);
         });
     }
@@ -216,55 +252,53 @@ impl Shared {
             self.config.set_last_update_check_at(&now.to_string());
         }
         let (is_playing, skipped) = (self.host.is_playing(), self.config.skipped_update_version());
-        // Held until `checking` is cleared, so that `set_channel` cannot leave a channel behind.
-        let mut work = self.lock();
-        self.state.update(|state| {
-            state.checking = false;
-            match outcome {
-                Err(UpdateError::Canceled) => state.status.clear(),
-                Err(error) => {
-                    log::warn!(target: LOG, "{error}");
-                    (state.update_available, state.manifest) = (false, None);
-                    state.set_error(&error.to_string());
-                }
-                Ok(manifest) => {
-                    state.update_available = is_newer(&manifest, &self.build, channel);
-                    state.status = match &state.eligibility {
-                        _ if !state.update_available => "Bloom is up to date.".into(),
-                        InstallEligibility::Supported => format!("Update {} is available.", manifest.version),
-                        InstallEligibility::NotifyOnly(reason) | InstallEligibility::PackageManaged(reason) => reason.clone(),
-                    };
-                    state.show_startup_popup = state.update_available && origin == Origin::Startup && !is_playing && manifest.marker() != skipped;
-                    state.manifest = Some(manifest);
-                }
+        self.finish(Phase::Idle, |state| match outcome {
+            Err(UpdateError::Canceled) => {}
+            Err(error) => {
+                log::warn!(target: LOG, "{error}");
+                (state.known, state.error) = (Known::Nothing, Some(error));
             }
+            Ok(manifest) if is_newer(&manifest, &self.build, channel) => {
+                state.show_startup_popup = origin == Origin::Startup && !is_playing && manifest.marker() != skipped;
+                state.known = Known::Newer(Box::new(manifest));
+            }
+            Ok(_) => state.known = Known::UpToDate,
         });
-        let pending = work.pending_channel.take().filter(|channel| *channel != self.config.update_channel());
-        drop(work);
-        if let Some(channel) = pending { self.switch_channel(channel); }
     }
 
-    fn install(&self, manifest: &Manifest, cancel: &CancelToken) {
-        let outcome = self.installer.install(manifest, self.config.update_channel(), cancel, &mut |received, total| {
-            let progress = total.filter(|total| *total > 0).map_or(0.0, |total| received as f64 / total as f64);
+    /// Ends a check or download. The channel chosen meanwhile is followed in the same step, so that
+    /// nobody sees it with the other one's build.
+    fn finish(self: &Arc<Self>, phase: Phase, outcome: impl FnOnce(&mut UpdateState)) {
+        let (mut followed, mut checking) = (None, false);
+        self.state.update(|state| {
+            state.phase = phase;
+            outcome(state);
+            followed = state.next_channel.take();
+            let Some(channel) = followed else { return };
+            state.follow(channel);
+            checking = phase == Phase::Idle && !self.quitting.is_canceled();
+            if checking { state.start_check(); }
+        });
+        let Some(channel) = followed else { return };
+        self.save_channel();
+        if checking { self.fetch(channel, Origin::Manual); }
+    }
+
+    fn install(self: &Arc<Self>, manifest: &Manifest, channel: UpdateChannel) {
+        let outcome = self.installer.install(manifest, channel, &self.quitting, &mut |received, total| {
+            let now = total.filter(|total| *total > 0).map_or(0.0, |total| received as f64 / total as f64);
             // Chunks are small; the bar does not need every one.
             self.state.update_if(|state| {
-                let changed = progress >= 1.0 || (progress - state.progress).abs() >= 0.002;
-                if changed { state.progress = progress; }
+                let Phase::Downloading { progress } = &mut state.phase else { return false };
+                let changed = now >= 1.0 || (now - *progress).abs() >= 0.002;
+                if changed { *progress = now; }
                 changed
             });
         });
         let launched = outcome.is_ok();
-        self.state.update(|state| {
-            (state.downloading, state.installer_launched) = (false, launched);
-            match outcome {
-                Ok(status) => state.status = status,
-                Err(UpdateError::Canceled) => state.status.clear(),
-                Err(error) => {
-                    log::warn!(target: LOG, "{error}");
-                    state.set_error(&error.to_string());
-                }
-            }
+        self.finish(if launched { Phase::Launched } else { Phase::Idle }, |state| if let Err(error) = outcome && error != UpdateError::Canceled {
+            log::warn!(target: LOG, "{error}");
+            state.error = Some(error);
         });
         if launched { self.host.quit(); }
     }
@@ -276,7 +310,6 @@ mod tests {
     use crate::manifest::tests::manifest;
     use bloom_config::Paths;
     use bloom_rt::Timers;
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc;
 
     #[derive(Default)]
@@ -290,6 +323,9 @@ mod tests {
         install_error: Mutex<Option<UpdateError>>,
         /// Holds every fetch until told to go on.
         gate: Mutex<Option<mpsc::Receiver<()>>>,
+        installs: Mutex<Vec<(String, UpdateChannel)>>,
+        /// Runs in the middle of a download.
+        during_install: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     }
 
     #[derive(Clone)]
@@ -299,15 +335,19 @@ mod tests {
         fn fetch(&self, channel: UpdateChannel, _: &CancelToken) -> Result<Manifest, UpdateError> {
             self.0.fetched.lock().unwrap().push(channel);
             if let Some(gate) = &*self.0.gate.lock().unwrap() { gate.recv().unwrap(); }
-            self.0.manifest.lock().unwrap().clone().ok_or_else(|| "Update check failed with HTTP 500".into())
+            let build = self.0.manifest.lock().unwrap().clone();
+            build.map(|build| Manifest { channel, ..build }).ok_or_else(|| "Update check failed with HTTP 500".into())
         }
     }
 
     impl Installer for Fake {
         fn eligibility(&self) -> InstallEligibility { self.0.eligibility.lock().unwrap().clone().unwrap_or(InstallEligibility::Supported) }
-        fn install(&self, _: &Manifest, _: UpdateChannel, _: &CancelToken, progress: &mut dyn FnMut(u64, Option<u64>)) -> Result<String, UpdateError> {
+        fn install(&self, manifest: &Manifest, channel: UpdateChannel, _: &CancelToken, progress: &mut dyn FnMut(u64, Option<u64>)) -> Result<(), UpdateError> {
+            self.0.installs.lock().unwrap().push((manifest.version.clone(), channel));
             progress(1, Some(4));
-            match self.0.install_error.lock().unwrap().take() { Some(error) => Err(error), None => Ok("Launching.".into()) }
+            let during = self.0.during_install.lock().unwrap().take();
+            if let Some(during) = during { during(); }
+            self.0.install_error.lock().unwrap().take().map_or(Ok(()), Err)
         }
     }
 
@@ -332,6 +372,7 @@ mod tests {
 
     impl Fixture {
         fn state(&self) -> UpdateState { self.updates.state().get() }
+        fn offered(&self) -> Option<String> { self.state().found().map(|manifest| manifest.version.clone()) }
         fn fetched(&self) -> Vec<UpdateChannel> { self.script.fetched.lock().unwrap().clone() }
     }
 
@@ -341,7 +382,7 @@ mod tests {
         assert!(!fixture.config.auto_update_check_enabled());
         fixture.updates.check_at_startup();
         assert!(fixture.fetched().is_empty());
-        assert!(!fixture.state().update_available && !fixture.state().show_startup_popup);
+        assert!(fixture.offered().is_none() && !fixture.state().show_startup_popup);
     }
 
     #[test]
@@ -350,29 +391,29 @@ mod tests {
         fixture.config.set_auto_update_check_enabled(true);
         fixture.updates.check_at_startup();
         let state = fixture.state();
-        assert!(state.update_available && state.show_startup_popup && !state.checking);
-        assert_eq!((state.manifest.unwrap().version.as_str(), state.status.as_str()), ("99.99.99", "Update 99.99.99 is available."));
+        assert!(state.show_startup_popup && state.phase == Phase::Idle);
+        assert_eq!(state.found().unwrap().version, "99.99.99");
         // Written the way the Qt version did, to the second.
         let last = fixture.config.last_update_check_at();
         assert!(last.len() == 20 && last.ends_with('Z') && fixture.updates.0.checked_recently(), "{last}");
 
         fixture.updates.dismiss_startup_popup();
-        assert!(!fixture.state().show_startup_popup && fixture.state().update_available);
+        assert!(!fixture.state().show_startup_popup && fixture.offered().is_some());
         assert_eq!(fixture.config.skipped_update_version(), "stable:99.99.99:build-2");
         fixture.updates.check_at_startup();
         assert_eq!(fixture.fetched().len(), 1);
         fixture.updates.0.check(Origin::Startup);
-        assert!(fixture.state().update_available && !fixture.state().show_startup_popup);
+        assert!(fixture.offered().is_some() && !fixture.state().show_startup_popup);
     }
 
     #[test]
     fn neither_playback_nor_a_manual_check_raises_the_popup() {
         let fixture = fixture();
         fixture.updates.check();
-        assert!(fixture.state().update_available && !fixture.state().show_startup_popup);
+        assert!(fixture.offered().is_some() && !fixture.state().show_startup_popup);
         fixture.script.playing.store(true, Ordering::Relaxed);
         fixture.updates.0.check(Origin::Startup);
-        assert!(fixture.state().update_available && !fixture.state().show_startup_popup);
+        assert!(fixture.offered().is_some() && !fixture.state().show_startup_popup);
     }
 
     #[test]
@@ -382,10 +423,10 @@ mod tests {
         recent.config.set_last_update_check_at(&Timestamp::now().to_string());
         recent.updates.check_at_startup();
         assert!(recent.fetched().is_empty());
-        assert_eq!(recent.state().status, "Update check skipped recently.");
+        assert_eq!(recent.state().known, Known::Skipped);
         recent.updates.check();
         assert_eq!(recent.fetched(), [UpdateChannel::Stable]);
-        assert!(recent.state().update_available);
+        assert!(recent.offered().is_some());
 
         for (last, checks) in [("2020-01-01T00:00:00Z", 1), ("nonsense", 1), ("", 1)] {
             let fixture = fixture();
@@ -403,10 +444,9 @@ mod tests {
         *fixture.script.manifest.lock().unwrap() = None;
         fixture.updates.check();
         let state = fixture.state();
-        assert!(!state.update_available && state.manifest.is_none() && !state.checking);
-        assert_eq!((state.error.as_str(), state.status.as_str()), ("Update check failed with HTTP 500", "Update check failed with HTTP 500"));
+        assert_eq!((state.phase, state.known, state.error), (Phase::Idle, Known::Nothing, Some("Update check failed with HTTP 500".into())));
         fixture.updates.install();
-        assert_eq!(fixture.state().error, "No update is currently available.");
+        assert_eq!((fixture.state().phase, fixture.state().error), (Phase::Idle, Some(UpdateError::NothingToInstall)));
     }
 
     #[test]
@@ -417,11 +457,10 @@ mod tests {
         assert!(fixture.fetched().is_empty());
         fixture.updates.set_channel(UpdateChannel::Dev);
         assert_eq!((fixture.fetched(), fixture.config.update_channel()), (vec![UpdateChannel::Dev], UpdateChannel::Dev));
-        assert_eq!((fixture.state().channel, fixture.state().update_available), (UpdateChannel::Dev, false));
-        assert_eq!(fixture.state().status, "Bloom is up to date.");
+        assert_eq!((fixture.state().channel, fixture.state().known), (UpdateChannel::Dev, Known::UpToDate));
         *fixture.script.manifest.lock().unwrap() = Some(manifest(UpdateChannel::Dev, "0.8.0"));
         fixture.updates.check();
-        assert!(fixture.state().update_available);
+        assert!(fixture.offered().is_some());
     }
 
     #[test]
@@ -434,17 +473,14 @@ mod tests {
         // A second check while one runs is dropped.
         fixture.updates.check();
         fixture.updates.set_channel(UpdateChannel::Dev);
-        assert_eq!(fixture.config.update_channel(), UpdateChannel::Stable);
+        assert_eq!((fixture.config.update_channel(), fixture.state().next_channel), (UpdateChannel::Stable, Some(UpdateChannel::Dev)));
         go.send(()).unwrap();
         go.send(()).unwrap();
-        // The first job queues the second, so two rounds through the only thread see both done.
-        for _ in 0..2 {
-            let (done, wait) = mpsc::channel();
-            executor.spawn(move || done.send(()).unwrap());
-            wait.recv().unwrap();
-        }
+        // The first job queues the second, so two rounds see both done.
+        for _ in 0..2 { finish_jobs(&executor); }
         assert_eq!(fixture.fetched(), [UpdateChannel::Stable, UpdateChannel::Dev]);
-        assert_eq!((fixture.config.update_channel(), fixture.state().checking), (UpdateChannel::Dev, false));
+        let state = fixture.state();
+        assert_eq!((fixture.config.update_channel(), state.channel, state.next_channel, state.phase), (UpdateChannel::Dev, UpdateChannel::Dev, None, Phase::Idle));
     }
 
     #[test]
@@ -454,12 +490,12 @@ mod tests {
         fixture.updates.check();
         fixture.updates.install();
         let state = fixture.state();
-        assert_eq!((state.error.as_str(), state.downloading, state.installer_launched), ("Update download timed out.", false, false));
-        assert_eq!((state.progress, *fixture.script.quits.lock().unwrap()), (0.25, 0));
+        assert_eq!((state.phase, state.error), (Phase::Idle, Some("Update download timed out.".into())));
+        assert_eq!((fixture.offered().as_deref(), *fixture.script.quits.lock().unwrap()), (Some("99.99.99"), 0));
 
         fixture.updates.install();
         let state = fixture.state();
-        assert_eq!((state.status.as_str(), state.error.as_str(), state.installer_launched), ("Launching.", "", true));
+        assert_eq!((state.phase, state.error), (Phase::Launched, None));
         assert_eq!(*fixture.script.quits.lock().unwrap(), 1);
         // Nothing starts once the installer waits for Bloom to exit.
         fixture.updates.install();
@@ -475,7 +511,7 @@ mod tests {
         fixture.updates.open_installer_download();
         fixture.updates.check();
         let state = fixture.state();
-        assert_eq!((state.status.as_str(), state.can_install(), state.is_package_managed()), (reason, false, true));
+        assert_eq!((state.can_install(), state.is_package_managed()), (false, true));
         fixture.updates.install();
         fixture.updates.open_installer_download();
         fixture.updates.open_portable_download();
@@ -484,6 +520,102 @@ mod tests {
             releases.to_owned(), format!("{releases}/tag/v99.99.99"), format!("{releases}/download/v99.99.99/Bloom-Setup.exe"),
             format!("{releases}/download/v99.99.99/Bloom-Windows.zip"),
         ]);
-        assert!(!fixture.state().downloading);
+        assert_eq!(fixture.state().phase, Phase::Idle);
+        assert!(fixture.script.installs.lock().unwrap().is_empty());
+    }
+
+    /// One round through the executor's only thread.
+    fn finish_jobs(executor: &Executor) {
+        let (done, wait) = mpsc::channel();
+        executor.spawn(move || done.send(()).unwrap());
+        wait.recv().unwrap();
+    }
+
+    #[test]
+    fn an_install_cannot_start_during_a_check() {
+        let executor = Executor::new("test", 1);
+        let fixture = fixture_on(executor.clone(), Build { version: "0.8.0".into(), channel: UpdateChannel::Stable, id: String::new() });
+        fixture.updates.check();
+        finish_jobs(&executor);
+        let (go, gate) = mpsc::channel();
+        *fixture.script.gate.lock().unwrap() = Some(gate);
+        *fixture.script.manifest.lock().unwrap() = None;
+        fixture.updates.check();
+        fixture.updates.install();
+        assert_eq!(fixture.state().phase, Phase::Checking);
+        go.send(()).unwrap();
+        finish_jobs(&executor);
+        finish_jobs(&executor);
+        let state = fixture.state();
+        assert_eq!((state.phase, state.known, state.error), (Phase::Idle, Known::Nothing, Some("Update check failed with HTTP 500".into())));
+        assert!(fixture.script.installs.lock().unwrap().is_empty());
+        assert_eq!(*fixture.script.quits.lock().unwrap(), 0);
+    }
+
+    /// Checks, then installs, and runs `during` in the middle of the download.
+    fn install_and(fixture: &Fixture, during: impl FnOnce(&Updates) + Send + 'static) {
+        fixture.updates.check();
+        let updates = fixture.updates.clone();
+        *fixture.script.during_install.lock().unwrap() = Some(Box::new(move || during(&updates)));
+        fixture.updates.install();
+    }
+
+    #[test]
+    fn a_channel_chosen_during_a_download_waits_for_it() {
+        let fixture = fixture();
+        *fixture.script.install_error.lock().unwrap() = Some("Update download timed out.".into());
+        install_and(&fixture, |updates| {
+            updates.set_channel(UpdateChannel::Dev);
+            // Neither does a check start next to the download.
+            updates.check();
+            let state = updates.state().get();
+            assert_eq!((state.channel, state.next_channel, state.phase), (UpdateChannel::Stable, Some(UpdateChannel::Dev), Phase::Downloading { progress: 0.25 }));
+            assert_eq!(state.found().unwrap().channel, UpdateChannel::Stable);
+        });
+        let state = fixture.state();
+        assert_eq!((state.channel, state.next_channel, state.phase, state.error.clone()), (UpdateChannel::Dev, None, Phase::Idle, None));
+        assert_eq!(state.found().unwrap().channel, UpdateChannel::Dev);
+        assert_eq!((fixture.fetched(), fixture.config.update_channel()), (vec![UpdateChannel::Stable, UpdateChannel::Dev], UpdateChannel::Dev));
+        fixture.updates.install();
+        assert_eq!(*fixture.script.installs.lock().unwrap(), [("99.99.99".to_owned(), UpdateChannel::Stable), ("99.99.99".to_owned(), UpdateChannel::Dev)]);
+    }
+
+    #[test]
+    fn a_channel_chosen_before_the_installer_starts_is_saved() {
+        let fixture = fixture();
+        install_and(&fixture, |updates| updates.set_channel(UpdateChannel::Dev));
+        assert_eq!((fixture.state().phase, fixture.config.update_channel()), (Phase::Launched, UpdateChannel::Dev));
+        assert_eq!((fixture.fetched().len(), *fixture.script.quits.lock().unwrap()), (1, 1));
+    }
+
+    #[test]
+    fn choosing_the_same_channel_again_takes_the_change_back() {
+        let fixture = fixture();
+        install_and(&fixture, |updates| { updates.set_channel(UpdateChannel::Dev); updates.set_channel(UpdateChannel::Stable); });
+        assert_eq!((fixture.state().channel, fixture.config.update_channel()), (UpdateChannel::Stable, UpdateChannel::Stable));
+    }
+
+    #[test]
+    fn a_new_channel_never_shows_the_old_ones_build() {
+        let executor = Executor::new("test", 1);
+        let fixture = fixture_on(executor.clone(), Build { version: "0.8.0".into(), channel: UpdateChannel::Stable, id: String::new() });
+        fixture.updates.check();
+        finish_jobs(&executor);
+        assert!(fixture.offered().is_some());
+        let (go, gate) = mpsc::channel();
+        *fixture.script.gate.lock().unwrap() = Some(gate);
+        fixture.updates.set_channel(UpdateChannel::Dev);
+        let state = fixture.state();
+        assert_eq!((state.channel, state.phase, state.known), (UpdateChannel::Dev, Phase::Checking, Known::Nothing));
+        go.send(()).unwrap();
+        finish_jobs(&executor);
+    }
+
+    #[test]
+    fn nothing_starts_once_bloom_quits() {
+        let fixture = fixture();
+        fixture.updates.cancel();
+        fixture.updates.check();
+        assert!(fixture.fetched().is_empty());
     }
 }

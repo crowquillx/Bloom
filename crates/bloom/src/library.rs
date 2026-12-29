@@ -157,7 +157,8 @@ pub struct Discovery {
 #[derive(Default)]
 pub struct Detail { /// The title's own answer was here, not only what a card of one of its episodes says.
     pub whole: bool, /// What the server goes on with: a season and its episode.
-    pub up_next: Option<(String, String)>, pub tagline: String, pub genres: Vec<String>, pub seasons: Vec<Season>, /// Into [`Library::people`], with the role in this title.
+    pub up_next: Option<(String, String)>, pub tagline: String, pub genres: Vec<String>, pub seasons: Vec<Season>, /// Set while there is no season because the list of them could not be read, or is asked for again.
+    pub no_seasons: Option<Reading>, /// Into [`Library::people`], with the role in this title.
     pub people: Vec<(usize, String)>, pub similar: Vec<usize>,
     /// Shown in turn behind the page, after the title's own backdrop.
     pub backdrops: Vec<Backdrop>,

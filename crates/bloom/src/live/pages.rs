@@ -5,6 +5,7 @@ use crate::ui::score::Score;
 use crate::app::{Bloom, Page, is_library};
 use crate::library::{self, Kind, Target, View};
 use crate::live::account as signing;
+use crate::screens::title::episodes;
 use crate::screens::{account, grid, home, libraries as order};
 use crate::ui::page::Reading;
 use bloom_config::Config;
@@ -264,6 +265,9 @@ fn scope(s: &Bloom) -> Option<(String, Vec<String>, Kind)> {
     Some((first.connection.clone(), views.iter().map(|&at| s.library.views[at].id.clone()).collect(), first.kind))
 }
 
+/// The grid that shows list `answer`, wherever it is by now.
+fn grid_with(s: &mut Bloom, answer: u32) -> Option<&mut grid::Grid> { if s.grid.answer == answer { Some(&mut s.grid) } else { s.back.iter_mut().rev().map(|left| &mut left.grid).find(|grid| grid.answer == answer) } }
+
 /// The grid of a page, also when something was opened from it meanwhile.
 fn grid_of(s: &mut Bloom, page: Page) -> Option<&mut grid::Grid> { if s.page == page { Some(&mut s.grid) } else { s.back.iter_mut().rev().find(|left| left.page == page).map(|left| &mut left.grid) } }
 
@@ -292,7 +296,7 @@ pub fn library(s: &mut Bloom) {
     let titles = matches!(query.sort_by, LibrarySort::Title | LibrarySort::LibraryOrder);
     let (ask, from, all) = (query.clone(), connection.clone(), ids.clone());
     s.reading.insert(page, Reading::Busy);
-    s.ask_for("library", move |reader, answer| {
+    s.ask_for(format!("library-{page:?}"), move |reader, answer| {
         let mut remembered = false;
         let read = || {
             let library = reader.library.of(Some(&from))?;
@@ -336,7 +340,7 @@ pub fn library(s: &mut Bloom) {
     // Letters only help where the list runs from A to Z.
     if titles {
         let (query, connection) = (query.clone(), connection.clone());
-        s.ask("letters", move |reader| {
+        s.ask(format!("letters-{page:?}"), move |reader| {
             let library = reader.library.of(Some(&connection))?;
             ids.iter().map(|id| library.letters(&ItemQuery { parent_id: id.clone(), ..query.clone() })).collect::<Result<Vec<_>>>()
         }, move |s, _, result| {
@@ -352,7 +356,7 @@ pub fn library(s: &mut Bloom) {
 /// Shows the first titles of a list that has `total`.
 fn begin(s: &mut Bloom, page: Page, items: Vec<usize>, total: usize, can: bloom_models::provider::ProviderLibraryQueryCapabilities, combined: Option<Combined>) {
     s.reading.remove(&page);
-    let total = total.max(items.len());
+    let (total, answer) = (total.max(items.len()), s.next_list());
     let Some(grid) = grid_of(s, page) else { return };
     let letters = match grid.early.take() {
         Some((of, letters)) if of == total => letters,
@@ -361,7 +365,7 @@ fn begin(s: &mut Bloom, page: Page, items: Vec<usize>, total: usize, can: bloom_
     };
     grid.found = grid::Found { items: items.into_iter().map(Some).chain(std::iter::repeat(None)).take(total).collect(), letters };
     grid.asked = [0].into();
-    grid.answer += 1;
+    grid.answer = answer;
     (grid.can, grid.combined) = (can, combined);
     if grid.query.filters() == 0 && grid.query.search.is_empty() && let Page::Library(at) = page && let Some(view) = s.library.views.get_mut(at) { view.total = total; }
 }
@@ -383,7 +387,7 @@ pub fn around(s: &mut Bloom) {
     let Some((connection, ids, kind)) = scope(s) else { return };
     let query = item_query(s, "", kind, 0);
     let one = (ids.len() == 1).then(|| ids[0].clone());
-    s.ask_for("around", move |reader, answer| {
+    s.ask_for(format!("around-{page:?}"), move |reader, answer| {
         let Ok(library) = reader.library.of(Some(&connection)) else { return };
         let words = |words: bloom_models::FilterOptions| answer.send(move |s, _| if let Some(grid) = grid_of(s, page) { grid.words = [words.genres, words.tags, words.studios]; });
         let Some(id) = one else { return words(CombinedLibrary::new(library, library_kind(kind), &ids, query).filter_options()) };
@@ -397,7 +401,7 @@ pub fn around(s: &mut Bloom) {
                     let Some(grid) = grid_of(s, page) else { return };
                     let waited = std::mem::take(&mut grid.shelves_busy);
                     if rows.is_empty() && grid.look == grid::Look::Shelves { grid.look = grid::Look::Titles; }
-                    (grid.shelves, grid.more) = (rows, more);
+                    (grid.shelves, grid.more, grid.broken) = (rows, more, Default::default());
                     if waited && s.page == page && s.on_page() && !s.is_desktop() { s.enter_page(tx); }
                 });
             });
@@ -429,12 +433,13 @@ pub fn poll(s: &mut Bloom) {
         let from = s.grid.found.items.iter().take_while(|item| item.is_some()).count();
         // Up to the place on screen and a page more, as the list only goes on from where it is.
         let count = place.saturating_sub(from) + PAGE;
-        return s.ask("library-on", move |_| all.lock().unwrap_or_else(PoisonError::into_inner).next(count), move |s, tx, result| {
-            if s.grid.answer != answer { return; }
-            s.grid.reading_on = false;
-            let read = match result { Ok(read) => read, Err(error) => return stuck(s, &error, tx) };
+        return s.ask(format!("library-{answer}-on"), move |_| all.lock().unwrap_or_else(PoisonError::into_inner).next(count), move |s, tx, result| {
+            let Some(grid) = grid_with(s, answer) else { return };
+            grid.reading_on = false;
+            let read = match result { Ok(read) => read, Err(error) => return stuck(s, answer, &error, tx) };
             let new: Vec<usize> = read.items.iter().map(|item| s.library.put(item)).collect();
-            let items = &mut s.grid.found.items;
+            let Some(grid) = grid_with(s, answer) else { return };
+            let items = &mut grid.found.items;
             items.truncate(from);
             items.extend(new.into_iter().map(Some));
             let total = read.total.max(items.len());
@@ -445,36 +450,40 @@ pub fn poll(s: &mut Bloom) {
     if !s.grid.asked.insert(page) { return; }
     let Some((connection, ids, kind)) = scope(s) else { return };
     let query = item_query(s, &ids[0], kind, page * PAGE);
-    s.ask(format!("library-{page}"), move |reader| {
+    s.ask(format!("library-{answer}-{page}"), move |reader| {
         let read = reader.library.of(Some(&connection))?.items(&query)?.changed().unwrap_or_default();
         if let Some(list) = stored::list(&connection, &query) { reader.stored.keep(&list, &read.items, usize::try_from(read.total).unwrap_or(0), page * PAGE); }
         Ok(read)
     }, move |s, tx, result| {
-        if s.grid.answer != answer { return; }
-        let read = match result { Ok(read) => read, Err(error) => { s.grid.asked.remove(&page); return stuck(s, &error, tx); } };
-        for (at, item) in read.items.iter().enumerate() {
-            let title = s.library.put(item);
-            if let Some(place) = s.grid.found.items.get_mut(page * PAGE + at) { *place = Some(title); }
-        }
+        let Some(grid) = grid_with(s, answer) else { return };
+        let read = match result { Ok(read) => read, Err(error) => { grid.asked.remove(&page); return stuck(s, answer, &error, tx); } };
+        let new = s.library.put_all(&read.items);
+        let Some(grid) = grid_with(s, answer) else { return };
+        for (place, title) in grid.found.items.iter_mut().skip(page * PAGE).zip(new) { *place = Some(title); }
     });
 }
 
 /// More of the list could not be read. It is asked for again in a while, if it is still on screen.
-fn stuck(s: &mut Bloom, error: &ServiceError, tx: &mut Tx) {
+fn stuck(s: &mut Bloom, answer: u32, error: &ServiceError, tx: &mut Tx) {
     if matches!(error, ServiceError::SessionChanged) { return; }
-    s.grid.hold_until = s.clock + PATIENCE;
-    tx.wake_at(s.grid.hold_until);
-    s.toast(&format!("Couldn't load more titles. {}", error.user_message()), tx);
+    let (until, shown) = (s.clock + PATIENCE, s.grid.answer == answer);
+    if let Some(grid) = grid_with(s, answer) { grid.hold_until = until; }
+    tx.wake_at(until);
+    if shown { s.toast(&format!("Couldn't load more titles. {}", error.user_message()), tx); }
 }
 
 /// Every title of a shelf whose first ones are shown.
-fn whole_shelf(s: &mut Bloom, shelf: String) {
+pub fn whole_shelf(s: &mut Bloom, shelf: String) {
     s.grid.more.remove(&shelf);
     let (page, Some((connection, ids, _))) = (s.page, scope(s)) else { return };
     let id = shelf.clone();
-    s.ask(format!("shelf-{shelf}"), move |reader| reader.library.of(Some(&connection))?.library_row_items(&ids[0], &id), move |s, _, result| {
-        let Ok(items) = result else { return };
-        let items = s.library.put_all(&items);
+    s.ask(format!("shelf-{page:?}-{shelf}"), move |reader| reader.library.of(Some(&connection))?.library_row_items(&ids[0], &id), move |s, _, result| {
+        let items = match result {
+            Ok(items) => s.library.put_all(&items),
+            Err(ServiceError::SessionChanged) => return,
+            // It still has more, which its last button asks for again.
+            Err(_) => { if let Some(grid) = grid_of(s, page) { grid.more.insert(shelf.clone()); grid.broken.insert(shelf); } return; }
+        };
         if let Some(row) = grid_of(s, page).and_then(|grid| grid.shelves.iter_mut().find(|row| row.id == shelf)) && items.len() > row.items.len() { row.items = items; }
     });
 }
@@ -578,11 +587,11 @@ pub fn part(s: &mut Bloom, card: usize) -> Option<(usize, usize, Option<usize>)>
 fn seasons(library: &Library, series: &str, at: usize, answer: &super::Answer) {
     let read = || -> Result<Vec<MediaItem>> { Ok(library.seasons(series, false)?.changed().unwrap_or_default().items) };
     let (seasons, next) = thread::scope(|scope| { let next = scope.spawn(|| library.next_unplayed_episode(series, None).ok().flatten()); (read(), next.join().ok().flatten()) });
-    let seasons = match seasons { Ok(seasons) => seasons, Err(error) => { log_failure("seasons", &error); return } };
+    let seasons = match seasons { Ok(seasons) => seasons, Err(ServiceError::SessionChanged) => return, Err(error) => { let why = error.user_message().to_owned(); return answer.send(move |s, _| no_seasons(s, at, &why)); } };
     let next = next.map(|next| (next.season_id.clone(), next.item_id().to_owned()));
     let open = next.as_ref().and_then(|next| seasons.iter().position(|season| season.item_id() == next.0)).or_else(|| seasons.iter().position(|season| season.index_number != Some(0) && season.user_state.unplayed_item_count > 0)).or_else(|| seasons.iter().position(|season| season.index_number != Some(0))).unwrap_or(0);
     let ids: Vec<String> = seasons.iter().map(|season| season.item_id().to_owned()).collect();
-    answer.send(move |s, _| {
+    answer.send(move |s, tx| {
         settle(s, at, move |s| {
         let old = std::mem::take(&mut s.library.details.entry(at).or_default().seasons);
         let new = seasons.iter().map(|item| {
@@ -592,8 +601,10 @@ fn seasons(library: &Library, series: &str, at: usize, answer: &super::Answer) {
             season
         }).collect();
         let detail = s.library.details.entry(at).or_default();
-        (detail.seasons, detail.up_next) = (new, next);
+        (detail.seasons, detail.up_next, detail.no_seasons) = (new, next, None);
         });
+        // The button that asked for them is gone.
+        if s.page == Page::Title(at) && s.focused == episodes::LIST_RETRY { match episodes::first_tab(s, at) { Some(tab) => s.focus(tab, tx), None => s.enter_page(tx) } }
     });
     let one = |place: usize| {
         let read = match library.season_episodes(&ids[place], false).map(|read| read.changed()) {
@@ -623,7 +634,23 @@ fn seasons(library: &Library, series: &str, at: usize, answer: &super::Answer) {
     }); });
 }
 
-fn log_failure(what: &str, error: &ServiceError) { eprintln!("Could not read {what}: {}", error.user_message()); }
+/// The list of seasons could not be read. What is known of them stays, but nothing more comes for it.
+fn no_seasons(s: &mut Bloom, at: usize, why: &str) {
+    let detail = s.library.details.entry(at).or_default();
+    for season in detail.seasons.iter_mut().filter(|season| matches!(season.reading, Some(Reading::Busy))) { season.reading = Some(Reading::Failed(why.to_owned())); }
+    detail.no_seasons = detail.seasons.is_empty().then(|| Reading::Failed(why.to_owned()));
+}
+
+/// Asks for the seasons of a series again.
+pub fn retry_seasons(s: &mut Bloom, at: usize) {
+    s.library.details.entry(at).or_default().no_seasons = Some(Reading::Busy);
+    let t = &s.library.titles[at];
+    let (id, connection) = (t.id.clone(), t.connection.clone());
+    s.ask_for(format!("seasons-{at}"), move |reader, answer| match reader.library.of(Some(&connection)) {
+        Ok(library) => seasons(&library, &id, at, answer),
+        Err(error) => { let why = error.user_message().to_owned(); answer.send(move |s, _| no_seasons(s, at, &why)); }
+    });
+}
 
 /// Which of each file's tracks play, by what was chosen before.
 fn choose(s: &Bloom, what: Target, versions: &mut [crate::media::Version]) {
@@ -853,9 +880,18 @@ fn go_on(s: &mut Bloom) {
     }
 }
 
-/// Another account: everything read so far was the last one's.
-pub fn forget(s: &mut Bloom, _: &mut Tx) {
+/// Another account: everything read so far was the last one's. Open dialogs and menus close,
+/// playback stops, and Bloom is on Home.
+pub fn forget(s: &mut Bloom, tx: &mut Tx) {
+    // While the player still knows whose title it plays, so that the server is told.
+    crate::screens::after::left_behind(s);
+    super::engine::stop(s);
     if let Some(live) = &mut s.live { live.forget_questions(); }
+    (s.menu, s.dialog, s.player, s.adjusting, s.wanted, s.carried) = Default::default();
+    s.menu_trail.clear();
+    s.edits.clear();
+    (s.titles, s.browse, s.expanded, s.calendar_of) = Default::default();
+    s.memory = Default::default();
     s.library = library::Library::default();
     s.shelves = Shelves::default();
     s.browsing = Vec::new();
@@ -867,4 +903,6 @@ pub fn forget(s: &mut Bloom, _: &mut Tx) {
     s.stale.clear();
     (s.featured, s.hero, s.removed, s.season, s.spot, s.request) = (Vec::new(), 0, None, None, None, None);
     (s.grid, s.search, s.history, s.devices, s.taste, s.invite) = Default::default();
+    s.page = Page::Home;
+    s.enter_page(tx);
 }

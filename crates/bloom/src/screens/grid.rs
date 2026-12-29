@@ -92,6 +92,8 @@ pub struct Grid {
     pub shelves: Vec<library::Row>,
     /// The shelves the server has more titles for, and whether they are on their way at all.
     pub more: BTreeSet<String>, pub shelves_busy: bool,
+    /// The shelves whose other titles could not be read. Each ends in a button to ask again.
+    pub broken: BTreeSet<String>,
     /// Into [`Library::collections`].
     pub collections: Vec<usize>,
     /// They are the whole server's, as it cannot say which touch this library; and why they could not be read.
@@ -104,7 +106,8 @@ pub struct Grid {
     pub early: Option<(usize, Vec<(char, usize)>)>,
     /// Several libraries as one list, and whether more of it is on its way.
     pub combined: Option<crate::live::pages::Combined>, pub reading_on: bool,
-    /// Counts the answers, so focus does not remember a card of an earlier one.
+    /// Which list this is, by [`Bloom::next_list`]; 0 before there is one. Parts of it that come later
+    /// belong to it alone, and focus does not remember a card of an earlier one.
     pub answer: u32,
     /// After a failure, when to go on reading.
     pub hold_until: f64,
@@ -140,7 +143,7 @@ pub fn read(s: &mut Bloom) {
     if s.live.is_some() { return crate::live::pages::library(s); }
     let place = place(&s.library, s.page);
     s.grid.found = local(&s.library, s.page, &s.grid.query);
-    s.grid.answer += 1;
+    s.grid.answer = s.next_list();
     let members = members(&s.library, s.page);
     let words = |of: &dyn Fn(usize) -> Vec<String>| members.iter().flat_map(|&at| of(at)).collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>();
     s.grid.words = [words(&|at| s.library.details.get(&at).map(|d| d.genres.clone()).unwrap_or_default()), Vec::new(), Vec::new()];
@@ -211,6 +214,26 @@ pub(crate) fn title_at(app: &Bloom, key: &str) -> Option<usize> { *app.grid.foun
 /// The rail is for title order, where a letter is a place in the list.
 fn has_rail(app: &Bloom) -> bool { app.grid.look == Look::Titles && app.grid.found.items.len() > 20 && !app.grid.found.letters.is_empty() }
 
+fn retry_key(shelf: &str) -> String { format!("libshelf-{shelf}-retry") }
+
+/// Asks for the rest of a shelf again. The button goes away, so focus moves to the last title.
+fn retry_shelf(s: &mut Bloom, shelf: &str, tx: &mut Tx) {
+    s.grid.broken.remove(shelf);
+    let last = s.grid.shelves.iter().find(|row| row.id == shelf).and_then(|row| Some(shelf_key(s, row, *row.items.last()?)));
+    match last { Some(key) => s.focus(key, tx), None => s.enter_page(tx) }
+    crate::live::pages::whole_shelf(s, shelf.to_owned());
+}
+
+/// Stands where the next titles of a shelf would be, as large as one of them.
+fn retry_card(u: &Ui, shelf: &str) -> El {
+    let (key, name) = (retry_key(shelf), shelf.to_owned());
+    let watch = key.clone();
+    col().size(u.m.poster_w, u.m.poster_h()).justify_center().items_center().gap(u.m.space_m).child(u.body("Couldn't load the rest").color(u.c.text_2).wrap()).child(Button::new(&key, "Try again").icon(icons::REFRESH).build(u, move |s: &mut Bloom, tx: &mut Tx| retry_shelf(s, &name, tx)).on_focus_change(move |s: &mut Bloom, on, _| s.on_focus(&watch, on)))
+}
+
+/// The titles of this page's shelves, with what their cards' keys start with.
+pub fn shelved(app: &Bloom) -> impl Iterator<Item = (String, &[usize])> { app.grid.shelves.iter().map(|shelf| (format!("libshelf-{}", shelf.id), &shelf.items[..])) }
+
 fn shelf_key(app: &Bloom, shelf: &library::Row, at: usize) -> String { format!("libshelf-{}-{}", shelf.id, app.library.titles[at].id) }
 
 /// The ways to look at this library. The server's shelves and collections belong to one library.
@@ -231,7 +254,7 @@ fn show(s: &mut Bloom, look: Look) {
 pub fn ending(app: &Bloom) -> Option<String> {
     let grid = &app.grid;
     if grid.look != Look::Shelves || grid.more.is_empty() { return None; }
-    grid.shelves.iter().filter(|shelf| grid.more.contains(&shelf.id)).find(|shelf| {
+    grid.shelves.iter().filter(|shelf| grid.more.contains(&shelf.id) && !grid.broken.contains(&shelf.id)).find(|shelf| {
         shelf.items.iter().rev().take(5).any(|&at| app.focused == shelf_key(app, shelf, at)) || app.is_desktop() && app.shelf_offsets.borrow().get(&format!("libshelf-{}-track", shelf.id)).is_some_and(|x| *x > 0.0)
     }).map(|shelf| shelf.id.clone())
 }
@@ -259,7 +282,7 @@ pub fn rows(app: &Bloom, u: &Ui, page: Page) -> Vec<Row> {
             let clear = (grid.found.items.is_empty() && narrowed(&grid.query)).then(|| "grid-clear".to_owned());
             rows.push(Row::grid(format!("grid-{page:?}-{}", grid.answer), (0..grid.found.items.len()).map(key).chain(clear), u.m.grid_columns));
         }
-        Look::Shelves => rows.extend(grid.shelves.iter().map(|shelf| Row::new(format!("libshelf-{}", shelf.id), shelf.items.iter().map(|&at| shelf_key(app, shelf, at))))),
+        Look::Shelves => rows.extend(grid.shelves.iter().map(|shelf| Row::new(format!("libshelf-{}", shelf.id), shelf.items.iter().map(|&at| shelf_key(app, shelf, at)).chain(grid.broken.contains(&shelf.id).then(|| retry_key(&shelf.id)))))),
         Look::Collections => rows.push(Row::grid("libcollections", (0..app.grid.collections.len()).map(collection_key).chain(grid.no_collections.is_some().then(|| "libcollections-retry".to_owned())), u.m.grid_columns)),
     }
     rows
@@ -326,7 +349,10 @@ pub fn view(app: &Bloom, u: &Ui, page: Page) -> El {
             let (id, name) = (format!("libshelf-{}", shelf.id), shelf.id.clone());
             let find = move |s: &Bloom, place: usize| { let shelf = s.grid.shelves.iter().find(|shelf| shelf.id == name)?; let at = *shelf.items.get(place)?; Some((shelf_key(s, shelf, at), at)) };
             let (named, u) = (find.clone(), *u);
-            let track = page::long_track(&u, app, &format!("{id}-track"), shelf.items.len(), m.poster_w, move |s, place| named(s, place).map(|found| found.0).unwrap_or_default().into(), move |s, place| find(s, place).map_or_else(el, |(key, at)| title_card(s, &u, key, at, false, None)));
+            // One more than there are titles where the rest could not be read.
+            let (again, other) = (shelf.id.clone(), shelf.id.clone());
+            let track = page::long_track(&u, app, &format!("{id}-track"), shelf.items.len() + usize::from(grid.broken.contains(&shelf.id)), m.poster_w,
+                move |s, place| named(s, place).map_or_else(|| retry_key(&again), |found| found.0).into(), move |s, place| find(s, place).map_or_else(|| retry_card(&u, &other), |(key, at)| title_card(s, &u, key, at, false, None)));
             page::shelf_over(&u, &id, &shelf.title, "", format!("{id}-track"), track)
         }));
         return page::plain(u, art(focused), header, list);

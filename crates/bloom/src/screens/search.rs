@@ -88,6 +88,9 @@ fn shelves(app: &Bloom) -> Vec<(&'static str, String, Shelf)> {
         .map(|(id, title, shelf)| (id, title.to_owned(), shelf)).collect()
 }
 
+/// The titles on each shelf.
+pub fn titles(app: &Bloom) -> Vec<(&'static str, Vec<usize>)> { shelves(app).into_iter().filter_map(|(id, _, shelf)| match shelf { Shelf::Titles(list) => Some((id, list)), Shelf::People(_) => None }).collect() }
+
 fn key(app: &Bloom, id: &str, shelf: &Shelf, at: usize) -> String {
     format!("search-{id}-{}", if matches!(shelf, Shelf::People(_)) { &app.library.people[at].id } else { &app.library.titles[at].id })
 }
@@ -136,7 +139,7 @@ pub fn arrow(s: &mut Bloom, focused: &str, dir: Dir) -> Option<String> {
 
 pub fn view(app: &Bloom, u: &Ui) -> El {
     let (m, term) = (&u.m, app.search.term());
-    let focused = app.library.titles.iter().find(|t| app.focused.starts_with("search-") && app.focused.ends_with(t.id.as_str()));
+    let focused = super::title_of(app, &app.focused).map(|at| &app.library.titles[at]);
     let art = focused.map(|t| (t.id.as_str(), &t.backdrop));
     if m.is_desktop() {
         let header = page::header(u, "Search", &detail(app), None);

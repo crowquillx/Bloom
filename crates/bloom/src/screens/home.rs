@@ -19,9 +19,33 @@ use rune::{El, Tx, col, el, row};
 const CONTINUE: &str = "continue";
 const NEXT: &str = "next";
 
-/// Something taken off Continue Watching or Next Up, and those shelves as they were before.
-pub struct Removal { title: usize, opener: String, shelves: Vec<(String, Vec<usize>)>, next: Vec<usize>, /// How long it can be taken back, on the frame clock.
+/// Something taken off Continue Watching or Next Up. It can come back when others were taken away
+/// since, or the shelves were read again.
+#[derive(Clone)]
+pub struct Removal { pub title: usize, opener: String, /// The shelves it was on, by name.
+    shelves: Vec<(String, Taken)>, next: Taken, /// How long it can be taken back, on the frame clock.
     pub until: f64 }
+
+/// Cards that left a list, and the whole list as it was.
+#[derive(Clone)]
+struct Taken { gone: Vec<usize>, before: Vec<usize> }
+
+impl Taken {
+    fn from(list: &mut Vec<usize>, gone: &[usize]) -> Self {
+        let before = list.clone();
+        list.retain(|at| !gone.contains(at));
+        Self { gone: before.iter().copied().filter(|at| gone.contains(at)).collect(), before }
+    }
+
+    /// Each goes before the first one still there that followed it.
+    fn put_back(&self, list: &mut Vec<usize>) {
+        for card in self.gone.iter().rev().filter(|card| !list.contains(card)).copied().collect::<Vec<_>>() {
+            let after = self.before.iter().skip_while(|&&at| at != card).skip(1);
+            let place = after.filter_map(|next| list.iter().position(|at| at == next)).next().unwrap_or(list.len());
+            list.insert(place, card);
+        }
+    }
+}
 
 /// Puts what the server sent on Home's shelves, as the settings ask for it.
 pub fn arrange(s: &mut Bloom) {
@@ -153,36 +177,31 @@ fn remove(s: &mut Bloom, title: usize, opener: &str, tx: &mut Tx) {
     let gone: Vec<usize> = s.shelves.next.iter().copied().filter(|&at| whole && s.library.titles[at].series == show).chain([title]).collect();
     let id = if opener.starts_with("next-") { NEXT } else { CONTINUE };
     let place = s.library.rows.iter().find(|row| row.id == id).and_then(|row| row.items.iter().position(|&at| at == title)).unwrap_or(0);
-    let mut removal = Removal { title, opener: opener.to_owned(), shelves: Vec::new(), next: s.shelves.next.clone(), until: s.clock + 10.0 };
-    for row in s.library.rows.iter_mut().filter(|row| row.id == CONTINUE || row.id == NEXT) {
-        removal.shelves.push((row.id.clone(), row.items.clone()));
-        row.items.retain(|at| !gone.contains(at));
-    }
-    s.shelves.next.retain(|at| !gone.contains(at));
+    let shelves = s.library.rows.iter_mut().filter(|row| row.id == CONTINUE || row.id == NEXT).map(|row| (row.id.clone(), Taken::from(&mut row.items, &gone))).collect();
+    let removal = Removal { title, opener: opener.to_owned(), shelves, next: Taken::from(&mut s.shelves.next, &gone), until: s.clock + 10.0 };
     let shelf = s.library.rows.iter().find(|row| row.id == id);
     let next = shelf.and_then(|shelf| shelf.items.get(place.min(shelf.items.len().saturating_sub(1)))).map(|&at| format!("{id}-{}", s.library.titles[at].id));
     match next { Some(key) => s.focus(key, tx), None => s.enter_page(tx) }
-    if can.dismiss { writes::dismissed(s, title, true); } else { writes::forget_position(s, title); return s.toast("Removed from Continue Watching", tx); }
+    if can.dismiss { writes::dismissed(s, &removal, true); } else { writes::forget_position(s, title); return s.toast("Removed from Continue Watching", tx); }
     s.removed = Some(removal);
     let from = if whole { "Continue Watching and Next Up" } else if id == NEXT { "Next Up" } else { "Continue Watching" };
     let said = if s.is_desktop() { format!("Removed from {from}") } else { format!("Removed from {from}. The Menu button has Undo.") };
     s.toast_for(&said, 10.0, tx);
 }
 
-/// Shows the cards again that were taken away last.
-pub fn put_back(s: &mut Bloom, removal: Removal) {
-    s.shelves.next = removal.next;
-    for (id, items) in removal.shelves { if let Some(row) = s.library.rows.iter_mut().find(|row| row.id == id) { row.items = items; } }
+/// Shows the cards of a removal again, and leaves others alone.
+pub fn put_back(s: &mut Bloom, removal: &Removal) {
+    removal.next.put_back(&mut s.shelves.next);
+    for (id, taken) in &removal.shelves { if let Some(row) = s.library.rows.iter_mut().find(|row| row.id == *id) { taken.put_back(&mut row.items); } }
     if s.live.is_some() { arrange(s); }
 }
 
 pub fn undo(s: &mut Bloom, tx: &mut Tx) {
     let Some(removal) = s.removed.take() else { return };
-    let (title, key) = (removal.title, removal.opener.clone());
-    put_back(s, removal);
-    writes::dismissed(s, title, false);
+    put_back(s, &removal);
+    writes::dismissed(s, &removal, false);
     s.toast = None;
-    s.focus(key, tx);
+    s.focus(removal.opener, tx);
 }
 
 /// The first shelf that is there, for a page without a featured title.

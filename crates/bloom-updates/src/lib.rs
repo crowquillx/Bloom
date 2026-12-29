@@ -24,7 +24,7 @@ pub use build::Build;
 pub use installer::{InstallEligibility, Installer, NsisInstaller, scoop_app_name};
 pub use manifest::{Asset, Manifest, TRUSTED_KEYS, TrustedKey, verify};
 pub use policy::{is_allowed_asset_url, is_allowed_manifest_url};
-pub use service::{UpdateHost, UpdateState, Updates};
+pub use service::{Known, Phase, UpdateHost, UpdateState, Updates};
 pub use source::{GitHubManifests, ManifestSource};
 
 /// The log target of everything here.
@@ -33,6 +33,7 @@ const LOG: &str = "bloom.updates";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UpdateError {
     Canceled,
+    NothingToInstall,
     /// Text for the user.
     Failed(Cow<'static, str>),
 }
@@ -42,7 +43,7 @@ impl From<String> for UpdateError { fn from(text: String) -> Self { Self::Failed
 
 impl fmt::Display for UpdateError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self { Self::Canceled => "Update canceled.", Self::Failed(text) => text })
+        f.write_str(match self { Self::Canceled => "Update canceled.", Self::NothingToInstall => "No update is currently available.", Self::Failed(text) => text })
     }
 }
 

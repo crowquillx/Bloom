@@ -1,0 +1,398 @@
+//! What happens when answers come late, in another order, or not at all: the real views and the
+//! real services over servers that answer when a test lets them.
+
+pub(crate) mod rig;
+
+use crate::app::{Bloom, Page};
+use crate::library::Target;
+use crate::live;
+use crate::screens::actions::{self, From};
+use crate::screens::after::{self, After, Ending};
+use crate::screens::onboarding::Step;
+use crate::ui::dialog::Dialog;
+use crate::ui::menu::{At, Item, Menu};
+use rig::{Rig, opening, start};
+use rune::{Key, TextEdit, Tx};
+
+const FILMS: Page = Page::Library(0);
+const EXTRAS: Page = Page::Library(1);
+
+fn film(rig: &Rig, id: &str) -> Target { Target { title: rig.title(id), episode: None } }
+
+fn play(rig: &mut Rig, what: Target) { rig.rt.update(|s, tx| actions::start(s, what, From::Start, None, tx)); rig.frame(); }
+
+fn favorite(rig: &mut Rig, title: usize, on: bool) { rig.rt.update(|s, tx| actions::set_favorite(s, title, on, tx)); rig.frame(); }
+
+/// A library on its second part of 100 titles, which the server keeps back.
+fn far_down(rig: &mut Rig) -> rig::Held {
+    let held = rig.servers.hold("GET /Items? ParentId=films& StartIndex=100&");
+    rig.go(FILMS);
+    rig.quiet();
+    rig.put_focus("grid-120");
+    rig.until("the second part to be asked for", |s| s.grid.asked.contains(&1));
+    held
+}
+
+fn switch_to(rig: &mut Rig, account: &str) {
+    let spaces = rig.rt.state.live.as_ref().expect("servers").reader.workspace.spaces().clone();
+    let space = spaces.spaces().into_iter().find(|space| space.member_of(account).is_some()).map_or_else(|| spaces.create(account, bloom_profiles::SpaceMode::Single, &[account]).expect("a space"), |space| space.id);
+    rig.rt.update(|s, _| live::account::switch(s, space));
+    rig.until("the other account", |s| s.workspace.active_connection_id == account && !s.library.rows.is_empty());
+    rig.quiet();
+}
+
+#[test]
+fn pages_come_from_the_servers() {
+    let mut rig = start("alice");
+    assert_eq!((rig.rt.state.library.views.len(), rig.one_focus().as_str()), (3, "hero-play"));
+    rig.go(FILMS);
+    rig.quiet();
+    assert_eq!((rig.rt.state.grid.found.items.len(), rig.one_focus().as_str()), (250, "grid-0"));
+    let harbor = rig.title("show-0");
+    rig.go(Page::Title(harbor));
+    rig.quiet();
+    let seasons = &rig.rt.state.library.details[&harbor].seasons;
+    assert_eq!(seasons.iter().map(|season| season.episodes.len()).collect::<Vec<_>>(), [3, 3]);
+    let mut rig = start("erin");
+    assert_eq!(rig.rt.state.library.rows[0].items.len(), 3, "Silo's Continue Watching");
+    rig.go(Page::History);
+    rig.quiet();
+    assert_eq!((rig.rt.state.history.items.len(), rig.one_focus().as_str()), (4, "history-0"));
+}
+
+// Another account
+
+#[test]
+fn another_account_closes_what_was_open_and_stops_playback() {
+    let mut rig = start("alice");
+    // A menu that led to another one, and a question over it.
+    let menu = |name: &str, opener: &str| Menu { title: name.into(), at: At::Below("hero-play".into()), items: vec![Item::new("One", |_: &mut Bloom, _: &mut Tx| {})], opener: opener.into() };
+    rig.rt.update(|s, tx| { s.open_menu(menu("First", "hero-play"), tx); s.menu_trail.push((menu("Before", "hero-play"), "menu-0".into())); s.open_dialog(Dialog::confirm("Sure?", "", "Yes", "menu-0", |_, _| {}), tx); });
+    rig.frame();
+    switch_to(&mut rig, "bob");
+    let s = &rig.rt.state;
+    assert!(s.menu.is_none() && s.menu_trail.is_empty() && s.dialog.is_none(), "something of the last account is still open");
+    assert_eq!(rig.one_focus(), "hero-play");
+
+    switch_to(&mut rig, "alice");
+    let what = film(&rig, "films-000");
+    play(&mut rig, what);
+    assert_eq!(rig.rt.state.page, Page::Player);
+    switch_to(&mut rig, "bob");
+    assert!(rig.rt.state.player.is_none() && rig.rt.state.page == Page::Home);
+    rig.until("mpv to stop", |_| true);
+    assert!(!rig.is_playing(), "the last account's film plays on");
+    rig.one_focus();
+}
+
+#[test]
+fn another_account_leaves_the_page_after_playback() {
+    let mut rig = start("alice");
+    let harbor = rig.title("show-0");
+    rig.go(Page::Title(harbor));
+    rig.quiet();
+    rig.rt.update(|s, tx| after::show(s, After { title: harbor, what: Ending::CaughtUp, shuffle: false, asks: false, attempt: None, counting: None }, tx));
+    rig.quiet();
+    assert_eq!(rig.rt.state.page, Page::After);
+    switch_to(&mut rig, "bob");
+    assert!(rig.rt.state.after.is_none());
+    assert_eq!(rig.one_focus(), "hero-play");
+}
+
+// The player
+
+#[test]
+fn what_to_play_is_forgotten_with_its_page() {
+    let mut rig = start("alice");
+    // Nobody looked at its episodes, so the server is asked which one is next.
+    let next = rig.servers.hold("GET /Items? ParentId=show-1& IncludeItemTypes=Episode&");
+    let lantern = film(&rig, "show-1");
+    play(&mut rig, lantern);
+    rig.until("the question", |_| next.came() > 0);
+    rig.press(&[Key::Escape]);
+    assert_eq!(rig.rt.state.page, Page::Home);
+    let what = film(&rig, "films-000");
+    play(&mut rig, what);
+    next.release();
+    rig.quiet();
+    let s = &rig.rt.state;
+    assert_eq!((s.page, s.player.as_ref().map(|player| player.playing.title)), (Page::Player, Some(what.title)), "the series took over");
+}
+
+// Libraries
+
+#[test]
+fn a_part_of_a_library_arrives_behind_the_page_it_led_to() {
+    let mut rig = start("alice");
+    let held = far_down(&mut rig);
+    let title = rig.title("films-000");
+    rig.go(Page::Title(title));
+    held.release();
+    rig.quiet();
+    rig.press(&[Key::Escape]);
+    rig.quiet();
+    assert_eq!(rig.rt.state.page, FILMS);
+    assert!(rig.rt.state.grid.found.items[120].is_some(), "the part is lost and never asked for again");
+    assert_eq!(rig.one_focus(), "grid-120");
+}
+
+#[test]
+fn one_librarys_titles_never_show_in_another() {
+    let mut rig = start("alice");
+    let held = far_down(&mut rig);
+    rig.go(EXTRAS);
+    rig.quiet();
+    held.release();
+    rig.quiet();
+    let s = &rig.rt.state;
+    let of = |items: &[Option<usize>]| items.iter().flatten().map(|&at| s.library.titles[at].id[..5].to_owned()).collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(of(&s.grid.found.items), ["extra".to_owned()].into());
+    assert_eq!(of(&s.back[1].grid.found.items), ["films".to_owned()].into());
+    assert!(s.back[1].grid.found.items[120].is_some());
+}
+
+#[test]
+fn a_library_that_was_left_early_is_there_on_the_way_back() {
+    let mut rig = start("alice");
+    let held = rig.servers.hold("GET /Items? ParentId=films& StartIndex=0&");
+    rig.go(FILMS);
+    rig.go(EXTRAS);
+    rig.until("the second library", |s| s.grid.found.items.len() == 250);
+    held.release();
+    rig.quiet();
+    rig.press(&[Key::Escape]);
+    rig.quiet();
+    let s = &rig.rt.state;
+    assert_eq!((s.page, s.grid.found.items.len(), s.reading.get(&FILMS)), (FILMS, 250, None));
+    assert_eq!(rig.one_focus(), "grid-0");
+}
+
+#[test]
+fn a_shelf_that_could_not_be_read_can_be_asked_for_again() {
+    let mut rig = start("erin");
+    rig.servers.fail("GET /sections/crime/items", 500);
+    rig.go(FILMS);
+    rig.quiet();
+    rig.rt.state.grid.look = crate::screens::grid::Look::Shelves;
+    rig.frame();
+    rig.rt.update(|s, tx| s.enter_page(tx));
+    rig.press(&[Key::Down]);
+    rig.press(&[const { Key::Right }; 18]);
+    rig.quiet();
+    rig.press(&[Key::Right, Key::Right]);
+    assert_eq!(rig.one_focus(), "libshelf-crime-retry");
+    rig.servers.recover();
+    rig.press(&[Key::Enter]);
+    rig.quiet();
+    assert_eq!(rig.rt.state.grid.shelves[0].items.len(), 30);
+    assert_eq!(rig.one_focus(), "libshelf-crime-crime-19");
+    rig.press(&[Key::Right]);
+    assert_eq!(rig.one_focus(), "libshelf-crime-crime-20");
+}
+
+// A title
+
+#[test]
+fn seasons_that_could_not_be_read_can_be_asked_for_again() {
+    let mut rig = start("alice");
+    rig.servers.fail("GET /Items? ParentId=show-1& IncludeItemTypes=Season&", 500);
+    rig.servers.fail("GET /Shows/show-1/Seasons", 500);
+    let lantern = rig.title("show-1");
+    rig.go(Page::Title(lantern));
+    rig.quiet();
+    rig.press(&[Key::Down]);
+    assert_eq!(rig.one_focus(), "seasons-retry");
+    rig.press(&[Key::Enter]);
+    rig.quiet();
+    assert_eq!(rig.one_focus(), "seasons-retry", "it failed again");
+    rig.servers.recover();
+    rig.press(&[Key::Enter]);
+    rig.quiet();
+    assert_eq!(rig.rt.state.library.details[&lantern].seasons.len(), 2);
+    assert!(rig.one_focus().starts_with("season-"));
+}
+
+#[test]
+fn the_menu_key_is_about_the_card_that_has_focus() {
+    let mut rig = start("alice");
+    // The end of a card's id is another title's whole id, and another server has the same id.
+    let s = &mut rig.rt.state;
+    let known = s.library.titles.len();
+    let title = |id: &str, name: &str, connection: &str| crate::library::Title { id: id.into(), name: name.into(), connection: connection.into(), ..Default::default() };
+    s.library.titles.extend([title("7", "Wrong end", "alice"), title("a-7", "Wrong server", "bob"), title("a-7", "Right", "alice")]);
+    s.library.rows[0].items = vec![known + 2];
+    let key = format!("{}-a-7", s.library.rows[0].id);
+    rig.put_focus(&key);
+    rig.press(&[Key::ContextMenu]);
+    let menu = rig.rt.state.menu.as_ref().map(|menu| menu.title.clone());
+    assert_eq!(menu.as_deref(), Some("Right"));
+}
+
+// What the viewer changes
+
+#[test]
+fn the_server_ends_with_the_last_choice() {
+    let mut rig = start("alice");
+    let title = rig.title("films-000");
+    let held = rig.servers.hold("POST /UserFavoriteItems/films-000");
+    favorite(&mut rig, title, true);
+    rig.until("the first change", |_| held.came() > 0);
+    for on in [false, true, false] { favorite(&mut rig, title, on); }
+    rig.quiet();
+    assert_eq!(rig.servers.asked("/UserFavoriteItems/").len(), 1, "a change overtook another");
+    held.release();
+    rig.quiet();
+    assert!(!rig.servers.likes("films-000") && !rig.rt.state.library.titles[title].favorite);
+    assert_eq!(rig.servers.asked("/UserFavoriteItems/").len(), 2, "only the last one was still wanted");
+}
+
+#[test]
+fn a_change_that_failed_shows_what_the_server_has() {
+    let mut rig = start("alice");
+    let title = rig.title("films-000");
+    rig.servers.fail("DELETE /UserFavoriteItems/", 403);
+    let held = rig.servers.hold("POST /UserFavoriteItems/films-000");
+    favorite(&mut rig, title, true);
+    favorite(&mut rig, title, false);
+    held.release();
+    rig.quiet();
+    assert!(rig.servers.likes("films-000") && rig.rt.state.library.titles[title].favorite, "the screen shows what was refused");
+    // The first fails and the second never has to be sent.
+    let other = rig.title("films-001");
+    rig.servers.fail("POST /UserFavoriteItems/films-001", 403);
+    let held = rig.servers.hold("POST /UserFavoriteItems/films-001");
+    favorite(&mut rig, other, true);
+    favorite(&mut rig, other, false);
+    held.release();
+    rig.quiet();
+    assert!(!rig.rt.state.library.titles[other].favorite);
+}
+
+fn cards(rig: &Rig) -> Vec<&str> { rig.rt.state.library.rows.iter().filter(|row| row.id == "continue").flat_map(|row| &row.items).map(|&at| rig.rt.state.library.titles[at].id.as_str()).collect() }
+
+fn take_off(rig: &mut Rig, id: &str) {
+    let (title, key) = (rig.title(id), format!("continue-{id}"));
+    rig.put_focus(&key);
+    rig.rt.update(|s, tx| { let items = crate::screens::home::extras(s, title, &key); (items[0].action)(s, tx); });
+    rig.frame();
+}
+
+#[test]
+fn a_removal_that_failed_brings_back_only_its_own_card() {
+    let mut rig = start("erin");
+    assert_eq!(cards(&rig), ["alpha", "bravo", "charlie"]);
+    rig.servers.fail("PUT /continue_watching/alpha", 403);
+    let held = rig.servers.hold("PUT /continue_watching/alpha");
+    // Home is not read again, which would hide what the screen did by itself.
+    let home = rig.servers.hold("GET /api/v2/home/sections");
+    take_off(&mut rig, "alpha");
+    take_off(&mut rig, "bravo");
+    assert_eq!(cards(&rig), ["charlie"]);
+    held.release();
+    rig.until("the refusal", |s| s.library.rows.iter().any(|row| row.id == "continue" && row.items.len() > 1));
+    assert_eq!(cards(&rig), ["alpha", "charlie"]);
+    // And the other one can still be taken back.
+    rig.rt.update(crate::screens::home::undo);
+    assert_eq!(cards(&rig), ["alpha", "bravo", "charlie"]);
+    rig.one_focus();
+    home.release();
+    rig.quiet();
+    assert_eq!(cards(&rig), ["alpha", "bravo", "charlie"]);
+}
+
+#[test]
+fn a_question_about_the_history_is_about_its_own_entry() {
+    let mut rig = start("erin");
+    rig.go(Page::History);
+    rig.quiet();
+    rig.put_focus("history-1");
+    rig.press(&[Key::ContextMenu, Key::Down, Key::Enter]);
+    assert!(rig.rt.state.dialog.is_some());
+    // The list changes under the question.
+    rig.rt.state.history.items.remove(0);
+    rig.press(&[Key::Left]);
+    if rig.focus() != "dialog-confirm" { rig.press(&[Key::Right]); }
+    assert_eq!(rig.focus(), "dialog-confirm");
+    rig.press(&[Key::Enter]);
+    let s = &rig.rt.state;
+    assert_eq!(s.history.items.iter().map(|watched| s.library.titles[watched.title].id.as_str()).collect::<Vec<_>>(), ["three", "four"]);
+    rig.one_focus();
+}
+
+#[test]
+fn picks_the_server_refused_are_no_favorites() {
+    let mut rig = start("erin");
+    assert!(rig.rt.state.invite);
+    rig.servers.fail("POST /api/v2/recommendations/taste-seed", 403);
+    rig.go(Page::Taste);
+    rig.quiet();
+    for at in 0..3 { rig.put_focus(&format!("taste-{at}")); rig.press(&[Key::Enter]); }
+    rig.put_focus("taste-done");
+    rig.press(&[Key::Enter]);
+    rig.quiet();
+    let s = &rig.rt.state;
+    assert_eq!(s.page, Page::Home);
+    assert!(s.invite, "Home does not ask again");
+    assert!(!s.library.titles.iter().any(|title| title.favorite), "the picks stayed favorites");
+}
+
+// Settings and the sign-in at the start
+
+#[test]
+fn settings_that_cannot_be_saved_are_told_of_once_and_stay_in_view() {
+    let mut rig = start("alice");
+    let (config, file) = (rig.rt.state.config.clone(), rig.rt.state.config.paths().app_json());
+    let _ = std::fs::remove_file(&file);
+    std::fs::create_dir_all(&file).unwrap();
+    assert!(!config.save());
+    rig.quiet();
+    assert!(rig.rt.state.toast.take().is_some_and(|(said, _)| said.starts_with("Your settings can't be saved.")));
+    assert!(!config.save());
+    rig.quiet();
+    assert!(rig.rt.state.toast.is_none(), "said twice");
+    rig.go(Page::Settings);
+    assert!(rig.rt.find("settings-unsaved").is_some());
+    rig.one_focus();
+    rig.press(&[Key::Down]);
+    assert!(rig.rt.find("settings-unsaved").is_some(), "every section has it");
+    std::fs::remove_dir(&file).unwrap();
+    assert!(config.save());
+    rig.quiet();
+    assert!(rig.rt.find("settings-unsaved").is_none());
+}
+
+#[test]
+fn a_start_the_server_refused_says_why_and_can_be_tried_again() {
+    let mut rig = opening("alice", |servers| servers.fail("GET /Users/", 403));
+    rig.quiet();
+    let s = &rig.rt.state;
+    assert!(s.onboarding.is_none(), "the saved sign-in is still good");
+    assert!(matches!(s.reading.get(&Page::Home), Some(crate::ui::page::Reading::Failed(why)) if !why.is_empty()));
+    assert_eq!(rig.one_focus(), "page-retry");
+    rig.servers.recover();
+    rig.press(&[Key::Enter]);
+    rig.quiet();
+    assert_eq!((rig.rt.state.library.views.len(), rig.one_focus().as_str()), (3, "hero-play"));
+}
+
+// Signing in
+
+#[test]
+fn an_address_that_answers_late_does_not_move_setup_on() {
+    let mut rig = opening("", |_| {});
+    let held = rig.servers.hold("GET /QuickConnect/Enabled");
+    rig.rt.update(|s, tx| {
+        let setup = s.onboarding.as_mut().expect("setup");
+        (setup.step, setup.address) = (Step::Address, TextEdit::new("https://media.test"));
+        live::account::check_address(s);
+        s.enter_page(tx);
+    });
+    rig.until("the question", |_| held.came() > 0);
+    rig.press(&[Key::Escape]);
+    let step = |rig: &Rig| rig.rt.state.onboarding.as_ref().map(|setup| (setup.step, setup.busy));
+    assert_eq!(step(&rig), Some((Step::Server, false)));
+    held.release();
+    rig.quiet();
+    assert_eq!(step(&rig), Some((Step::Server, false)));
+    rig.one_focus();
+}

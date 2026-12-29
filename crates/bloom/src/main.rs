@@ -52,6 +52,10 @@ const SCENES: &[(&str, fn(&mut Bloom))] = &[
     ("devices-desk", |s| desk(s, app::Page::Devices)),
     ("taste-tv", |s| { (s.onboarding, s.page) = (None, app::Page::Taste); s.taste.picked = s.taste.items.iter().copied().skip(1).step_by(2).take(3).collect(); }),
     ("taste-desk", |s| { desk(s, app::Page::Taste); s.taste.picked = s.taste.items.iter().copied().skip(1).step_by(2).take(5).collect(); }),
+    ("shelf-failed-tv", |s| { library(s, app::Page::Library(0)); broken_shelf(s); }),
+    ("shelf-failed-desk", |s| { desk(s, app::Page::Library(0)); screens::grid::read(s); broken_shelf(s); }),
+    ("seasons-failed-tv", |s| (s.onboarding, s.page) = (None, app::Page::Title(without_seasons(s)))),
+    ("seasons-failed-desk", |s| { let at = without_seasons(s); desk(s, app::Page::Title(at)); }),
     ("title-tv", |s| (s.onboarding, s.page) = (None, app::Page::Title(detailed(s)))),
     ("title-desk", |s| desk(s, app::Page::Title(detailed(s)))),
     ("movie-tv", |s| (s.onboarding, s.page) = (None, app::Page::Title(movie(s)))),
@@ -141,6 +145,20 @@ fn desk(s: &mut Bloom, page: app::Page) {
 fn library(s: &mut Bloom, page: app::Page) {
     (s.onboarding, s.page) = (None, page);
     screens::grid::read(s);
+}
+
+/// A shelf whose other titles could not be read, short enough to show its end.
+fn broken_shelf(s: &mut Bloom) {
+    s.grid.look = screens::grid::Look::Shelves;
+    if let Some(shelf) = s.grid.shelves.first_mut() { shelf.items.truncate(2); s.grid.more.insert(shelf.id.clone()); s.grid.broken.insert(shelf.id.clone()); }
+}
+
+/// A series whose seasons the server did not say.
+fn without_seasons(s: &mut Bloom) -> usize {
+    let at = detailed(s);
+    let detail = s.library.details.entry(at).or_default();
+    (detail.seasons, detail.no_seasons) = (Vec::new(), Some(ui::page::Reading::Failed("The server took too long to answer.".into())));
+    at
 }
 
 fn movie(s: &Bloom) -> usize { s.library.details.keys().copied().filter(|&at| s.library.titles[at].kind == library::Kind::Movie).min().unwrap_or(0) }
@@ -240,7 +258,7 @@ fn start() -> Bloom {
     let own = if let Some(dir) = &scratch { Some((live::scratch::paths(), live::scratch::credentials(dir.clone()))) } else if is_rehearsal() { None } else { Some((Paths::system(), CredentialStore::system())) };
     let Some((paths, credentials)) = own else { return Bloom::new(fresh(scratch_config()), None) };
     let config = fresh(paths.map_or_else(scratch_config, open_config));
-    let live = live::Live::start(&config, credentials);
+    let live = live::Live::start(&config, live::World::system(credentials));
     if scratch.is_some() { live::scratch::sign_in(&live); }
     let mut s = Bloom::new(config, Some(live));
     live::account::restore(&mut s);
@@ -268,5 +286,7 @@ fn spec() -> AppSpec<Bloom> {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_live;
 #[cfg(test)]
 mod tests_title;

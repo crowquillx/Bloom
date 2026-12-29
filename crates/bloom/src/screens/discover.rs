@@ -167,6 +167,9 @@ fn browse_items(app: &Bloom, movies: bool, series: bool) -> Vec<usize> {
     items
 }
 
+/// The titles the page of a brand shows.
+pub fn browsing(app: &Bloom, shelf: usize, brand: usize) -> Vec<usize> { browsed(app, shelf, brand).map(|(_, _, movies, series)| browse_items(app, movies, series)).unwrap_or_default() }
+
 const KINDS: [(&str, &str, bool); 2] = [("browse-movies", "Movies", false), ("browse-shows", "Shows", true)];
 const SORTS: [(&str, &str, BrowseSort); 3] = [("browse-popular", "Popular", BrowseSort::Popularity), ("browse-rated", "Top rated", BrowseSort::VoteAverage), ("browse-newest", "Newest", BrowseSort::ReleaseDate)];
 

@@ -21,6 +21,7 @@ pub mod writes;
 use crate::app::{Bloom, Page};
 use crate::ui::page::Reading;
 use bloom_config::Config;
+use bloom_config::config::PersistenceEvent;
 use bloom_config::security::CredentialStore;
 use bloom_discovery::{SavedServer, ServerDiscovery};
 use bloom_http::HttpTransport;
@@ -74,7 +75,22 @@ impl Answer {
     }
 }
 
+/// Everything outside Bloom that it talks to. Tests put stand-ins in its place.
+#[derive(Clone)]
+pub struct World {
+    pub credentials: CredentialStore,
+    pub transport: Arc<dyn Fn() -> HttpTransport + Send + Sync>,
+    pub timers: Arc<dyn Fn() -> Timers + Send + Sync>,
+    /// Players in place of this computer's mpv, whose screen and speakers are then left alone too.
+    pub mpv: Option<Arc<dyn Fn() -> Arc<dyn bloom_mpv::PlayerBackend> + Send + Sync>>,
+}
+
+impl World {
+    pub fn system(credentials: CredentialStore) -> Self { Self { credentials, transport: Arc::new(HttpTransport::system), timers: Arc::new(Timers::new), mpv: None } }
+}
+
 pub struct Live {
+    world: World,
     pub reader: Reader,
     pub discovery: ServerDiscovery,
     pub badges: PosterBadges,
@@ -92,6 +108,8 @@ pub struct Live {
     engine: Option<engine::Engine>,
     /// Counts what was sent, as every change gets an answer of its own.
     written: u64,
+    /// Changes the server does not have yet, or refused a moment ago.
+    writing: HashMap<writes::Changed, Arc<std::sync::Mutex<writes::Line>>>,
     updates: bloom_updates::Updates,
     looks: SubtitleAppearanceSync,
     trimmer: PlaybackTrimmer,
@@ -100,12 +118,12 @@ pub struct Live {
 }
 
 impl Live {
-    pub fn start(config: &Config, credentials: CredentialStore) -> Self {
+    pub fn start(config: &Config, world: World) -> Self {
         let (jobs, inbox) = channel();
         let post = Post { jobs, busy: Arc::default() };
-        let timers = Timers::new();
+        let (timers, transport) = ((world.timers)(), world.transport.clone());
         let auth = Auth::new(AuthOptions {
-            config: config.clone(), credentials, adapters: bloom_services::adapters(), transports: Arc::new(HttpTransport::system),
+            config: config.clone(), credentials: world.credentials.clone(), adapters: bloom_services::adapters(), transports: transport.clone(),
             device: DeviceInfo::system(env!("CARGO_PKG_VERSION"), config.device_id()), timers: timers.clone(), executor: Executor::new("bloom-auth", 4),
         });
         // It settles the space of a sign-in before others hear of that.
@@ -121,7 +139,7 @@ impl Live {
         let sources = post.clone();
         merged.events().subscribe(move |_| sources.send(account::sources_changed)).forever();
         let badges = PosterBadges::new(auth.clone(), library.clone(), workspace.spaces().clone(), timers.clone(), Executor::new("bloom-badges", 2), WAKE.clone());
-        let fetcher = HttpImageFetcher::new(HttpTransport::system(), Arc::new(bloom_services::artwork_provider(&auth)));
+        let fetcher = HttpImageFetcher::new(transport(), Arc::new(bloom_services::artwork_provider(&auth)));
         // `pictures` holds what is decoded. A second copy here would double what they take.
         let options = CacheOptions { max_memory_bytes: 0, ..CacheOptions::from_config(config) };
         let images = Arc::new(ImageCache::new(options, Arc::new(fetcher), WAKE.clone()));
@@ -131,19 +149,23 @@ impl Live {
         let looks = SubtitleAppearanceSync::new(&auth, library.clone());
         let known = config.clone();
         let saved = move || known.connections().into_iter().map(|c| SavedServer { provider: c.provider_kind, server_id: c.server_id, base_url: c.base_url }).collect();
-        let discovery = ServerDiscovery::new(HttpTransport::system(), timers, Executor::new("bloom-find", 4), WAKE.clone(), saved);
+        let discovery = if world.mpv.is_some() { ServerDiscovery::inert(WAKE.clone()) } else { ServerDiscovery::new(transport(), timers, Executor::new("bloom-find", 4), WAKE.clone(), saved) };
         let playback = PlaybackService::new(auth.clone());
         let settings = post.clone();
         config.changes().subscribe(move |setting| { let setting = setting.clone(); settings.send(move |s, _| pages::setting_changed(s, &setting)); }).forever();
-        let updates = updates::start(config, &post);
-        let requests = requests::start(config, &auth, &post);
-        Self { looks, trimmer, updates, known_update: u64::MAX, reader: Reader { auth, library, playback, workspace, merged, requests, stored: stored::Stored::open(config) }, discovery, badges, shown: (u64::MAX, u64::MAX), typing: Generation::default(), post, inbox, workers: Executor::new("bloom-read", 8), tickets: HashMap::new(), asked: 0, engine: None, written: 0 }
+        let files = post.clone();
+        config.persistence().subscribe(move |event| if *event == PersistenceEvent::ErrorChanged { files.send(crate::screens::settings::tell_unsaved); }).forever();
+        // They may have been unreadable when Bloom started.
+        post.send(crate::screens::settings::tell_unsaved);
+        let updates = updates::start(config, transport(), &post);
+        let requests = requests::start(config, &auth, transport(), &post);
+        Self { world, looks, trimmer, updates, known_update: u64::MAX, reader: Reader { auth, library, playback, workspace, merged, requests, stored: stored::Stored::open(config) }, discovery, badges, shown: (u64::MAX, u64::MAX), typing: Generation::default(), post, inbox, workers: Executor::new("bloom-read", 8), tickets: HashMap::new(), asked: 0, engine: None, written: 0, writing: HashMap::new() }
     }
 
     fn is_busy(&self) -> bool { self.post.busy.load(Ordering::Acquire) > 0 }
 
-    /// Another account: what was asked for the last one has no place any more.
-    fn forget_questions(&mut self) { self.tickets.clear(); }
+    /// Another account: answers for the last one have no place any more. Its changes are still sent.
+    fn forget_questions(&mut self) { self.tickets.clear(); self.writing.clear(); }
 }
 
 /// Nothing is on its way any more. Screenshots wait for it.

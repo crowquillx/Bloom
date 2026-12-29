@@ -116,7 +116,10 @@ pub fn history_menu(s: &Bloom, key: &str, at: At) -> Option<Menu> {
         let (name, opener) = (t.name.clone(), key.to_owned());
         items.push(Item::new("Remove from history…", move |s: &mut Bloom, tx: &mut Tx| {
             let dialog = Dialog::confirm("Remove from history?", format!("{name} will count as unwatched, and Bloom forgets where you stopped."), "Remove", &opener, move |s: &mut Bloom, tx: &mut Tx| {
-                s.history.items.remove(place);
+                // The list may have been read again under the question. The server forgets a title as a
+                // whole, so its other entries go too.
+                let Some(place) = s.history.items.iter().position(|watched| watched.title == title) else { return };
+                s.history.items.retain(|watched| watched.title != title);
                 writes::remove_from_history(s, title);
                 let next = place.min(s.history.items.len().saturating_sub(1));
                 if s.history.items.is_empty() { s.enter_page(tx); } else { s.focus(history_key(next), tx); }
@@ -228,10 +231,10 @@ fn taste_done(s: &mut Bloom, tx: &mut Tx) {
     let need = PICKS.saturating_sub(s.taste.liked(&s.library));
     if need > 0 { return s.toast(&format!("Pick {need} more first"), tx); }
     let count = s.taste.picked.len();
-    for &at in &s.taste.picked { s.library.titles[at].favorite = true; }
     let picked: Vec<usize> = s.taste.picked.iter().copied().collect();
+    let new: Vec<usize> = picked.iter().copied().filter(|&at| !std::mem::replace(&mut s.library.titles[at].favorite, true)).collect();
     // Favorites from before need no sending; Home still has its answer.
-    if picked.is_empty() { writes::taste_later(s); } else { writes::taste(s, &picked); }
+    if picked.is_empty() { writes::taste_later(s); } else { writes::taste(s, &picked, new); }
     s.taste.picked.clear();
     s.invite = false;
     s.go_back(tx);

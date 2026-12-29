@@ -107,6 +107,8 @@ pub struct Bloom {
     /// Everything that is saved. Screens read it while they draw and write it as choices are made.
     pub config: Config,
     pub settings: settings::State,
+    /// Somebody was told that the settings can't be saved, which stays on the Settings page while it lasts.
+    pub told_unsaved: bool,
     pub abilities: Abilities,
     /// `(id, name)` of the outputs the player can use.
     pub audio_devices: Vec<(String, String)>,
@@ -162,6 +164,8 @@ pub struct Bloom {
     pub gone: Vec<(String, bool)>,
     /// Home invites the viewer to pick titles they like.
     pub invite: bool,
+    /// Numbers the lists that libraries show, on any page: an answer names the one it is for.
+    lists: u32,
     /// Pages that are waiting for the server, or that it failed.
     pub reading: HashMap<Page, Reading>,
     pub menu: Option<Menu>,
@@ -216,7 +220,7 @@ impl Bloom {
         let library = if demo { Library::load() } else { Library::default() };
         let mut own = Self {
             live, can: Can::default(), cans: HashMap::new(), workspace: Default::default(), sources: HashMap::new(), badges: Default::default(), account: Default::default(), shelves: Default::default(), stale: HashSet::new(), arriving: false, ignore_confirm_until: 0.0, upcoming_filters: demo,
-            sidebar: Arc::new(SidebarSettings::load(config.paths())), config, settings: settings::State::default(),
+            sidebar: Arc::new(SidebarSettings::load(config.paths())), config, settings: settings::State::default(), told_unsaved: false,
             abilities: Abilities { next_up_options: true, favorites_row: true, recommendations: true, watch_tonight: true, poster_badges: true,
                 exclusive_audio: cfg!(windows), display_commands: !bloom_config::power::is_flatpak() },
             audio_devices: vec![("auto".into(), "System default".into())],
@@ -224,7 +228,7 @@ impl Bloom {
             onboarding, library, hero: 0, featured: Vec::new(), turn: None, home_left: 0.0, moved: None, old_picks: false, wallpapers: Vec::new(), removed: None, season: None, titles: title::State::default(), grid: grid::Grid::default(), menu: None, menu_trail: Vec::new(),
             search: search::Search::default(), upcoming: upcoming::Filter::default(), calendar_of: "", browse: discover::Browse::default(), spot: None, expanded: false, request: None, browsing: Vec::new(),
             // An invented library takes requests.
-            offers: bloom_requests::Availability { backend: demo.then_some(RequestBackend::Silo), ..Default::default() }, history: Default::default(), devices: Default::default(), taste: Default::default(), gone: Vec::new(), invite: false, reading: HashMap::new(),
+            offers: bloom_requests::Availability { backend: demo.then_some(RequestBackend::Silo), ..Default::default() }, history: Default::default(), devices: Default::default(), taste: Default::default(), gone: Vec::new(), invite: false, lists: 0, reading: HashMap::new(),
             dialog: None, update: None, toast: None, pointer: Default::default(), adjusting: None, held_for: 0, in_front: true, carried: None, edits: HashMap::new(), keys: Default::default(), gamepad: None, controls: Default::default(), pressed: None, saver: None, saver_titles: Vec::new(), spaces: Vec::new(), space: 0, player: None, after: None, clock: 0.0,
             window: Cell::new((1280.0, 800.0)), shelf_offsets: Rc::default(),
         };
@@ -243,6 +247,9 @@ impl Bloom {
         let scale = self.config.manual_dpi_scale() as f32;
         Ui { c: theme::colors(&theme, &flavor, &scheme), m: Metrics::new(self.config.layout_mode(), window, scale), animate: self.config.ui_animations_enabled() && !self.sidebar.get().reduce_motion, resting: self.moved.is_none() }
     }
+
+    /// A number no list of titles had before.
+    pub fn next_list(&mut self) -> u32 { self.lists += 1; self.lists }
 
     pub fn toast(&mut self, message: &str, tx: &mut Tx) { self.toast_for(message, 4.0, tx); }
 
@@ -311,7 +318,10 @@ impl Bloom {
             use std::mem::{replace, take};
             // Every page opens fresh: a library in its own order, a series at the season to continue.
             if self.page == Page::Home { self.home_left = self.clock; }
-            self.back.push(Left { page: replace(&mut self.page, page), focused: take(&mut self.focused), grid: take(&mut self.grid), season: self.season.take(), browse: take(&mut self.browse), expanded: take(&mut self.expanded), order: take(&mut self.titles.order) });
+            // While a page is on its way its toolbar has focus for want of better, which is nothing to come back to.
+            let (arriving, focused) = (take(&mut self.arriving), take(&mut self.focused));
+            let focused = if arriving { String::new() } else { focused };
+            self.back.push(Left { page: replace(&mut self.page, page), focused, grid: take(&mut self.grid), season: self.season.take(), browse: take(&mut self.browse), expanded: take(&mut self.expanded), order: take(&mut self.titles.order) });
             self.load(page, tx);
             title::opened(self);
         }
@@ -588,9 +598,7 @@ impl Bloom {
         if self.page == Page::History { return match account::history_menu(self, &self.focused, crate::ui::menu::At::Below(self.focused.clone())) { Some(menu) => { self.open_menu(menu, tx); true } None => false }; }
         if let Some(menu) = libraries::focused_menu(self) { self.open_menu(menu, tx); return true; }
         if let Some(menu) = title::focused_menu(self) { self.open_menu(menu, tx); return true; }
-        // Card keys end with their title's id.
-        let of_grid = is_library(self.page).then(|| grid::title_at(self, &self.focused)).flatten();
-        let Some(item) = of_grid.or_else(|| self.library.titles.iter().position(|t| self.focused.strip_suffix(t.id.as_str()).is_some_and(|rest| rest.ends_with('-')))) else {
+        let Some(item) = crate::screens::title_of(self, &self.focused) else {
             // On a TV this is the way to a message's button.
             if self.page != Page::Home || self.removed.is_none() { return false; }
             let opener = self.focused.clone();
@@ -760,7 +768,8 @@ impl Bloom {
             return true;
         };
         if self.page == Page::Home && self.clock - self.home_left > HOME_LASTS { self.stale.insert(Page::Home); }
-        if self.stale.contains(&self.page) { self.load(self.page, tx); }
+        // A library that was left before it was there may have lost its answer to another visit.
+        if self.stale.contains(&self.page) || self.live.is_some() && is_library(self.page) && self.grid.answer == 0 { self.load(self.page, tx); }
         // Back to the card that was opened, if it is still there.
         let rows = self.rows();
         if self.memory.knows(&rows, &focused) {

@@ -118,14 +118,19 @@ pub fn step_back(s: &mut Bloom) -> bool {
     let Some(live) = &s.live else { return false };
     let auth = live.reader.auth.clone();
     let Some(setup) = &mut s.onboarding else { return false };
-    if setup.step != Step::SignIn { return false; }
-    (setup.busy, setup.problem) = (false, String::new());
+    // Whatever is being asked is about the step that is left, and must not lead on from the one before.
+    let asking = std::mem::take(&mut setup.busy);
+    setup.problem.clear();
+    let step = setup.step;
+    s.forget("sign-in");
+    let Some(setup) = s.onboarding.as_mut().filter(|_| step == Step::SignIn) else { return false };
     match setup.gate {
-        Gate::Password => false,
+        // A sign-in that is under way would finish after all.
+        Gate::Password => { if asking { std::thread::spawn(move || auth.abandon_sign_in()); } false }
         Gate::Code => { setup.gate = Gate::Password; std::thread::spawn(move || auth.cancel_device_sign_in()); setup.password_allowed }
         Gate::Pin(_) => { setup.gate = Gate::Profiles; true }
         // Half signed in: that session is of no use.
-        Gate::Profiles => { setup.gate = Gate::Password; setup.password = TextEdit::new(""); std::thread::spawn(move || auth.discard()); true }
+        Gate::Profiles => { setup.gate = Gate::Password; setup.password = TextEdit::new(""); std::thread::spawn(move || auth.abandon_sign_in()); true }
     }
 }
 
@@ -143,11 +148,7 @@ fn refresh_code(s: &mut Bloom) {
 pub fn happened(s: &mut Bloom, event: &AuthEvent, tx: &mut Tx) {
     if matches!(event, AuthEvent::AccountChanged | AuthEvent::SignedIn { .. } | AuthEvent::SignedOut | AuthEvent::SessionExpired { .. }) { super::requests::viewer_changed(s); }
     match event {
-        AuthEvent::AccountChanged => {
-            pages::forget(s, tx);
-            s.page = Page::Home;
-            s.focused.clear();
-        }
+        AuthEvent::AccountChanged => pages::forget(s, tx),
         AuthEvent::SignedIn { .. } => {
             shown(s);
             if let Some(setup) = &mut s.onboarding {
@@ -186,10 +187,8 @@ pub fn switched(s: &mut Bloom, event: &WorkspaceEvent, tx: &mut Tx) {
     let chosen = !before.is_empty() && s.onboarding.is_none();
     super::requests::viewer_changed(s);
     pages::forget(s, tx);
-    s.page = Page::Home;
     // A saved space opened instead of signing in again.
     s.onboarding.take_if(|setup| setup.adding);
-    s.focused.clear();
     shown(s);
     if chosen && s.workspace.active_space_name != before { s.toast(&format!("Switched to {}", s.workspace.active_space_name), tx); }
     pages::load(s, Page::Home);

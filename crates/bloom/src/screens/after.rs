@@ -229,6 +229,8 @@ fn hero(app: &Bloom, u: &Ui, after: &After, title: &Title, next: Option<&Next>) 
 
 pub fn view(app: &Bloom, u: &Ui) -> El { page(app, u).map_or_else(el, |page| page.view(app, u)) }
 
+pub fn similar_to(app: &Bloom, after: &After) -> Vec<usize> { app.library.details.get(&after.title).map(|detail| similar(after, detail)).unwrap_or_default() }
+
 /// What to go on with. After a series there are also some the library lacks.
 fn similar(after: &After, detail: &Detail) -> Vec<usize> {
     let more = if matches!(after.what, Ending::CaughtUp) { detail.requests.as_slice() } else { &[] };

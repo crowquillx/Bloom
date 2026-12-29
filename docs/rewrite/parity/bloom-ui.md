@@ -4,6 +4,7 @@ What each QML screen does and where it is in `crates/bloom/src`. Every screen ex
 desktop layout. How a feature was tried:
 
 - **T**: UI tests drive the real views with keys, pad or mouse (`tests.rs`, `tests_title.rs`).
+  `tests_live.rs` does so over the real services with made-up servers, whose answers it holds back or fails.
 - **S**: ran against a stand-in Jellyfin (or Seerr) server on this machine, with real mpv where it plays.
 - **R**: ran read-only against a real Silo server.
 - **-**: only builds, or was only looked at with the invented library.
@@ -15,17 +16,21 @@ Nothing here was tried on Windows, with a real controller, on a TV, or against a
 | `Main` | Navigation, Back, focus return, full screen, key map, M between page and bar | `app.rs`, `nav.rs`, `input.rs` | T S R |
 | | Power menu, quit question, restart, restart and shut down the computer | `screens/session.rs` | T; the power commands were not run |
 | | Sign-out question, expired session, space-switch notices | `live/account.rs` | S |
+| | Another account closes every page, menu and question, and stops playback | `live/pages.rs` | T |
 | | Update notice: install, open the page, later, skip | `live/updates.rs`, `screens/session.rs` | -; nothing was installed |
 | `NavigationBar` | Libraries by kind, menu per library and source, reordering, account and space, update button | `ui/chrome.rs`, `screens/libraries.rs` | T S R |
 | `HomeScreen` | Hero rotation, Continue Watching, Next Up, newest per library, server rows, favorites, recommendations | `screens/home.rs`, `live/pages.rs` | T S R |
 | | Card menu, removal from Continue Watching with undo, "Personalize Home" | `screens/mod.rs`, `screens/home.rs` | T S |
+| | Changes to one title go out in order; one that failed shows what the server has | `live/writes.rs` | T |
 | | Merged spaces: one Home from several servers, source labels, which ones are missing | `live/pages.rs` | S |
 | `LibraryScreen` | Grid, every sort, direction, letters, filters with count and clear, search inside, shuffle | `screens/grid.rs` | T S R |
 | | Shelves and Collections views, remembered per library | `screens/grid.rs` | T R |
+| | A shelf whose rest could not be read says so, with "Try again" | `screens/grid.rs` | T |
 | | Shown from the last visit's cache on disk while the server is asked | `live/stored.rs` | T S |
 | `CollectionScreen`, `CollectionsShelf` | Header, orders, shuffle, "Part of" | `screens/collection.rs`, `screens/title.rs` | T R |
 | `MovieDetailsView` | Play, resume, start over, trailer, watched, lists, rating, not interested, versions, tracks, chapters, extras, people, similar, cycling backdrops | `screens/title.rs`, `screens/actions.rs`, `screens/tracks.rs` | T S; read only on R |
 | `SeriesDetailsView`, `SeriesSeasonEpisodeView` | Seasons and episodes on one page, episode page, shuffles, season marks, player profile | `screens/title/episodes.rs` | T S; read only on R |
+| | Seasons that could not be read say why, with "Try again" | `screens/title/episodes.rs` | T |
 | `PersonScreen` | Life, biography, movies, shows | `screens/person.rs` | T R |
 | `SearchScreen` | Movies, shows, people, titles to request, suggestions, on-screen keyboard | `screens/search.rs` | T S R |
 | `UpcomingScreen` | Agenda, presets, refresh notice | `screens/upcoming.rs` | T R |
@@ -37,10 +42,12 @@ Nothing here was tried on Windows, with a real controller, on a TV, or against a
 | `MediaSourceSelectionDialog` | Version choice before playback | `screens/player.rs` | T |
 | `SpacePickerDialog`, spaces in Settings | Switch, add, merge, reorder, rename, hide libraries, sign out | `screens/spaces.rs`, `screens/account.rs` | T S |
 | `LoginScreen` | Found servers, address, password, code, Quick Connect, Silo profiles and PIN, saved spaces | `screens/onboarding.rs` | T S, password on R; codes, Quick Connect and PIN only in tests |
+| | A start the server refused says why, with "Try again"; Back leaves a sign-in under way | `live/account.rs` | T; Back during a password sign-in was not tried |
 | `TasteSeedScreen` | Pick titles, favorites locked, skip for later | `screens/account.rs` | T |
 | `HistoryScreen` | By day, more pages, removal | `screens/account.rs` | T S; read only on R |
 | `ActiveSessionsScreen` | Devices, sign out one or the others | `screens/account.rs` | T S |
 | `SettingsScreen` | Every section; subtitle preview, mpv profiles, bindings, controllers, logs | `screens/settings.rs` | T S |
+| | Settings that cannot be saved: told once, and a notice on the page while it lasts | `screens/settings.rs` | T |
 | `EmbeddedPlaybackOverlay` | Timeline, previews, chapters, tracks, delays, subtitle search and timing, speed, volume, sleep timer, skip offers, statistics | `screens/player.rs`, `live/engine.rs` | T S, embedded on Linux and through mpv's own window |
 | `PosterBadgeOverlay` | The Silo profile's badges | `ui/card.rs` | T R |
 

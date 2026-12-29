@@ -32,7 +32,7 @@ pub fn view(app: &Bloom, u: &Ui, at: usize) -> El {
     let person = &app.library.people[at];
     let shelves = shelves(app, at);
     let art = shelves.iter().flat_map(|shelf| &shelf.2).map(|&title| &app.library.titles[title]);
-    let art = art.clone().find(|t| app.focused.ends_with(t.id.as_str())).or_else(|| art.clone().find(|t| t.backdrop.is_some()));
+    let art = super::title_of(app, &app.focused).map(|at| &app.library.titles[at]).or_else(|| art.clone().find(|t| t.backdrop.is_some()));
 
     let size = m.px(if m.is_desktop() { 150.0 } else { 300.0 });
     let photo = row().key("person-photo").size(size, size).radius(size / 2.0).fill(c.placeholder).border(1.0, c.border);

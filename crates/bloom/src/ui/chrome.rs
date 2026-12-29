@@ -45,7 +45,7 @@ fn brand(u: &Ui) -> El {
 const UPDATE: &str = "nav-update";
 
 /// A new version waits. The notice about it shows only once.
-fn has_update(app: &Bloom) -> bool { app.update.as_ref().is_some_and(|update| update.update_available) }
+fn has_update(app: &Bloom) -> bool { app.update.as_ref().is_some_and(|update| update.found().is_some()) }
 
 fn open_updates(s: &mut Bloom, tx: &mut Tx) { s.settings.section = crate::screens::settings::Section::About; s.open(Page::Settings, tx); }
 

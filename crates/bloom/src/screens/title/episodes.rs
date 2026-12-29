@@ -84,6 +84,24 @@ pub fn section<'a>(app: &'a Bloom, u: &'a Ui, at: usize, title: &'a Title, detai
     }
 }
 
+/// Asks again for the seasons.
+pub const LIST_RETRY: &str = "seasons-retry";
+
+/// The tab of the season that a series page shows.
+pub fn first_tab(app: &Bloom, at: usize) -> Option<String> { let detail = app.library.details.get(&at)?; (!detail.seasons.is_empty()).then(|| format!("season-{}", shown(app, detail))) }
+
+/// Stands where the seasons would be when the server did not say what they are.
+pub fn unread<'a>(u: &'a Ui, at: usize, reading: &'a page::Reading) -> Section<'a> {
+    let m = &u.m;
+    let (said, label) = match reading { page::Reading::Busy => ("Loading seasons…", "Trying again…"), page::Reading::Failed(why) => (why.as_str(), "Try again") };
+    Section {
+        rows: vec![Row::new("seasons-failed", [LIST_RETRY.to_owned()])], // As tall as the seasons, so that nothing moves when they come after all.
+        height: tabs_h(u) + 2.0 * m.shelf_room + m.landscape_h(),
+        build: Box::new(move || col().w_full().px(m.page_x).py(m.shelf_room).gap(m.space_m).items_start().child(u.header("Couldn't load the seasons")).child(u.body(said).color(u.c.text_2))
+            .child(Button::new(LIST_RETRY, label).icon(icons::REFRESH).build(u, move |s: &mut Bloom, _: &mut Tx| crate::live::pages::retry_seasons(s, at)).on_focus_change(|s: &mut Bloom, on, _| s.on_focus(LIST_RETRY, on)))),
+    }
+}
+
 fn key_at(app: &Bloom, title: usize, season: usize, at: usize) -> String {
     app.library.episode(Target { title, episode: Some((season, at)) }).map_or_else(|| at.to_string(), |(_, e)| key(&app.library.titles[title], e))
 }
@@ -143,7 +161,7 @@ fn line(u: &Ui, what: Target, title: &Title, e: &Episode) -> El {
     }
     let hint = m.px(40.0);
     still = still.child(row().absolute(0.0, 0.0).w_full().h_full().center().radius(m.radius_art).fill(c.art_scrim.alpha(0.35)).group_opacity(0.0, 1.0)
-        .child(row().center().size(hint, hint).radius(hint / 2.0).fill(c.on_art).child(u.icon_filled(icons::PLAY_ARROW, m.px(24.0), crate::theme::hex(0x17131f)))));
+        .child(row().center().size(hint, hint).radius(hint / 2.0).fill(c.on_art).child(u.icon_filled(icons::PLAY_ARROW, m.px(24.0), crate::theme::ink()))));
     let tool = |id: &str, glyph: &str, label: &str, on: bool, run: Box<dyn Fn(&mut Bloom, &mut Tx)>| Button::icon_only(format!("{id}-{key}"), glyph, label).ghost().filled(on).height(m.button_m).build(u, move |s: &mut Bloom, tx: &mut Tx| run(s, tx));
     let more = format!("more-{key}");
     let tools = row().gap(m.space_xs).group_opacity(0.0, 1.0)

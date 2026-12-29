@@ -42,7 +42,7 @@ fn known(error: ServiceError) -> NetworkError {
 }
 
 impl Server {
-    pub fn new(reader: Reader, stopped: impl Fn() + Send + Sync + 'static) -> Self { Self { reader, transport: HttpTransport::system(), target: Mutex::default(), sessions: Mutex::default(), theme: Mutex::default(), stopped: Box::new(stopped) } }
+    pub fn new(reader: Reader, transport: HttpTransport, stopped: impl Fn() + Send + Sync + 'static) -> Self { Self { reader, transport, target: Mutex::default(), sessions: Mutex::default(), theme: Mutex::default(), stopped: Box::new(stopped) } }
 
     /// What plays from now on is on this connection.
     pub fn play_on(&self, connection: &str) { connection.clone_into(&mut lock(&self.target)); }

@@ -7,6 +7,7 @@ use crate::app::{Bloom, Page};
 use crate::library::{Art, Brand, Discovery, Kind, Library, Offer, Title};
 use crate::screens::discover::{Browse, Paging};
 use crate::screens::request::{Options, Pick, Request};
+use crate::theme::BRANDS;
 use crate::ui::page::Reading;
 use bloom_config::Config;
 use bloom_http::{CancelToken, HttpTransport, RequestOptions, RetrySafety, UnauthorizedPolicy};
@@ -60,9 +61,9 @@ impl ActiveConnection for Connection {
 }
 
 /// Seerr gets a transport of its own: it must never see a server's session.
-pub fn start(config: &Config, auth: &Auth, post: &super::Post) -> Arc<MediaRequests> {
+pub fn start(config: &Config, auth: &Auth, transport: HttpTransport, post: &super::Post) -> Arc<MediaRequests> {
     let connection = Connection { auth: auth.clone(), adapters: bloom_services::adapters() };
-    let requests = Arc::new(MediaRequests::new(config.clone(), Arc::new(connection), HttpTransport::system(), Executor::new("bloom-requests", 2)));
+    let requests = Arc::new(MediaRequests::new(config.clone(), Arc::new(connection), transport, Executor::new("bloom-requests", 2)));
     // A Seerr that is set up is known already.
     post.send(changed);
     let changes = post.clone();
@@ -185,9 +186,8 @@ fn categories(s: &mut Bloom, groups: Result<Vec<BrowseGroup>, RequestError>, tx:
 }
 
 fn brand(entry: BrowseEntry) -> Brand {
-    const COLORS: [[u32; 2]; 8] = [[0x7c3aed, 0x312e81], [0x0f766e, 0x134e4a], [0xb45309, 0x78350f], [0xbe123c, 0x4c0519], [0x1d4ed8, 0x172554], [0x4d7c0f, 0x1a2e05], [0xa21caf, 0x4a044e], [0x0e7490, 0x083344]];
     let pick = entry.name.bytes().fold(7_usize, |sum, byte| sum.wrapping_mul(31).wrapping_add(byte.into()));
-    Brand { colors: entry.logo_url.is_empty().then(|| COLORS[pick % COLORS.len()]), logo: picture(&entry.logo_url, LOGO), id: entry.id, name: entry.name, kind: Some(entry.kind), movies: entry.movie_id, series: entry.tv_id }
+    Brand { colors: entry.logo_url.is_empty().then(|| BRANDS[pick % BRANDS.len()]), logo: picture(&entry.logo_url, LOGO), id: entry.id, name: entry.name, kind: Some(entry.kind), movies: entry.movie_id, series: entry.tv_id }
 }
 
 /// Puts the categories where the page has a place for them.

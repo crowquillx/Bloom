@@ -2,7 +2,7 @@
 //! on screen.
 
 use super::server::Server;
-use super::{Post, Reader, WAKE, convert, pages, subtitles};
+use super::{Post, Reader, WAKE, World, convert, pages, subtitles};
 use crate::app::{Bloom, Page, is_library};
 use crate::library::{Kind, Library, Target, Title};
 use crate::screens::actions::From;
@@ -26,7 +26,7 @@ use bloom_player::{PlaybackRequest, PlaybackState, Player, PlayerEvent, PlayerOp
 use bloom_policy::completion::ContentKind;
 use bloom_policy::sleep_timer::SleepTimer as Timer;
 use bloom_policy::tracks::TrackKind;
-use bloom_rt::{Executor, Timers};
+use bloom_rt::Executor;
 use rune::{Pixels, Tx};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -47,8 +47,7 @@ pub struct Engine {
     singing: Option<usize>,
     /// The version question that is open.
     asking: Option<u64>,
-    /// Seek preview pictures that were decoded, by their place.
-    frames: RefCell<HashMap<i64, Pixels>>,
+    frames: RefCell<Frames>,
     /// What embedded mpv draws, on Linux.
     video: Option<Pixels>,
     drawn: u64,
@@ -74,24 +73,27 @@ pub fn quit() {
 }
 
 impl Engine {
-    pub fn start(config: &Config, reader: &Reader, post: &Post, looks: SubtitleAppearanceSync, updates: bloom_updates::Updates) -> std::io::Result<Self> {
-        let timers = Timers::new();
+    pub fn start(config: &Config, world: &World, reader: &Reader, post: &Post, looks: SubtitleAppearanceSync, updates: bloom_updates::Updates) -> std::io::Result<Self> {
+        let timers = (world.timers)();
+        let mpv = world.mpv.clone();
         let stopped = post.clone();
-        let server = Arc::new(Server::new(reader.clone(), move || stopped.send(stopped_somewhere)));
+        let server = Arc::new(Server::new(reader.clone(), (world.transport)(), move || stopped.send(stopped_somewhere)));
         let options = || BackendOptions { config_dir: config.paths().mpv_dir(), notifier: WAKE.clone(), timers: timers.clone(), ..BackendOptions::default() };
-        let external = options();
+        // A player that draws nothing: for sounds, and where this computer's own is not wanted.
+        let voice_of = { let mpv = mpv.clone(); move |options: BackendOptions| mpv.as_ref().map_or_else(|| external_backend(options), |stand_in| stand_in()) };
+        let (external, any) = (options(), voice_of.clone());
         let wanted = config.player_backend().map(|backend| backend.as_str());
         let output = config.audio_output();
         let audio_output = Arc::new(AudioOutputService::new(
             AudioSettings { device: output.device, device_description: output.description, preferences: config.audio_preferences() },
-            AudioOptions { timers: timers.clone(), ..AudioOptions::default() },
+            if mpv.is_some() { AudioOptions { timers: timers.clone(), probe: Arc::new(|_| Default::default()), watch_system: false, ..AudioOptions::default() } } else { AudioOptions { timers: timers.clone(), ..AudioOptions::default() } },
         ));
         let executable = config.mpv_executable();
         let player = Player::new(PlayerOptions {
             api: server.clone(), config: config.clone(), track_preferences: TrackPreferences::open(config.clone(), timers.clone()),
-            backend: bloom_mpv::create(wanted, options()),
-            external_backend: Box::new(move || external_backend(external.clone())),
-            display: Arc::new(DisplayManager::new(bloom_mpv::DisplaySettings::default(), display_options())),
+            backend: mpv.as_ref().map_or_else(|| bloom_mpv::create(wanted, options()), |stand_in| stand_in()),
+            external_backend: Box::new(move || any(external.clone())),
+            display: Arc::new(DisplayManager::new(bloom_mpv::DisplaySettings::default(), if mpv.is_some() { DisplayOptions::default() } else { display_options() })),
             audio_output: audio_output.clone(), trickplay: Arc::new(TrickplayProcessor::default()),
             seek_previews: Arc::new(LocalSeekPreview::new(SeekPreviewOptions { timers: timers.clone(), ..SeekPreviewOptions::default() })),
             timers: timers.clone(), notifier: WAKE.clone(), mpv: executable.clone(), spawn: worker_threads(),
@@ -99,30 +101,77 @@ impl Engine {
         let events = post.clone();
         player.events().subscribe(move |event| { let event = event.clone(); events.send(move |s, tx| happened(s, event, tx)); }).forever();
         // Theme songs have an mpv of their own, which never draws anything.
-        let voice = Arc::new(MpvThemeAudio::new(sound_backend(options()), executable.clone(), audio_output.clone()));
-        let sounds = Arc::new(UiSounds::new(sound_backend(options()), executable, audio_output));
+        let voice = Arc::new(MpvThemeAudio::new(voice_of(options()), executable.clone(), audio_output.clone()));
+        let sounds = Arc::new(UiSounds::new(voice_of(options()), executable, audio_output));
         let themes = ThemeSongPlayer::new(server.clone(), voice, config.clone(), timers.clone(), Executor::new("bloom-theme", 2), WAKE.clone());
         let saver = Screensaver::new(config.clone(), timers, WAKE.clone(), ScreensaverDebug::from_env());
         if let Ok(mut quit) = QUIT.lock() { *quit = Some(Quit { player: player.clone(), themes: themes.clone(), sounds: sounds.clone(), reader: reader.clone(), looks, updates, config: config.clone() }); }
-        Ok(Self { player, themes, sounds, saver, presence: PointerPresence::default(), server, shown: 0, was_active: false, singing: None, asking: None, frames: RefCell::default(), video: None, drawn: 0, subtitles: Default::default() })
+        Ok(Self { player, themes, sounds, saver, presence: PointerPresence::default(), server, shown: 0, was_active: false, singing: None, asking: None, frames: RefCell::new(Frames::new(post.clone())), video: None, drawn: 0, subtitles: Default::default() })
     }
 
     /// The seek preview for a position, if there is one by now.
     pub fn frame(&self, seconds: f64, interval_ms: i64) -> Option<Pixels> {
         let place = (seconds * 1000.0) as i64 / interval_ms.max(1);
-        if let Some(frame) = self.frames.borrow().get(&place) { return Some(frame.clone()); }
-        let frame = match self.player.preview_at(seconds)? {
-            PreviewFrame::File(path) => { let image = image::load_from_memory(&std::fs::read(path).ok()?).ok()?.into_rgba8(); Pixels::from_rgba(image.width(), image.height(), image.into_raw()) }
-            PreviewFrame::Bgra { width, height, pixels } => {
-                let mut rgba = (*pixels).clone();
-                for pixel in rgba.as_chunks_mut::<4>().0 { pixel.swap(0, 2); pixel[3] = 255; }
-                Pixels::from_rgba(width, height, rgba)
-            }
-        };
-        let mut frames = self.frames.borrow_mut();
-        if frames.len() > 80 { frames.clear(); }
-        frames.insert(place, frame.clone());
-        Some(frame)
+        self.frames.borrow_mut().at(place, || self.player.preview_at(seconds))
+    }
+}
+
+/// A seek preview picture on its way to the screen.
+enum Frame { Decoding, Ready(Pixels), Failed }
+
+/// Seek preview pictures by their place. They are read and decoded on a thread of their own, as the
+/// views ask for them while they draw.
+struct Frames {
+    known: HashMap<i64, Frame>,
+    /// Counts what was played, as a picture may arrive after it.
+    playback: u64,
+    workers: Executor,
+    post: Post,
+}
+
+/// Decoded pictures that are kept, those around the last place that was asked for.
+const FRAMES: usize = 80;
+
+impl Frames {
+    fn new(post: Post) -> Self { Self { known: HashMap::new(), playback: 0, workers: Executor::new("bloom-frames", 2), post } }
+
+    /// Something else plays.
+    fn begin(&mut self) { self.known.clear(); self.playback += 1; }
+
+    fn at(&mut self, place: i64, find: impl FnOnce() -> Option<PreviewFrame>) -> Option<Pixels> {
+        match self.known.get(&place) { Some(Frame::Ready(frame)) => return Some(frame.clone()), Some(_) => return None, None => {} }
+        let found = find()?;
+        if self.known.len() >= FRAMES {
+            let mut far: Vec<i64> = self.known.keys().copied().collect();
+            far.sort_unstable_by_key(|at| std::cmp::Reverse(at.abs_diff(place)));
+            for at in &far[..FRAMES / 4] { self.known.remove(at); }
+        }
+        self.known.insert(place, Frame::Decoding);
+        let (post, playback, working) = (self.post.clone(), self.playback, self.post.working());
+        self.workers.spawn(move || {
+            let read = decode(found);
+            post.send(move |s, _| {
+                drop(working);
+                let Some(engine) = s.live.as_ref().and_then(|live| live.engine.as_ref()) else { return };
+                let mut frames = engine.frames.borrow_mut();
+                if frames.playback != playback { return; }
+                // Unless it had to make room meanwhile. One that is broken is remembered too, or it
+                // would be read again with every frame that is drawn.
+                if let Some(frame) = frames.known.get_mut(&place) { *frame = read.map_or(Frame::Failed, |(width, height, rgba)| Frame::Ready(Pixels::from_rgba(width, height, rgba))); }
+            });
+        });
+        None
+    }
+}
+
+fn decode(frame: PreviewFrame) -> Option<(u32, u32, Vec<u8>)> {
+    match frame {
+        PreviewFrame::File(path) => { let image = image::load_from_memory(&std::fs::read(path).ok()?).ok()?.into_rgba8(); Some((image.width(), image.height(), image.into_raw())) }
+        PreviewFrame::Bgra { width, height, pixels } => {
+            let mut rgba = Arc::unwrap_or_clone(pixels);
+            for pixel in rgba.as_chunks_mut::<4>().0 { pixel.swap(0, 2); pixel[3] = 255; }
+            Some((width, height, rgba))
+        }
     }
 }
 
@@ -135,7 +184,6 @@ fn display_options() -> DisplayOptions { DisplayOptions::default() }
 fn external_backend(options: BackendOptions) -> Arc<dyn bloom_mpv::PlayerBackend> { Arc::new(bloom_mpv::ExternalMpvBackend::new(options)) }
 #[cfg(windows)]
 fn external_backend(options: BackendOptions) -> Arc<dyn bloom_mpv::PlayerBackend> { bloom_mpv::create(None, options) }
-fn sound_backend(options: BackendOptions) -> Arc<dyn bloom_mpv::PlayerBackend> { external_backend(options) }
 
 // Starting
 
@@ -164,7 +212,7 @@ fn engine<'a>(s: &'a mut Bloom, tx: &mut Tx) -> Option<&'a mut Engine> {
     let config = s.config.clone();
     let live = s.live.as_mut()?;
     if live.engine.is_none() {
-        match Engine::start(&config, &live.reader, &live.post, live.looks.clone(), live.updates.clone()) {
+        match Engine::start(&config, &live.world, &live.reader, &live.post, live.looks.clone(), live.updates.clone()) {
             Ok(engine) => live.engine = Some(engine),
             Err(error) => { s.toast(&format!("The player could not start: {error}"), tx); return None; }
         }
@@ -177,8 +225,10 @@ pub fn warm_up(s: &mut Bloom, tx: &mut Tx) { let _ = engine(s, tx); super::contr
 
 /// The player's page, before it has anything to say.
 fn open(s: &mut Bloom, title: usize, line: &str, tx: &mut Tx) {
+    // Someone may still wait for what to play, which was for the page before this one.
+    s.forget("play");
     if let Some(engine) = s.live.as_mut().and_then(|live| live.engine.as_mut()) {
-        engine.frames.borrow_mut().clear();
+        engine.frames.borrow_mut().begin();
         // Not the last picture of what played before.
         (engine.shown, engine.was_active, engine.video) = (0, false, None);
     }
@@ -291,6 +341,7 @@ pub fn send(s: &mut Bloom, command: Command) -> bool {
 
 /// Playback ends because someone left its page.
 pub fn stop(s: &mut Bloom) {
+    s.forget("play");
     let Some(engine) = s.live.as_mut().and_then(|live| live.engine.as_mut()) else { return };
     engine.asking = None;
     engine.player.clear_error();
@@ -577,3 +628,42 @@ pub fn poll(s: &mut Bloom, tx: &mut Tx) -> bool {
 pub fn video(s: &Bloom) -> Option<&Pixels> { s.live.as_ref()?.engine.as_ref()?.video.as_ref() }
 
 pub fn preview(s: &Bloom, seconds: f64, interval_ms: i64) -> Option<Pixels> { s.live.as_ref()?.engine.as_ref()?.frame(seconds, interval_ms) }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests_live::rig::{Rig, start};
+
+    /// Asks as a view does that draws the picture; counts how often the player was asked for it.
+    fn ask(rig: &Rig, place: i64, frame: Option<PreviewFrame>, asked: &mut usize) -> Option<Pixels> {
+        let engine = rig.rt.state.live.as_ref().unwrap().engine.as_ref().unwrap();
+        engine.frames.borrow_mut().at(place, || { *asked += 1; frame })
+    }
+
+    #[test]
+    fn seek_previews_are_decoded_elsewhere_and_a_broken_one_only_once() {
+        let mut rig = start("alice");
+        rig.rt.update(warm_up);
+        let (pixels, mut asked) = (Arc::new(vec![1, 2, 3, 0]), 0);
+        let frame = || Some(PreviewFrame::Bgra { width: 1, height: 1, pixels: pixels.clone() });
+        assert!(ask(&rig, 0, None, &mut asked).is_none(), "the player has none yet, so it is asked again");
+        assert!(ask(&rig, 0, frame(), &mut asked).is_none(), "drawing does not wait for it");
+        rig.quiet();
+        assert!(ask(&rig, 0, frame(), &mut asked).is_some());
+        let broken = || Some(PreviewFrame::File("/nowhere/preview.jpg".into()));
+        for _ in 0..3 { assert!(ask(&rig, 1, broken(), &mut asked).is_none()); rig.quiet(); }
+        assert_eq!(asked, 3);
+        // Only so many are kept, the last ones among them.
+        for place in 2..300 { ask(&rig, place, frame(), &mut asked); }
+        rig.quiet();
+        assert!(ask(&rig, 299, frame(), &mut asked).is_some());
+        let engine = rig.rt.state.live.as_ref().unwrap().engine.as_ref().unwrap();
+        assert!(engine.frames.borrow().known.len() <= FRAMES);
+        // One that comes when something else plays is not shown there.
+        engine.frames.borrow_mut().begin();
+        ask(&rig, 5, frame(), &mut asked);
+        rig.rt.state.live.as_ref().unwrap().engine.as_ref().unwrap().frames.borrow_mut().begin();
+        rig.quiet();
+        assert!(ask(&rig, 5, None, &mut asked).is_none());
+    }
+}

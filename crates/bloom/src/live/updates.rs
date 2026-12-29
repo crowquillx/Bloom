@@ -8,7 +8,7 @@ use bloom_config::Config;
 use bloom_config::config::UpdateChannel;
 use bloom_http::HttpTransport;
 use bloom_rt::Executor;
-use bloom_updates::{UpdateHost, UpdateState, Updates};
+use bloom_updates::{InstallEligibility, Known, Phase, UpdateHost, UpdateState, Updates};
 use rune::Tx;
 
 struct Host(Post);
@@ -27,7 +27,7 @@ impl UpdateHost for Host {
 }
 
 /// GitHub gets its own transport: it must never see a server's session.
-pub fn start(config: &Config, post: &Post) -> Updates { Updates::new(HttpTransport::system(), config.clone(), Executor::new("bloom-updates", 1), WAKE.clone(), Host(post.clone())) }
+pub fn start(config: &Config, transport: HttpTransport, post: &Post) -> Updates { Updates::new(transport, config.clone(), Executor::new("bloom-updates", 1), WAKE.clone(), Host(post.clone())) }
 
 fn with(s: &Bloom, run: impl FnOnce(&Updates)) { if let Some(Live { updates, .. }) = &s.live { run(updates); } }
 
@@ -60,12 +60,29 @@ fn offer(s: &mut Bloom, tx: &mut Tx) -> bool {
     true
 }
 
+/// One line about where updates stand.
+pub fn status(update: &UpdateState) -> String {
+    match (&update.phase, &update.error, &update.known) {
+        (Phase::Checking, ..) => "Checking for updates…".into(),
+        (Phase::Downloading { .. }, ..) => "Downloading the installer…".into(),
+        (Phase::Launched, ..) => "The installer starts once Bloom has closed.".into(),
+        (Phase::Idle, Some(error), _) => error.to_string(),
+        (Phase::Idle, None, Known::Nothing) => "Bloom has not looked yet this time.".into(),
+        (Phase::Idle, None, Known::Skipped) => "Bloom looked not long ago, so it did not look again.".into(),
+        (Phase::Idle, None, Known::UpToDate) => "Bloom is up to date.".into(),
+        (Phase::Idle, None, Known::Newer(manifest)) => match &update.eligibility {
+            InstallEligibility::Supported => format!("Update {} is available.", manifest.version),
+            InstallEligibility::NotifyOnly(reason) | InstallEligibility::PackageManaged(reason) => reason.clone(),
+        },
+    }
+}
+
 const NOTES: usize = 420;
 
 fn notice(update: &UpdateState, opener: &str) -> Dialog {
-    let (version, mut notes) = update.manifest.as_ref().map(|manifest| (manifest.version.clone(), manifest.notes.trim().to_owned())).unwrap_or_default();
+    let (version, mut notes) = update.found().map(|manifest| (manifest.version.clone(), manifest.notes.trim().to_owned())).unwrap_or_default();
     if notes.chars().count() > NOTES { notes = format!("{}…", notes.chars().take(NOTES).collect::<String>().trim_end()); }
-    let how = if update.can_install() { "Bloom downloads it, closes, and opens again when it is installed.".to_owned() } else { update.status.clone() };
+    let how = if update.can_install() { "Bloom downloads it, closes, and opens again when it is installed.".to_owned() } else { status(update) };
     let message = [notes, how].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n");
     let title = format!("Bloom {version} is here");
     if update.is_package_managed() { return Dialog::note(title, message, opener); }
@@ -75,11 +92,11 @@ fn notice(update: &UpdateState, opener: &str) -> Dialog {
 
 /// A version that can be installed.
 pub fn demo() -> UpdateState {
-    use bloom_updates::{Asset, InstallEligibility, Manifest};
+    use bloom_updates::{Asset, Manifest};
     let asset = |name: &str| Asset { url: format!("https://github.com/crowquillx/Bloom/releases/download/v2.0.0/{name}"), filename: name.into(), sha256: String::new() };
     UpdateState {
-        channel: UpdateChannel::Stable, checking: false, update_available: true, eligibility: InstallEligibility::Supported, show_startup_popup: true, downloading: false, progress: 0.0, installer_launched: false,
-        status: "Update 2.0.0 is available.".into(), error: String::new(),
-        manifest: Some(Manifest { version: "2.0.0".into(), notes: "Everything is new.".into(), installer: asset("Bloom-Setup.exe"), portable: asset("Bloom.zip"), ..Manifest::default() }),
+        show_startup_popup: true,
+        known: Known::Newer(Box::new(Manifest { version: "2.0.0".into(), notes: "Everything is new.".into(), installer: asset("Bloom-Setup.exe"), portable: asset("Bloom.zip"), ..Manifest::default() })),
+        ..UpdateState::new(UpdateChannel::Stable, InstallEligibility::Supported)
     }
 }
