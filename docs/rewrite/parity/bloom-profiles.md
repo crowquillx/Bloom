@@ -98,7 +98,7 @@ Intended differences:
 
 | Behaviour | Status | Rust |
 |---|---|---|
-| The layouts of the active space's Silo sources, or of the live connection without a space | done, no live server | `PosterBadges` |
+| The layouts of the active space's Silo sources, or of the live connection without a space; another profile's go at once (new) | done, no live server | `PosterBadges` |
 | Read when a session is ready, after changes of the space, and again a minute after the last attempt | done | `refresh` |
 | A failed read keeps the layout; without server defaults the shipped ones apply | done | `Library::poster_badge_layout` in `bloom-services` |
 | The setting hides badges and keeps the layouts | done | `BadgeState::enabled` |

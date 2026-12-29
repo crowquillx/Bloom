@@ -112,7 +112,11 @@ pub fn home(s: &mut Bloom) {
     // Read again before all of it was there, it is still on its way: focus waits for the hero.
     let waits = matches!(s.reading.get(&Page::Home), Some(Reading::Busy));
     if waits || s.shelves.next.is_empty() && s.shelves.latest.is_empty() && s.shelves.rows.is_empty() { s.reading.insert(Page::Home, Reading::Busy); } else { s.reading.remove(&Page::Home); }
-    if let Some(live) = &s.live { live.badges.refresh(); }
+    if let Some(live) = &s.live {
+        live.badges.refresh();
+        // Without an answer to this Discover is not offered, and only its page would ask again.
+        if s.offers.backend.is_none() { live.reader.requests.refresh_availability(); }
+    }
     if s.workspace.merged { return merged_home(s); }
     let (config, sidebar, again) = (s.config.clone(), s.sidebar.clone(), std::mem::take(&mut s.old_picks));
     wallpapers(s);

@@ -247,6 +247,7 @@ fn a_failed_save_is_reported_and_can_be_repeated() {
 #[test]
 fn an_unusable_file_is_kept_aside() {
     for (text, reason) in [("{ definitely not JSON", "corrupt"), ("[]", "corrupt"), (r#"{"version": 99, "settings": {}}"#, "migratefail"),
+        (r#"{"version": "30", "settings": {}}"#, "migratefail"),
         (r#"{"version": 30, "settings": {}}"#, "badschema")] {
         let home = Home::new();
         std::fs::create_dir_all(home.paths().config_dir()).unwrap();

@@ -10,9 +10,9 @@ use bloom_models::space_ids::{deterministic_member_id, deterministic_space_id};
 use crate::json::{at, empty, int, map, object_mut, put, text};
 use serde_json::{Value, json};
 
-/// `None` for a version this Bloom does not know.
+/// `None` for a version this Bloom does not know, or cannot read: only a file without one is old.
 pub(super) fn migrate(doc: Value) -> Option<Value> {
-    let version = int(at(&doc, &["version"])).unwrap_or(0);
+    let version = match doc.get("version") { Some(version) => int(version)?, None => 0 };
     if !(0..=VERSION).contains(&version) { return None; }
     if version == VERSION { return Some(doc); }
     let mut doc = if version == 0 { from_unversioned(doc) } else { doc };

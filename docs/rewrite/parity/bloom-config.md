@@ -8,7 +8,7 @@ migration parts of `src/core`. Rust paths are under `crates/bloom-config/src`.
 | Behaviour | Status | Rust |
 |---|---|---|
 | `app.json` in the same place, loaded at start; defaults written when missing | done | `paths.rs`, `config/mod.rs`, `config/schema.rs` |
-| Migrations from every version up to 30, which stays the version so both apps can share the file | done | `config/migrate.rs` |
+| Migrations from every version up to 30, which stays the version so both apps can share the file. A version that is no number keeps the file aside (new; C++ took it for the oldest and dropped the connections) | done | `config/migrate.rs` |
 | Unknown keys survive a rewrite, also inside connections and mpv profiles | done | `config/mod.rs`, `json.rs` |
 | Corrupt, unknown-version or malformed file moved to `app.json.<reason>-<time>`; one that cannot be read or moved is not written over until a load succeeds | done; C++ overwrote an unreadable file with the next change | `config/mod.rs`, `storage.rs` (`OnDisk`) |
 | Atomic writes through a symlink, private permissions for a new file | done | `storage.rs` |

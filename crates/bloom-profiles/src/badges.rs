@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use bloom_config::Setting;
 use bloom_config::logging::category::LIBRARY;
-use bloom_models::provider::ProviderKind;
+use bloom_models::provider::{ProviderKind, ServerConnection};
 use bloom_models::{MediaItem, PosterBadge, PosterBadgeLayout};
 use bloom_rt::{Executor, Notifier, Observable, Timers};
 use bloom_services::{Auth, AuthEvent, LibraryService, ServiceError};
@@ -24,20 +24,21 @@ pub struct BadgeState {
     pub enabled: bool,
     /// Whether any saved connection has badges, so that the settings offer the switch.
     pub available: bool,
-    layouts: HashMap<String, PosterBadgeLayout>,
+    /// By connection, with the profile that chose it.
+    layouts: HashMap<String, (String, PosterBadgeLayout)>,
 }
 
 impl BadgeState {
     /// The badges of an item, by the layout of the server it came from.
     pub fn badges_for(&self, item: &MediaItem) -> Vec<PosterBadge> {
         match self.layouts.get(&item.media.connection_id) {
-            Some(layout) if self.enabled => layout.resolve(item),
+            Some((_, layout)) if self.enabled => layout.resolve(item),
             _ => Vec::new(),
         }
     }
 
     pub fn layout_for(&self, connection_id: &str) -> Option<&PosterBadgeLayout> {
-        self.layouts.get(connection_id)
+        self.layouts.get(connection_id).map(|(_, layout)| layout)
     }
 }
 
@@ -134,7 +135,7 @@ impl PosterBadges {
         self.0.spaces.config().server_poster_badges_enabled()
     }
 
-    /// Forgets the layouts of other connections and reads the missing ones.
+    /// Forgets the layouts of other connections and profiles, and reads the missing ones.
     fn reconcile(&self) {
         let targets = self.targets();
         {
@@ -148,7 +149,11 @@ impl PosterBadges {
         self.0.state.update_if(|state| {
             let before = (state.enabled, state.available, state.layouts.len());
             (state.enabled, state.available) = (enabled, available);
-            state.layouts.retain(|id, _| targets.contains(id));
+            state.layouts.retain(|id, (profile, _)| {
+                // Without a profile one is being chosen, often the same.
+                let stays = |one: &ServerConnection| one.profile_id.is_empty() || one.profile_id == *profile;
+                targets.contains(id) && connections.iter().any(|one| one.connection_id == *id && stays(one))
+            });
             before != (enabled, available, state.layouts.len())
         });
         if enabled {
@@ -186,16 +191,23 @@ impl PosterBadges {
             reads.attempted.insert(connection_id.clone(), self.0.timers.now());
             number
         };
+        let profile = library.session().connection().profile_id;
         let weak = Arc::downgrade(&self.0);
         self.0.executor.spawn(move || {
             let answer = library.poster_badge_layout();
             if let Some(badges) = weak.upgrade().map(Self) {
-                badges.finish(connection_id, number, answer);
+                badges.finish(connection_id, profile, number, answer);
             }
         });
     }
 
-    fn finish(&self, connection_id: String, number: u64, answer: Result<Option<PosterBadgeLayout>, ServiceError>) {
+    fn finish(
+        &self,
+        connection_id: String,
+        profile: String,
+        number: u64,
+        answer: Result<Option<PosterBadgeLayout>, ServiceError>,
+    ) {
         {
             let mut reads = lock(&self.0.reads);
             // The connection left the space meanwhile.
@@ -207,8 +219,8 @@ impl PosterBadges {
         match answer {
             Ok(Some(layout)) => {
                 self.0.state.update_if(|state| {
-                    let changed = state.layouts.get(&connection_id) != Some(&layout);
-                    state.layouts.insert(connection_id, layout);
+                    let changed = state.layout_for(&connection_id) != Some(&layout);
+                    state.layouts.insert(connection_id, (profile, layout));
                     changed
                 });
             }

@@ -650,3 +650,14 @@ fn a_menu_without_a_choice_does_not_open() {
     assert!(rig.rt.state.menu.is_none());
     assert_eq!(rig.one_focus(), before);
 }
+
+#[test]
+fn home_asks_again_whether_titles_can_be_requested() {
+    const STATUS: &str = "GET /api/v2/requests/status";
+    let mut rig = start("erin");
+    let before = rig.servers.asked(STATUS).len();
+    assert!(before > 0 && rig.rt.state.offers.backend.is_none(), "this server did not say so");
+    rig.rt.update(|s, _| crate::live::pages::home(s));
+    rig.quiet();
+    assert!(rig.servers.asked(STATUS).len() > before);
+}

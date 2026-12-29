@@ -186,8 +186,28 @@ fn layouts_follow_the_space() {
     app.workspace.switch(&mixed).unwrap();
     assert_eq!((texts(&badges, "erin").len(), reads(&app)), (2, 2));
 
+    // Erin had no profile until now, and the one that is chosen has a layout of its own.
     app.workspace.route("erin").unwrap();
-    assert_eq!((texts(&badges, "erin").len(), reads(&app)), (2, 2));
+    assert_eq!((texts(&badges, "erin").len(), reads(&app)), (2, 3));
+    app.workspace.route("alice").unwrap();
+    app.workspace.route("erin").unwrap();
+    assert_eq!((texts(&badges, "erin").len(), reads(&app)), (2, 3));
     app.workspace.remove_connection("erin").unwrap();
     assert!(texts(&badges, "erin").is_empty() && !badges.state().read(|state| state.available));
+}
+
+#[test]
+fn another_profile_does_not_see_the_badges_of_the_last_one() {
+    let app = app();
+    app.add_erin();
+    let preferences = preferences(&app);
+    app.merged("Mixed", &["alice", "erin"]);
+    let badges = badges(&app);
+    assert_eq!(texts(&badges, "erin").len(), 2);
+    // The next read fails, so that nothing takes the old layout's place.
+    lock(&preferences.settings).0 = 503;
+    let mut erin = app.config.connection("erin").unwrap();
+    erin.profile_id = "another".into();
+    app.config.upsert_connection(erin, false);
+    assert!(texts(&badges, "erin").is_empty());
 }

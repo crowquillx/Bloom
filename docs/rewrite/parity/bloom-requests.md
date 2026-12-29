@@ -12,7 +12,7 @@ Methods block and return their result where C++ emitted signals.
 
 | Behaviour | Status | Rust |
 |---|---|---|
-| A Seerr with address and key wins; else Silo when it is enabled, allowed and available | done | `MediaRequests::availability` |
+| A Seerr with address and key wins; else Silo when it is enabled, allowed and available. Home asks again while there is none (new) | done | `MediaRequests::availability` |
 | Backend name: Seerr, the server's name, or Silo | done | `Availability::name` |
 | Capability read again after a change of connection, account or profile, and on request; one at a time; a failed read keeps the last answer | done | `src/service.rs` |
 | A change of viewer or backend ends Silo's open work; a late answer is dropped | done; reported as `RequestError::Abandoned` | `src/service.rs` |
