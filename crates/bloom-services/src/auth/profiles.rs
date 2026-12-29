@@ -196,27 +196,28 @@ impl Auth {
 
     fn leave_profile(&self, session: &Arc<Session>, attempt: &Attempt) -> Result<()> {
         let turn = lock(&self.0.turn);
-        {
-            let mut state = lock(&self.0.state);
+        // In one step: nobody may take the account without a profile for signed in.
+        let (connection, changed) = {
+            let mut shared = lock(&self.0.state);
             attempt.check()?;
-            state.profiles.clear();
-            state.auth_sessions.clear();
-        }
-        session.change_identity();
-        let connection = {
+            shared.profiles.clear();
+            shared.auth_sessions.clear();
+            let changed = std::mem::replace(&mut shared.step, SignInStep::Profile) != SignInStep::Profile;
+            session.change_identity();
             let mut state = lock(&session.state);
             state.pending_profile = None;
             state.credentials.profile = Secret::default();
             state.connection.profile_id.clear();
             self.0.vault.remove_profile_token(&state.connection);
-            state.connection.clone()
+            (state.connection.clone(), changed)
         };
         self.0.config.upsert_connection(connection, true);
         drop(turn);
         self.emit(AuthEvent::ProfilesChanged);
         self.emit(AuthEvent::AuthSessionsChanged);
         self.emit(AuthEvent::AccountChanged);
-        self.set_step(attempt, SignInStep::Profile)
+        self.step_changed(attempt, changed.then_some(SignInStep::Profile));
+        Ok(())
     }
 
     /// The devices signed in to the active account, as last read.

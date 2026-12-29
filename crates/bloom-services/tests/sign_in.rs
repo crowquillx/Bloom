@@ -183,6 +183,18 @@ fn a_profile_token_belongs_to_the_choice_and_goes_on_a_switch() {
     assert_eq!((stale.unwrap_err(), queue.requests().len()), (ServiceError::SessionChanged, sent));
 }
 
+#[test]
+fn leaving_a_profile_leaves_nobody_signed_in_on_the_way() {
+    let (queue, app) = silo_app();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (auth, notes) = (app.auth.clone(), seen.clone());
+    let _heard = app.auth.events().subscribe(move |_| lock(&notes).push(auth.active().is_ok()));
+    queue.reply(503, "");
+    app.auth.switch_profile().unwrap_err();
+    let seen = lock(&seen);
+    assert!(!seen.is_empty() && !seen.contains(&true), "{seen:?}");
+}
+
 const TWO_SESSIONS: &str = r#"{"items":[{"id":"session-current","device_name":"Living Room","ip_address":"192.0.2.1","created_at":"2026-08-01T10:00:00Z","expires_at":"2026-08-08T10:00:00Z","is_current":true},{"id":"session-revoked","device_name":"Bedroom","ip_address":"192.0.2.2","created_at":"2026-07-01T10:00:00Z","expires_at":"2026-07-08T10:00:00Z","revoked_at":"2026-07-02T10:00:00Z","is_current":false}]}"#;
 const ONE_SESSION: &str = r#"{"items":[{"id":"session-current","device_name":"Living Room","is_current":true}]}"#;
 
