@@ -143,11 +143,14 @@ impl Desktop for Kde {
         let output = session.output(screen)?;
         let mut wide = self.0.lock().unwrap();
         // Plasma's settings move the two together: HDR without wide colours shows pale ones.
-        let colors = if on { wide.entry(screen.to_owned()).or_insert(output.wide); true } else { wide.remove(screen).unwrap_or(false) };
+        let colors = if on { wide.insert(screen.to_owned(), output.wide); true } else { wide.get(screen).copied().unwrap_or(false) };
         let configuration = session.manager.create_configuration(&session.queue.handle(), ());
         configuration.set_high_dynamic_range(&output.proxy, on.into());
         configuration.set_wide_color_gamut(&output.proxy, colors.into());
-        session.apply(&configuration)
+        session.apply(&configuration)?;
+        // Not before: a refused restore is tried again.
+        if !on { wide.remove(screen); }
+        Ok(())
     }
 
     fn set_mode(&self, screen: &str, mode: &Mode) -> Result<(), String> {

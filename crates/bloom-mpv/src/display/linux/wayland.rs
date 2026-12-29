@@ -53,6 +53,10 @@ pub(super) fn wait<S>(connection: &Connection, queue: &mut EventQueue<S>, state:
         // SAFETY: one descriptor, open while `read` lives.
         let ready = unsafe { libc::poll(&mut socket, 1, left.as_millis() as libc::c_int) };
         if ready == 0 || left.is_zero() { return Err("the compositor does not answer".into()); }
+        if ready < 0 {
+            let error = std::io::Error::last_os_error();
+            if error.kind() != std::io::ErrorKind::Interrupted { return Err(lost(&error)); }
+        }
         if ready > 0 { read.read().map_err(|error| lost(&error))?; }
     }
 }

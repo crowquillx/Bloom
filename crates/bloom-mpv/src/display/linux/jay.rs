@@ -90,16 +90,22 @@ impl Desktop for Jay {
         } else {
             before.colors.get(screen).cloned().unwrap_or_else(|| ["default", "default"].map(String::from))
         };
-        Self::run(&["randr", "output", screen, "colors", "set", &space, &curve])?;
-        if on {
-            if Self::ask(&["--json", PROTOCOL, "status"])?["enabled"] == false {
-                Self::run(&[PROTOCOL, "enable"])?;
-                before.protocol_was_off = true;
-            }
-        } else {
-            before.colors.remove(screen);
-            if before.protocol_was_off { Self::run(&[PROTOCOL, "disable"])?; before.protocol_was_off = false; }
+        // First, because a screen in HDR counts as switched, and without this mpv could not use it.
+        if on && Self::ask(&["--json", PROTOCOL, "status"])?["enabled"] == false {
+            Self::run(&[PROTOCOL, "enable"])?;
+            before.protocol_was_off = true;
         }
+        let switched = Self::run(&["randr", "output", screen, "colors", "set", &space, &curve]);
+        if on && switched.is_ok() { return Ok(()); }
+        // The screen matters more than the protocol, which can go off with the next title.
+        if before.protocol_was_off && (on || switched.is_ok()) {
+            match Self::run(&[PROTOCOL, "disable"]) {
+                Ok(_) => before.protocol_was_off = false,
+                Err(error) => log::warn!("Jay still lets programs show HDR: {error}"),
+            }
+        }
+        switched?;
+        before.colors.remove(screen);
         Ok(())
     }
 

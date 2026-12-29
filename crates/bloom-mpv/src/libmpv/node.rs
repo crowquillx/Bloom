@@ -21,7 +21,7 @@ pub(super) unsafe fn read(node: &Node) -> Value {
             format::NODE_ARRAY => Value::Array(entries(node).iter().map(|entry| read(entry)).collect()),
             format::NODE_MAP => {
                 let entries = entries(node);
-                if entries.is_empty() { return Value::Object(Map::new()); }
+                if entries.is_empty() || (*node.value.list).keys.is_null() { return Value::Object(Map::new()); }
                 let keys = std::slice::from_raw_parts((*node.value.list).keys, entries.len());
                 Value::Object(entries.iter().zip(keys).map(|(entry, key)| (text(*key), read(entry))).collect())
             }
@@ -62,7 +62,7 @@ pub(super) unsafe fn read_property(kind: c_int, data: *const c_void) -> Value {
 /// A value tree in mpv's layout. Owns everything `root` points to.
 pub(super) struct OwnedNode { root: Node, _strings: Vec<CString>, _lists: Vec<List> }
 
-struct List { _header: Box<NodeList>, _values: Vec<Node>, _keys: Vec<*mut c_char> }
+struct List { header: Box<NodeList>, _values: Vec<Node>, _keys: Vec<*mut c_char> }
 
 impl OwnedNode {
     pub fn new(value: &Value) -> Result<Self, String> {
@@ -103,10 +103,12 @@ fn build(value: &Value, strings: &mut Vec<CString>, lists: &mut Vec<List>) -> Re
 }
 
 fn list(mut values: Vec<Node>, mut keys: Vec<*mut c_char>, lists: &mut Vec<List>) -> *mut NodeList {
-    let mut header = Box::new(NodeList { count: values.len() as c_int, values: values.as_mut_ptr(), keys: keys.as_mut_ptr() });
-    let pointer = &raw mut *header;
-    lists.push(List { _header: header, _values: values, _keys: keys });
-    pointer
+    let names = if keys.is_empty() { std::ptr::null_mut() } else { keys.as_mut_ptr() };
+    let header = NodeList { count: values.len() as c_int, values: values.as_mut_ptr(), keys: names };
+    lists.push(List { header: Box::new(header), _values: values, _keys: keys });
+    // Only once the box is where it stays: moving one ends the pointers taken from it before.
+    let at = lists.len() - 1;
+    &raw mut *lists[at].header
 }
 
 #[cfg(test)]
@@ -121,5 +123,13 @@ mod tests {
         // SAFETY: built by `OwnedNode`, which is still alive.
         assert_eq!(unsafe { read(&*node.as_ptr()) }, value);
         assert!(OwnedNode::new(&json!("a\0b")).is_err());
+    }
+
+    #[test]
+    fn a_map_without_names_is_empty() {
+        let mut node = OwnedNode::new(&json!([1])).unwrap();
+        node.root.format = format::NODE_MAP;
+        // SAFETY: as above. An array's list has no names.
+        assert_eq!(unsafe { read(&*node.as_ptr()) }, json!({}));
     }
 }

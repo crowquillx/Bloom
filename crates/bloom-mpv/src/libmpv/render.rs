@@ -23,7 +23,9 @@ const NEW_FRAME: u64 = 1;
 
 /// The size to render at, shared with whoever knows the layout. Outlives single playbacks.
 #[derive(Clone, Default)]
-pub(crate) struct Target(Arc<(Mutex<Wanted>, Condvar)>);
+pub(crate) struct Target(Arc<Shared>);
+
+type Shared = (Mutex<Wanted>, Condvar);
 
 #[derive(Default)]
 struct Wanted { size: Option<(u32, u32)>, resized: bool, update: bool, quit: bool }
@@ -38,7 +40,7 @@ impl Target {
 }
 
 /// Frees the render context before what it uses: the core, and the target its callback is given.
-struct Context { raw: *mut RenderContext, core: Arc<Core>, wake: Box<Target> }
+struct Context { raw: *mut RenderContext, core: Arc<Core>, wake: Target }
 
 // SAFETY: the render API may be used from any thread, one at a time; only the render thread does
 // until it has been joined.
@@ -67,7 +69,7 @@ impl Renderer {
         // SAFETY: the core is live and `params` ends with the null entry.
         let created = unsafe { (core.api.render_context_create)(&raw mut raw, core.handle, params.as_mut_ptr()) };
         core.api.check(created).map_err(|error| format!("mpv_render_context_create failed: {error}"))?;
-        let context = Context { raw, core, wake: Box::new(target.clone()) };
+        let context = Context { raw, core, wake: target.clone() };
         context.listen();
 
         let loop_frames = frames.clone();
@@ -91,14 +93,14 @@ impl Drop for Renderer {
 
 /// Runs on an mpv thread and must not call back into mpv.
 unsafe extern "C" fn updated(target: *mut c_void) {
-    // SAFETY: `target` is the boxed `Target` that outlives the context.
-    let target = unsafe { &*target.cast::<Target>() };
-    if let Ok(mut wanted) = target.0.0.lock() { wanted.update = true; }
-    target.0.1.notify_all();
+    // SAFETY: `target` is what the context's `Target` shares, and that outlives the context.
+    let (wanted, changed) = unsafe { &*target.cast::<Shared>() };
+    if let Ok(mut wanted) = wanted.lock() { wanted.update = true; }
+    changed.notify_all();
 }
 
 fn render_loop(context: &Context, frames: &Frames) {
-    let target = &*context.wake;
+    let target = &context.wake;
     let mut spare = Vec::new();
     loop {
         let (size, resized) = {
@@ -130,8 +132,11 @@ fn render_loop(context: &Context, frames: &Frames) {
 
 impl Context {
     fn listen(&self) {
-        // SAFETY: `wake` stays at its address and lives until after the context is freed.
-        unsafe { (self.core.api.render_context_set_update_callback)(self.raw, Some(updated), (&raw const *self.wake).cast_mut().cast()) };
+        // An `Arc` can move to the render thread while mpv uses this pointer. A `Box` could not: it
+        // claims to be the only way to what it holds.
+        let shared = Arc::as_ptr(&self.wake.0).cast_mut().cast();
+        // SAFETY: `wake` keeps what is shared alive until after the context is freed.
+        unsafe { (self.core.api.render_context_set_update_callback)(self.raw, Some(updated), shared) };
     }
 
     fn skip(&self) {
@@ -178,8 +183,13 @@ mod tests {
         static STEPS: Mutex<Vec<(&str, usize)>> = Mutex::new(Vec::new());
         unsafe extern "C" fn listen(_: *mut RenderContext, _: Option<unsafe extern "C" fn(*mut c_void)>, data: *mut c_void) { WAKE.store(data, Ordering::SeqCst); }
         unsafe extern "C" fn free(_: *mut RenderContext) {
-            // SAFETY: the callback's target must still be there, which is what this checks.
-            let owners = unsafe { Arc::strong_count(&(*WAKE.load(Ordering::SeqCst).cast::<Target>()).0) };
+            // SAFETY: the callback's target must still be there, which is what this checks. The count
+            // goes back to what it was.
+            let owners = unsafe {
+                let shared = WAKE.load(Ordering::SeqCst).cast::<Shared>().cast_const();
+                Arc::increment_strong_count(shared);
+                Arc::strong_count(&Arc::from_raw(shared)) - 1
+            };
             STEPS.lock().unwrap().push(("context", owners));
         }
         unsafe extern "C" fn create() -> *mut Handle { std::ptr::dangling_mut::<u8>().cast() }
@@ -187,7 +197,7 @@ mod tests {
         let api = Box::leak(Box::new(Api { create, terminate_destroy: destroy, render_context_set_update_callback: listen, render_context_free: free, ..Api::stub() }));
 
         let target = Target::default();
-        let context = Context { raw: std::ptr::dangling_mut::<u8>().cast(), core: Arc::new(Core::create(api).unwrap()), wake: Box::new(target.clone()) };
+        let context = Context { raw: std::ptr::dangling_mut::<u8>().cast(), core: Arc::new(Core::create(api).unwrap()), wake: target.clone() };
         context.listen();
         drop(move || { let _context = &context; });
         assert_eq!(*STEPS.lock().unwrap(), [("context", 2), ("core", 0)]);
