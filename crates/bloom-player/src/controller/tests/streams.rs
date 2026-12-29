@@ -297,6 +297,49 @@ fn a_seek_refused_while_mpv_opens_a_stream_is_not_where_the_viewer_stopped() {
 }
 
 #[test]
+fn a_seek_refused_after_the_stream_opened_is_not_where_the_viewer_stopped() {
+    let mut rig = watching_packaged(30_000, 100_000);
+    rig.at(10.0);
+    rig.act(|player| player.set_subtitle_track(Some(2)));
+    rig.answer_replan(packaged(30_000, 40_000));
+    rig.act(|player| player.seek(500.0));
+    rig.emit(BackendEvent::FileLoaded);
+    rig.refuse_replan();
+    rig.server.take_reports();
+    rig.act(|player| player.stop());
+    let stops = rig.server.reports(bloom_models::provider::PlaybackReportEvent::Stop);
+    assert_eq!(stops.last().and_then(|report| report.position_ms), Some(40_000));
+}
+
+#[test]
+fn a_seek_refused_along_with_a_track_is_forgotten() {
+    let mut rig = watching_packaged(30_000, 100_000);
+    rig.at(10.0);
+    rig.emit(BackendEvent::CacheEnd(60.0));
+    rig.act(|player| player.set_subtitle_track(Some(2)));
+    rig.act(|player| player.set_audio_track(Some(1)));
+    rig.act(|player| player.seek(500.0));
+    rig.refuse_replan();
+    rig.refuse_replan();
+    rig.mpv.take_commands();
+    rig.act(|player| player.seek_relative(10.0));
+    assert_eq!(rig.mpv.named("seek"), [json!(["seek", 20.0, "absolute"])]);
+}
+
+#[test]
+fn a_refused_seek_does_not_undo_the_one_mpv_is_on() {
+    let mut rig = watching_packaged(30_000, 100_000);
+    rig.at(10.0);
+    rig.emit(BackendEvent::CacheEnd(60.0));
+    rig.act(|player| player.seek(500.0));
+    rig.act(|player| player.seek(60.0));
+    rig.refuse_replan();
+    rig.mpv.take_commands();
+    rig.act(|player| player.seek_relative(10.0));
+    assert_eq!(rig.mpv.named("seek"), [json!(["seek", 40.0, "absolute"])]);
+}
+
+#[test]
 fn a_seek_outlives_a_change_of_tracks() {
     let mut rig = watching_packaged(30_000, 100_000);
     rig.at(10.0);

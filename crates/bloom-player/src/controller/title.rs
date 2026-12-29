@@ -108,10 +108,16 @@ impl Approach {
 }
 
 /// Where the last seek within a part goes. mpv may stop at the targets of earlier ones first.
-pub(crate) struct Heading { pub target: TitlePosition, last: TitlePosition, played: f64 }
+pub(crate) struct Heading {
+    pub target: TitlePosition,
+    /// The server has to give another stream first, and may refuse.
+    pub needs_stream: bool,
+    last: TitlePosition,
+    played: f64,
+}
 
 impl Heading {
-    pub fn new(target: TitlePosition, from: TitlePosition) -> Self { Self { target, last: from, played: 0.0 } }
+    pub fn new(target: TitlePosition, from: TitlePosition, needs_stream: bool) -> Self { Self { target, needs_stream, last: from, played: 0.0 } }
 
     /// mpv is there, or plays on elsewhere and will not go.
     fn has_settled(&mut self, position: TitlePosition) -> bool {

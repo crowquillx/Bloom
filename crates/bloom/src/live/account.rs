@@ -32,8 +32,6 @@ pub fn restore(s: &mut Bloom) {
         Ok(Some(SignIn::Done)) => {}
         Ok(Some(step)) => { ask_again(s, tx); show(s, step, tx); }
         Ok(None) => ask_again(s, tx),
-        // The server refused the saved sign-in, and the way in is open already.
-        Err(_) if s.onboarding.is_some() => {}
         Err(error) => s.failed(Page::Home, &error, tx),
     });
 }
@@ -137,15 +135,16 @@ pub fn step_back(s: &mut Bloom) -> bool {
         if auth.has_signed_in(&attempt) { return true; }
     }
     // Whatever is being asked is about the step that is left, and must not lead on from the one before.
-    let asking = std::mem::take(&mut setup.busy);
+    setup.busy = false;
     setup.problem.clear();
     let step = setup.step;
     s.forget("sign-in");
     let abandon = |attempt: Attempt| { let auth = auth.clone(); std::thread::spawn(move || auth.abandon_sign_in(&attempt)); };
     let Some(setup) = s.onboarding.as_mut().filter(|_| step == Step::SignIn) else { return false };
     match setup.gate {
-        // It may have signed in already.
-        Gate::Password => { if asking { abandon(attempt); } false }
+        // It may have got as far as an account, also when it failed after that. One that was
+        // completed before is not what is left here.
+        Gate::Password => { if !auth.has_signed_in(&attempt) { abandon(attempt); } false }
         Gate::Code => {
             setup.gate = Gate::Password;
             let password = setup.password_allowed;

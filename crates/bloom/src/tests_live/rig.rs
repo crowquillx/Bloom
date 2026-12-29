@@ -208,6 +208,7 @@ fn silo(state: &mut State, request: &Request, path: &str) -> Reply {
     }
     let shelf = |all: bool| { let items: Vec<Value> = (0..if all { 30 } else { 20 }).map(|at| film(&format!("crime-{at:02}"))).collect(); json!({ "id": "crime", "section_type": "genre", "title": "Crime", "featured": false, "item_limit": 20, "total_count": 30, "is_custom": false, "customized": false, "items": items }) };
     match path {
+        "/api/v2/auth/login" => answer(json!({ "access_token": "token-erin", "refresh_token": "refresh", "expires_in": 900, "user": { "id": "u-erin", "username": "erin" } })),
         "/api/v2/account/me" => answer(json!({ "id": "u-erin", "username": "erin", "role": "user", "permissions": [], "download_allowed": false })),
         "/api/v2/profiles" => answer(json!({ "items": [{ "id": "p-1", "name": "Erin", "has_pin": state.has_pin, "is_child": false, "is_primary": true }] })),
         "/api/v2/user/libraries" => answer(json!([{ "id": "vault", "name": "Vault", "type": "movies" }])),

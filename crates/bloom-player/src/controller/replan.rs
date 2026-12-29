@@ -30,7 +30,7 @@ pub(crate) struct Replans {
 
 /// mpv replaces the file it plays, one at a time: its events do not say which file they are about.
 #[derive(Default)]
-struct Reload { has_ended_old: bool, start: f64, then: Then }
+struct Reload { has_ended_old: bool, then: Then }
 
 /// What waits until mpv opened the new file, as it takes no seeks before. On the stream's clock.
 #[derive(Default)]
@@ -53,11 +53,6 @@ struct Queued {
     subtitle: Option<Option<i32>>,
     /// mpv went to `position` already, in the stream it has.
     is_there: bool,
-}
-
-impl Reload {
-    /// Where the new file will play, on the stream's clock.
-    fn leads_to(&self) -> f64 { match self.then { Then::Nothing => self.start, Then::Seek(target) | Then::Load(target) => target } }
 }
 
 impl Replans {
@@ -103,8 +98,10 @@ impl Controller {
         if let Phase::Loading { queued_seek, .. } = &mut self.phase { return *queued_seek = Some(target); }
         if !running { return; }
         let waits = self.replans.is_reloading();
-        self.seek_to_source(within.0);
-        if let Some(play) = &mut self.play { play.goes_to(target, waits); }
+        let needs_stream = self.seek_to_source(within.0);
+        let Some(play) = &mut self.play else { return };
+        // Until the server gave that stream, playback is where it was.
+        if needs_stream { play.heads_for(target, true); } else { play.goes_to(target, waits); }
     }
 
     pub fn seek_relative(&mut self, seconds: f64) {
@@ -121,9 +118,10 @@ impl Controller {
         self.mpv.send(vec![json!("seek"), json!(seconds), json!("relative")]);
     }
 
-    /// Seeks to a second of the active part's file, or asks for a stream that has it.
-    fn seek_to_source(&mut self, seconds: f64) {
-        let Some(play) = &self.play else { return };
+    /// Seeks to a second of the active part's file, or asks for a stream that has it. True when
+    /// it asked.
+    fn seek_to_source(&mut self, seconds: f64) -> bool {
+        let Some(play) = &self.play else { return false };
         let offset = play.part().map_or(0.0, Part::timeline_offset);
         let window = StreamWindow {
             needs_reanchor: play.part().is_some_and(|part| part.descriptor.stream.seek_requires_reanchor),
@@ -138,14 +136,15 @@ impl Controller {
                 if self.replans.is_in_flight() && self.request_replan(true, Some(PartPosition(seconds))) && let Some(queued) = &mut self.replans.queued { queued.is_there = true; }
                 target
             }
-            Seek::Reanchor { source, .. } if self.request_replan(true, Some(PartPosition(source))) => return,
+            Seek::Reanchor { source, .. } if self.request_replan(true, Some(PartPosition(source))) => return true,
             Seek::Reanchor { fallback, .. } => fallback,
         };
         if let Some(Reload { then, .. }) = &mut self.replans.reload {
             *then = if matches!(then, Then::Load(_)) { Then::Load(target) } else { Then::Seek(target) };
-            return;
+            return false;
         }
         self.mpv.send(vec![json!("seek"), json!(target), json!("absolute")]);
+        false
     }
 
     /// How far mpv has read, in the title.
@@ -249,16 +248,17 @@ impl Controller {
             }
             Err(error) => {
                 log::warn!(target: "bloom.playback", "The server did not change the stream: {}", error.user_message);
-                self.undo_replan(previous, request.is_seek);
+                self.undo_replan(previous);
             }
             Ok(_) => {
                 self.replans.queued = None;
+                self.forget_refused_seek();
                 self.drop_held_picks();
             }
         }
     }
 
-    fn undo_replan(&mut self, (audio, subtitle): (Option<Option<i32>>, Option<Option<i32>>), is_seek: bool) {
+    fn undo_replan(&mut self, (audio, subtitle): (Option<Option<i32>>, Option<Option<i32>>)) {
         if let Some(audio) = audio.filter(|&audio| audio != self.audio_track()) {
             if let Some(part) = self.part_mut() { part.audio = audio; }
             self.update_audio_plan();
@@ -272,18 +272,15 @@ impl Controller {
         self.check_pending_download();
         // This stream stays, and is where the viewer wants it.
         self.replans.queued.take_if(|queued| queued.is_seek && queued.is_there);
-        if is_seek && self.replans.queued.as_ref().is_none_or(|queued| queued.position.is_none()) { self.seek_was_refused(); }
+        self.forget_refused_seek();
         self.send_queued_replan(self.play.as_ref().map_or_else(PartPosition::default, |play| play.at));
         self.release_held_picks();
     }
 
-    /// Playback goes on where it was, or starts where the file that mpv is opening does.
-    fn seek_was_refused(&mut self) {
-        let Some(play) = &mut self.play else { return };
-        play.heading = None;
-        let Some(reload) = &self.replans.reload else { return };
-        play.at = PartPosition(reload.leads_to() + play.part().map_or(0.0, Part::timeline_offset));
-        play.approach = Some(Approach::new(play.position(), None));
+    /// The server gave no stream for the last seek, unless the next request still asks for it.
+    fn forget_refused_seek(&mut self) {
+        if self.replans.queued.as_ref().is_some_and(|queued| queued.position.is_some()) { return; }
+        if let Some(play) = &mut self.play { play.heading.take_if(|heading| heading.needs_stream); }
     }
 
     fn use_new_stream(&mut self, descriptor: PlaybackDescriptor, request: &InFlight) {
@@ -300,6 +297,8 @@ impl Controller {
         part.restore_downloads(if request.is_seek { kept } else { request.subtitle });
         if let Ok(audio) = part.descriptor.selected_audio_track_id.trim().parse() { part.audio = Some(audio); }
         let start = part.player_start().max(0.0);
+        let still_asked = self.replans.queued.as_ref().is_some_and(|queued| queued.position.is_some());
+        if let Some(heading) = self.play.as_mut().and_then(|play| play.heading.as_mut()) { heading.needs_stream &= still_asked; }
         // mpv drops every subtitle file with the old stream; they are added again with the new.
         self.clear_external_subtitles(true);
         self.subtitles.pending_externals.clear();
@@ -325,7 +324,7 @@ impl Controller {
         self.mpv.command(&["change-list", "http-header-fields", "clr", ""]);
         for (name, value) in stream.headers.iter() { self.mpv.command(&["change-list", "http-header-fields", "append", &format!("{name}: {value}")]); }
         if stream.seek_requires_reanchor { self.mpv.command(&["change-list", "demuxer-lavf-o", "append", "live_start_index=0"]); }
-        self.replans.reload = Some(Reload { start, ..Reload::default() });
+        self.replans.reload = Some(Reload::default());
         // mpv's playlist now holds only the active part; the later ones come back once it loaded.
         play.playlist_offset = play.active;
         self.mpv.send(vec![json!("loadfile"), json!(url), json!("replace"), json!(-1), json!(format!("start={start:.3}"))]);
@@ -337,7 +336,7 @@ impl Controller {
         let position = Some(queued.position.unwrap_or(position));
         if queued.audio.is_none() && queued.subtitle.is_none() {
             // The new stream may hold every place.
-            if let Some(to) = queued.position.filter(|_| self.part().is_some_and(|part| !part.descriptor.stream.seek_requires_reanchor)) { return self.seek_to_source(to.0); }
+            if let Some(to) = queued.position.filter(|_| self.part().is_some_and(|part| !part.descriptor.stream.seek_requires_reanchor)) { self.seek_to_source(to.0); return; }
             self.request_replan(queued.is_seek, position);
             return;
         }
@@ -385,12 +384,16 @@ impl Play {
     /// The viewer goes somewhere: what was asked for before does not matter any more.
     /// `waits` when mpv has no file to do it in yet.
     fn goes_to(&mut self, target: TitlePosition, waits: bool) {
-        self.jump = None;
-        self.heading = Some(Heading::new(target, self.position()));
+        self.heads_for(target, false);
         if waits {
             self.at = PartPosition(target.0).moved(-self.part_offset());
             self.approach = Some(Approach::new(target, None));
         } else if self.approach.is_some() { self.approach = Some(Approach::new(target, Some(self.position()))); }
+    }
+
+    fn heads_for(&mut self, target: TitlePosition, needs_stream: bool) {
+        self.jump = None;
+        self.heading = Some(Heading::new(target, self.position(), needs_stream));
         self.report_on_next_position = true;
     }
 }

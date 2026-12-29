@@ -495,6 +495,33 @@ fn a_wrong_password_is_told_and_can_be_corrected() {
 }
 
 #[test]
+fn back_after_the_profiles_could_not_be_read_leaves_nobody_signed_in() {
+    let mut rig = opening("", |servers| servers.fail("GET /api/v2/profiles", 503));
+    rig.rt.update(|s, tx| {
+        let setup = s.onboarding.as_mut().expect("setup");
+        (setup.step, setup.gate, setup.address) = (Step::SignIn, Gate::Password, TextEdit::new("https://silo.test"));
+        (setup.username, setup.password) = (TextEdit::new("erin"), TextEdit::new("secret"));
+        s.live.as_ref().expect("servers").reader.auth.set_provider_choice(Some(bloom_models::provider::ProviderKind::Silo));
+        live::account::sign_in(s, tx);
+        s.enter_page(tx);
+    });
+    rig.quiet();
+    let problem = rig.rt.state.onboarding.as_ref().map(|setup| (setup.busy, setup.problem.is_empty()));
+    assert_eq!(problem, Some((false, false)));
+    assert!(rig.rt.state.config.active_connection().is_some(), "the password was right");
+    rig.press(&[Key::Escape]);
+    rig.until("the account is left", |s| s.config.active_connection().is_none());
+}
+
+#[test]
+fn a_restore_that_fails_during_setup_can_be_tried_again() {
+    let mut rig = opening("alice", |servers| servers.fail("GET /Users/", 503));
+    rig.rt.update(|s, tx| { s.onboarding = Some(crate::screens::onboarding::Onboarding::default()); s.enter_page(tx); });
+    rig.quiet();
+    assert!(matches!(rig.rt.state.reading.get(&Page::Home), Some(crate::ui::page::Reading::Failed(_))));
+}
+
+#[test]
 fn the_only_profile_can_have_a_pin() {
     let mut rig = opening("erin", Servers::ask_for_a_pin);
     rig.quiet();
