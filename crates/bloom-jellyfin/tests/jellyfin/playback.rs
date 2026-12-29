@@ -602,3 +602,13 @@ fn a_stream_on_another_host_never_gets_the_token() {
     assert_eq!(query.get("sig").map(String::as_str), Some("1"));
     assert!(!query.contains_key("ApiKey"), "the token stays with its server");
 }
+
+#[test]
+fn only_the_web_is_streamed() {
+    for key in ["DirectStreamUrl", "TranscodingUrl"] {
+        for target in ["file:///etc/passwd", "smb://host.example/share/v.mkv", "edl://%11%/etc/passwd", "ytdl://v"] {
+            let wire = json!({"Id": "source-1", key: target});
+            assert_eq!(describe(&source(wire), PlaybackSelection::default()), None, "{target}");
+        }
+    }
+}

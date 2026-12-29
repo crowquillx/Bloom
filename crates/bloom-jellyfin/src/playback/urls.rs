@@ -7,11 +7,11 @@ use url::Url;
 use crate::mapper::without_query_credentials;
 use crate::query::{Query, pct};
 
-/// An absolute URL as it is, or a path on the server, whether or not it repeats the server's base
-/// path.
+/// An absolute web address as it is, or a path on the server, whether or not it repeats the server's
+/// base path. mpv would open anything else as well, a file of this computer included.
 pub(super) fn resolve(server: &Url, target: &str) -> Option<Url> {
     if let Ok(url) = Url::parse(target) {
-        return Some(url);
+        return matches!(url.scheme(), "http" | "https").then_some(url);
     }
     let base = server.path().trim_end_matches('/');
     let path = format!("/{}", target.trim_start_matches('/'));
@@ -32,9 +32,6 @@ pub(super) fn resolve(server: &Url, target: &str) -> Option<Url> {
 /// one, and the rest of the query stays byte for byte. Another origin never gets the token.
 pub(super) fn subtitle(context: &PlaybackProviderContext, target: &str) -> Option<Url> {
     let mut url = resolve(&context.server_url, target)?;
-    if !matches!(url.scheme(), "http" | "https") {
-        return None;
-    }
     if url.origin() != context.server_url.origin() || context.access_token.is_empty() {
         return Some(url);
     }

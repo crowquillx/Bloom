@@ -672,3 +672,13 @@ fn partial_state_uses_the_partial_status() {
     });
     assert_eq!(detail(&wire).item.status, RequestStatus::Partial);
 }
+
+#[test]
+fn the_last_page_there_can_be_has_none_after_it() {
+    let body = r#"{"key":"trending_movies","results":[],"page":2147483647,"total_pages":5}"#;
+    let op = Op::MediaRequestDiscoverSection {
+        key: "trending_movies".into(),
+        page: 1,
+    };
+    parse(&op, body).expect("a row without an end");
+}

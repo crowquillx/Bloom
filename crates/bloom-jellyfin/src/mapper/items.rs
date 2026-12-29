@@ -43,7 +43,10 @@ pub(crate) fn item(wire: &Value, connection_id: &str) -> Option<MediaItem> {
         community_rating: wire.number("CommunityRating"),
         duration_ms: wire.ticks_ms("RunTimeTicks"),
         status: wire.text("Status"),
-        child_count: wire.get("ChildCount").map(|_| wire.int("ChildCount")),
+        child_count: wire
+            .get("ChildCount")
+            .filter(|count| count.is_number())
+            .map(|_| wire.int("ChildCount")),
         recursive_item_count: wire.int("RecursiveItemCount"),
         location_type: wire.text("LocationType"),
         path: wire.text("Path"),

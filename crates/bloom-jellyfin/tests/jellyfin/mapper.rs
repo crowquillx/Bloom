@@ -633,3 +633,9 @@ fn an_answer_by_id_is_a_list_or_the_item() {
     assert_eq!(requests::server_major_version(" 10.11.3 "), Some(10));
     assert_eq!(requests::server_major_version("unstable"), None);
 }
+
+#[test]
+fn an_unknown_child_count_is_not_none_at_all() {
+    let count = |wire: Value| item(json!({"Id": "s1", "Type": "Series", "ChildCount": wire})).child_count;
+    assert_eq!((count(Value::Null), count(json!(0)), count(json!(3))), (None, Some(0), Some(3)));
+}

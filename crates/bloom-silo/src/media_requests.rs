@@ -398,7 +398,7 @@ enum RowSource {
 fn discover_row(wire: &impl Wire, source: RowSource) -> DiscoverRow {
     let page = wire.int("page").unwrap_or(1).max(1);
     let shown = i32::try_from(wire.list("results").len()).unwrap_or(i32::MAX);
-    let mut next_page = wire.int("next_page").unwrap_or(page + 1);
+    let mut next_page = wire.int("next_page").unwrap_or(page.saturating_add(1));
     // Silo reads a layout row's titles from several source pages, trims them to the row's limit and
     // drops its cursor, so the titles past the limit are only reachable by reading those pages
     // again. A page holds at most 20 titles, so every title before page shown / 20 + 1 is already
