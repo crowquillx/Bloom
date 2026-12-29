@@ -117,8 +117,23 @@ fn the_deadline_publishes_unknown_and_drops_the_late_answer() {
     let found = prepared.join().unwrap();
     assert_eq!((found.device.as_str(), found.evidence.as_str(), found.endpoint_available), ("wasapi/a", "unknown", true));
     reply.release();
-    wait_until("the probe is over", || service.shared.lock().probing.is_none());
+    wait_until("the probe is over", || !service.is_probing());
     assert_eq!((service.capabilities().evidence.as_str(), service.capabilities().endpoint_id.as_str()), ("unknown", ""));
+}
+
+#[test]
+fn asking_again_after_the_deadline_gets_a_new_answer() {
+    let fixture = Fixture::new();
+    let (stuck, next) = (fixture.driver.script(ac3_at("wasapi/a", "late")), fixture.driver.script(ac3_at("wasapi/a", "next")));
+    let service = fixture.service("wasapi/a");
+    stuck.entered();
+    fixture.timers.advance(DEADLINE);
+    let prepared = prepare(&service);
+    assert!(!prepared.is_finished());
+    stuck.release();
+    next.entered();
+    next.release();
+    assert_eq!(prepared.join().unwrap().endpoint_id, "next");
 }
 
 #[test]
@@ -321,7 +336,7 @@ fn it_looks_again_every_five_seconds_and_forgets_after_sleep() {
     same.entered();
     assert_eq!(service.capabilities().endpoint_id, "a");
     same.release();
-    wait_until("the probe is over", || service.shared.lock().probing.is_none());
+    wait_until("the probe is over", || !service.is_probing());
     pass(3600);
     assert_eq!(service.capabilities().evidence, "unknown");
     after_sleep.entered();
@@ -333,7 +348,7 @@ fn it_looks_again_every_five_seconds_and_forgets_after_sleep() {
 fn system_changes_are_collected() {
     let fixture = Fixture::new();
     let service = fixture.service("auto");
-    wait_until("the first probe is over", || service.shared.lock().probing.is_none());
+    wait_until("the first probe is over", || !service.is_probing());
     let events = log(&service);
     for _ in 0..3 { service.shared.system_event(); fixture.timers.advance(SYSTEM_SETTLE / 2); }
     assert!(events.lock().unwrap().is_empty());

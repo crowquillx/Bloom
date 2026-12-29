@@ -12,7 +12,7 @@ use super::message::{self, Message};
 use super::stream::IpcStream;
 use super::{Launch, ProcessDiagnostics, ProcessOptions, StopStage};
 use crate::child::ChildHandle;
-use crate::event::{BackendEvent, DiagnosticStage, Properties};
+use crate::event::{BackendEvent, DiagnosticStage, Playlist, Properties};
 
 const OBSERVED: [&str; 12] = [
     "time-pos", "duration", "pause", "aid", "sid", "paused-for-cache", "volume", "mute", "playlist-pos",
@@ -58,8 +58,7 @@ pub(super) struct Run {
     loaded: Loaded,
     /// The end of playback was reported.
     pub ended: bool,
-    playlist_position: i64,
-    playlist_count: i64,
+    playlist: Playlist,
     snapshots: Vec<Snapshot>,
     next_request: u64,
 }
@@ -69,7 +68,7 @@ impl Run {
         Self {
             id, launch: Some(launch), child: None, exit: None, stop: StopStage::None, stop_deadline: None,
             link: Link::Idle, attempts: 0, pending: VecDeque::new(), outbox: VecDeque::new(), buffered: 0,
-            loaded: Loaded::No, ended: false, playlist_position: -1, playlist_count: 0, snapshots: Vec::new(), next_request: 1,
+            loaded: Loaded::No, ended: false, playlist: Playlist::default(), snapshots: Vec::new(), next_request: 1,
         }
     }
 
@@ -149,13 +148,17 @@ impl Run {
         }
     }
 
+    /// A process that is still being started gets the signal in `started`.
+    pub fn terminate(&mut self, options: &ProcessOptions) {
+        (self.stop, self.stop_deadline) = (StopStage::Terminating, Some(Instant::now() + options.terminate));
+        if let Some(child) = &self.child { child.terminate(); }
+    }
+
     pub fn escalate(&mut self, options: &ProcessOptions, counters: &mut ProcessDiagnostics) {
         if self.stop == StopStage::GracefulQuit {
             log::warn!("mpv did not quit within the grace period; terminating");
-            self.stop = StopStage::Terminating;
-            self.stop_deadline = Some(Instant::now() + options.terminate);
             counters.terminate_escalations += 1;
-            if let Some(child) = &self.child { child.terminate(); }
+            self.terminate(options);
         } else {
             log::warn!("mpv did not terminate within the deadline; killing");
             self.stop = StopStage::Killing;
@@ -213,14 +216,13 @@ impl Run {
                 (!known).then_some(BackendEvent::FileLoaded)
             }
             Message::Event(event) => {
-                if let BackendEvent::PlaylistPosition(position) = event { self.playlist_position = position; }
+                if let BackendEvent::PlaylistPosition(position) = event { self.playlist.moved_to(position); }
                 Some(event)
             }
-            Message::PlaylistCount(count) => { self.playlist_count = count; None }
+            Message::PlaylistCount(count) => { self.playlist.count = count; None }
             Message::EndFile { reason, detail } => {
                 self.loaded = Loaded::No;
-                let remaining = self.playlist_position >= 0 && self.playlist_position + 1 < self.playlist_count;
-                if !reason.is_terminal(remaining) { return None; }
+                if !reason.is_terminal(self.playlist.entries_remain()) { return None; }
                 // Interface sounds and theme songs end all the time.
                 log::log!(if reason == crate::EndFileReason::Eof { log::Level::Debug } else { log::Level::Info }, "mpv end-file: reason {}, error {detail:?}", reason.name());
                 self.ended = true;

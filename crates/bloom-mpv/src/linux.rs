@@ -50,7 +50,7 @@ impl Host for SoftwareHost {
     /// The render API needs its own output, and software frames need decoded pictures in memory.
     fn forced_options(&self) -> &'static [(&'static str, &'static str)] { &[("hwdec", "no"), ("vo", "libmpv")] }
 
-    fn attach(&self, core: Core) -> Result<Surface, String> {
+    fn attach(&self, core: Arc<Core>) -> Result<Surface, String> {
         Ok(Box::new(Renderer::start(core, self.target.clone(), self.frames.clone())?))
     }
 }
@@ -59,7 +59,6 @@ impl PlayerBackend for LinuxMpvBackend {
     fn name(&self) -> &'static str { LINUX_LIBMPV }
     fn events(&self) -> &Signal<BackendEvent> { self.engine.events() }
     fn start(&self, launch: Launch) { self.engine.start(launch); }
-    fn append(&self, urls: &[String]) { self.engine.append(urls); }
     fn stop(&self) { self.engine.stop(); }
     fn is_running(&self) -> bool { self.engine.is_running() }
     fn send(&self, command: Vec<Value>) { self.engine.send(command); }

@@ -17,7 +17,7 @@ use super::node::{OwnedNode, read, read_property};
 use super::options::{FilterEdit, Startup, plan, without_enhancement_layer};
 use super::stream_failure::StreamFailures;
 use super::devices;
-use crate::event::{BackendEvent, DiagnosticStage, EndFileReason, ErrorKind, Properties, RECOVERABLE_STREAM_END, RENDER_UNAVAILABLE, integer, property_event};
+use crate::event::{BackendEvent, DiagnosticStage, EndFileReason, ErrorKind, Properties, RECOVERABLE_STREAM_END, RENDER_UNAVAILABLE, SNAPSHOTS, Playlist, integer, property_event};
 use crate::process::Launch;
 use crate::redact::redact_network_text;
 use crate::runtime::{
@@ -27,8 +27,6 @@ use crate::runtime::{
 /// How long mpv may take to answer `stop` before its core is destroyed anyway.
 const STOP_DEADLINE: Duration = Duration::from_millis(1500);
 const SNAPSHOT_DEADLINE: Duration = Duration::from_secs(2);
-const SNAPSHOTS: [(Duration, DiagnosticStage); 2] =
-    [(Duration::from_millis(1500), DiagnosticStage::Startup), (Duration::from_secs(8), DiagnosticStage::Steady)];
 const MAX_SNAPSHOTS: usize = 4;
 /// Commands sent before the core exists.
 const MAX_PENDING: usize = 256;
@@ -44,7 +42,8 @@ const OBSERVED: [(&str, c_int); 12] = [
     ("playlist-count", format::INT64), ("demuxer-cache-time", format::DOUBLE), ("audio-device-list", format::NODE),
 ];
 
-/// What mpv draws into while a core lives. Dropped before the core is destroyed.
+/// What mpv draws into while a core lives. Dropped before the core is destroyed; one that uses the
+/// core holds a reference to it.
 pub(crate) type Surface = Box<dyn Send>;
 
 /// The platform side of an embedded backend. Every method runs on the engine's thread.
@@ -58,13 +57,12 @@ pub(crate) trait Host: Send + Sync + 'static {
     /// Options the user's arguments cannot change.
     fn forced_options(&self) -> &'static [(&'static str, &'static str)] { &[] }
     /// The core is initialized and nothing is loaded yet.
-    fn attach(&self, core: Core) -> Result<Surface, String>;
+    fn attach(&self, core: Arc<Core>) -> Result<Surface, String>;
     /// The core is gone.
     fn closed(&self) {}
 }
 
-/// A live core. Copies refer to the same one; whoever calls [`Core::destroy`] must be the last user.
-#[derive(Clone, Copy)]
+/// A live core, destroyed with its last owner.
 pub(crate) struct Core { pub(super) api: &'static Api, pub(super) handle: *mut Handle }
 
 // SAFETY: libmpv's client functions may be called from any thread, except that only one thread may
@@ -84,11 +82,9 @@ impl Core {
     }
 
     pub(super) fn initialize(&self) -> Result<(), String> {
-        // SAFETY: the handle is live here and in all methods below.
+        // SAFETY: the handle is live until drop, here and in all methods below.
         self.api.check(unsafe { (self.api.initialize)(self.handle) })
     }
-
-    pub(super) fn destroy(self) { unsafe { (self.api.terminate_destroy)(self.handle) } }
 
     pub(super) fn set_option(&self, name: &str, value: &str) -> Result<(), String> {
         let (name, value) = (c_string(name)?, c_string(value)?);
@@ -149,24 +145,27 @@ impl Core {
     }
 }
 
+impl Drop for Core {
+    // SAFETY: whoever could use the handle borrows or owns the core, so nobody does any more.
+    fn drop(&mut self) { unsafe { (self.api.terminate_destroy)(self.handle) } }
+}
+
 /// Which Dolby Vision filter options this libmpv parses. Needs a core but no playback.
 fn format_filter_support(api: &'static Api) -> FormatFilterSupport {
     static SUPPORT: OnceLock<FormatFilterSupport> = OnceLock::new();
     *SUPPORT.get_or_init(|| {
         let Some(core) = Core::create(api) else { return FormatFilterSupport::Unknown };
-        let support = if core.set_option("vf", "format=dolbyvision=yes:enhancement-layer=yes").is_ok() {
+        if core.set_option("vf", "format=dolbyvision=yes:enhancement-layer=yes").is_ok() {
             FormatFilterSupport::DolbyVisionAndEnhancementLayer
         } else if core.set_option("vf", "format=dolbyvision=yes").is_ok() {
             FormatFilterSupport::DolbyVisionOnly
         } else {
             FormatFilterSupport::Unsupported
-        };
-        core.destroy();
-        support
+        }
     })
 }
 
-fn runtime_info(api: &'static Api, name: &str, core: Option<Core>) -> MpvRuntimeInfo {
+fn runtime_info(api: &'static Api, name: &str, core: Option<&Core>) -> MpvRuntimeInfo {
     let read = |property: &str| core.and_then(|core| core.text_property(property));
     let mpv_version = read("mpv-version");
     MpvRuntimeInfo {
@@ -201,7 +200,7 @@ struct State {
     /// From taking a launch until its core is destroyed.
     playing: bool,
     /// Only used under this lock, except for waiting for events and destroying it.
-    core: Option<Core>,
+    core: Option<Arc<Core>>,
     /// Set by `stop`: when to give up waiting for mpv.
     stop: Option<Instant>,
     pending: VecDeque<Vec<Value>>,
@@ -218,14 +217,14 @@ struct Snapshots { next: u64, open: Vec<Snapshot> }
 struct Snapshot { id: u64, stage: DiagnosticStage, names: HashMap<u64, &'static str>, values: Properties, deadline: Instant }
 
 impl Snapshots {
-    fn request(&mut self, core: Core, stage: DiagnosticStage, names: impl IntoIterator<Item = &'static str>) {
+    fn request(&mut self, core: &Core, stage: DiagnosticStage, names: impl IntoIterator<Item = &'static str>) {
         if self.open.len() >= MAX_SNAPSHOTS { return; }
         self.next = (self.next + 1) & 0xffff_ffff;
         let id = self.next;
         let names = names.into_iter().enumerate().filter_map(|(index, name)| {
             let property = c_string(name).ok()?;
             let reply = SNAPSHOT_REPLY | id << 16 | index as u64;
-            // SAFETY: the core is live while the state lock is held.
+            // SAFETY: the core is live; mpv copies the name.
             let status = unsafe { (core.api.get_property_async)(core.handle, reply, property.as_ptr(), format::NODE) };
             (status >= 0).then_some((index as u64, name))
         }).collect::<HashMap<_, _>>();
@@ -273,7 +272,7 @@ impl Engine {
         // Something that never started still ends.
         if state.next.take().is_some() && !state.playing { state.posted.push_back(BackendEvent::Running(false)); }
         if state.playing && state.stop.is_none() {
-            let asked = state.core.is_some_and(|core| core.send(STOP_REPLY, &["stop".into()]).is_ok());
+            let asked = state.core.as_ref().is_some_and(|core| core.send(STOP_REPLY, &["stop".into()]).is_ok());
             state.stop = Some(Instant::now() + if asked { STOP_DEADLINE } else { Duration::ZERO });
         }
         self.0.wake(&state);
@@ -283,7 +282,7 @@ impl Engine {
 
     pub fn send(&self, command: Vec<Value>) {
         let mut state = self.0.lock();
-        match state.core {
+        match &state.core {
             Some(core) if state.next.is_none() => {
                 if let Err(error) = core.send(0, &command) { log::warn!("Failed libmpv command dispatch: {error}"); }
             }
@@ -295,16 +294,10 @@ impl Engine {
         }
     }
 
-    pub fn append(&self, urls: &[String]) {
-        for url in urls.iter().filter(|url| !url.is_empty()) {
-            self.send(vec!["loadfile".into(), url.as_str().into(), "append-play".into()]);
-        }
-    }
-
     pub fn request_audio_diagnostics(&self, tag: u64) {
         let mut state = self.0.lock();
-        let Some(core) = state.core else { return };
-        state.snapshots.request(core, DiagnosticStage::Audio(tag), AUDIO_DIAGNOSTIC_PROPERTIES);
+        let State { core: Some(core), snapshots, .. } = &mut *state else { return };
+        snapshots.request(core, DiagnosticStage::Audio(tag), AUDIO_DIAGNOSTIC_PROPERTIES);
         self.0.wake(&state);
     }
 
@@ -353,8 +346,8 @@ impl Shared {
 
     /// Wakes the engine thread wherever it waits.
     fn wake(&self, state: &State) {
-        // SAFETY: the core is live while the state lock is held.
-        if let Some(core) = state.core { unsafe { (core.api.wakeup)(core.handle) }; }
+        // SAFETY: the core is live.
+        if let Some(core) = &state.core { unsafe { (core.api.wakeup)(core.handle) }; }
         self.changed.notify_all();
     }
 
@@ -388,7 +381,7 @@ impl Shared {
         let outcome = match self.open(launch) {
             Ok((core, surface)) => {
                 self.emit(BackendEvent::Running(true));
-                let outcome = Session::new(self, core).run();
+                let outcome = Session::new(self, &core).run();
                 self.close(core, surface);
                 outcome
             }
@@ -406,9 +399,9 @@ impl Shared {
         self.emit(BackendEvent::Running(false));
     }
 
-    fn open(&self, launch: &Launch) -> Result<(Core, Surface), BackendEvent> {
+    fn open(&self, launch: &Launch) -> Result<(Arc<Core>, Surface), BackendEvent> {
         let failed = |what: &str| BackendEvent::error(ErrorKind::Startup, format!("Failed to initialize libmpv backend: {what}"));
-        let core = Core::create(self.api).ok_or_else(|| failed("mpv_create failed"))?;
+        let core = Arc::new(Core::create(self.api).ok_or_else(|| failed("mpv_create failed"))?);
         // SAFETY: the handle is live.
         unsafe { (self.api.request_log_messages)(core.handle, self.host.log_level().as_ptr()) };
 
@@ -422,27 +415,22 @@ impl Shared {
             // The value may hold a header with credentials, so only the name is logged.
             if let Err(error) = core.set_option(name, value) { log::warn!("Failed to set mpv option {name}: {error}"); }
         }
-        if let Err(error) = core.initialize() { core.destroy(); return Err(failed(&error)); }
+        core.initialize().map_err(|error| failed(&error))?;
 
         core.apply_shaders(&shaders);
         core.apply_filters(&filters);
-        self.lock().info = Some(runtime_info(self.api, self.host.name(), Some(core)));
+        self.lock().info = Some(runtime_info(self.api, self.host.name(), Some(&core)));
         self.emit(BackendEvent::RuntimeInfo);
 
-        let surface = match self.host.attach(core) {
-            Ok(surface) => surface,
-            Err(error) => {
-                core.destroy();
-                return Err(BackendEvent::error(ErrorKind::RenderUnavailable, format!("{RENDER_UNAVAILABLE}: {error}")));
-            }
-        };
+        let surface = self.host.attach(core.clone())
+            .map_err(|error| BackendEvent::error(ErrorKind::RenderUnavailable, format!("{RENDER_UNAVAILABLE}: {error}")))?;
         for (name, kind) in OBSERVED {
             let Ok(name) = c_string(name) else { continue };
             // SAFETY: the handle is live; mpv copies the name.
             unsafe { (self.api.observe_property)(core.handle, 0, name.as_ptr(), kind) };
         }
         if let Err(error) = core.send(LOAD_REPLY, &["loadfile".into(), launch.url.as_str().into(), "replace".into()]) {
-            self.destroy(core, surface);
+            destroy(core, surface);
             return Err(BackendEvent::error(ErrorKind::Startup, format!("Failed to load media with libmpv backend: {error}")));
         }
 
@@ -453,34 +441,34 @@ impl Shared {
                 if let Err(error) = core.send(0, &command) { log::warn!("Failed libmpv command dispatch: {error}"); }
             }
         }
-        state.core = Some(core);
+        state.core = Some(core.clone());
         Ok((core, surface))
     }
 
-    fn close(&self, core: Core, surface: Surface) {
+    fn close(&self, core: Arc<Core>, surface: Surface) {
         {
             let mut state = self.lock();
             // From here on nobody else uses the core.
             state.core = None;
             state.snapshots.open.clear();
         }
-        self.destroy(core, surface);
+        destroy(core, surface);
     }
+}
 
-    fn destroy(&self, core: Core, surface: Surface) {
-        log::info!("Destroying the libmpv core");
-        drop(surface);
-        core.destroy();
-        log::info!("Destroyed the libmpv core");
-    }
+/// `core` is the last reference once the surface let go of its own.
+fn destroy(core: Arc<Core>, surface: Surface) {
+    log::info!("Destroying the libmpv core");
+    drop(surface);
+    drop(core);
+    log::info!("Destroyed the libmpv core");
 }
 
 /// The event loop of one core.
 struct Session<'a> {
     shared: &'a Shared,
-    core: Core,
-    playlist_position: i64,
-    playlist_count: i64,
+    core: &'a Core,
+    playlist: Playlist,
     stream: StreamFailures,
     due: Vec<(Instant, DiagnosticStage)>,
 }
@@ -512,8 +500,8 @@ fn classify_end(end: &EndContext) -> End {
 enum Flow { Go, End(Outcome) }
 
 impl<'a> Session<'a> {
-    fn new(shared: &'a Shared, core: Core) -> Self {
-        Self { shared, core, playlist_position: -1, playlist_count: 0, stream: StreamFailures::default(), due: Vec::new() }
+    fn new(shared: &'a Shared, core: &'a Core) -> Self {
+        Self { shared, core, playlist: Playlist::default(), stream: StreamFailures::default(), due: Vec::new() }
     }
 
     fn run(mut self) -> Outcome {
@@ -625,7 +613,7 @@ impl<'a> Session<'a> {
         let failure = self.stream.explains_end(Instant::now()).map(str::to_owned);
         let context = EndContext {
             reason,
-            entries_remain: self.playlist_position >= 0 && self.playlist_position + 1 < self.playlist_count,
+            entries_remain: self.playlist.entries_remain(),
             stopping: self.stopping(),
             stream_failed: failure.is_some(),
             recovers_errors: self.shared.host.recovers_errors(),
@@ -673,13 +661,13 @@ impl<'a> Session<'a> {
         // SAFETY: property events hold a value of the format they name.
         let (name, value) = unsafe { (text(property.name), read_property(property.format, property.data as *const c_void)) };
         if value.is_null() { return; }
-        if name == "playlist-count" { self.playlist_count = integer(&value).unwrap_or(0); return; }
+        if name == "playlist-count" { self.playlist.count = integer(&value).unwrap_or(0); return; }
         let Some(event) = property_event(&name, &value) else { return };
         match event {
             BackendEvent::Position(at) => self.stream.position = Some(at),
             BackendEvent::Duration(length) => self.stream.duration = Some(length),
             BackendEvent::CacheEnd(end) => self.stream.cache_end = Some(end),
-            BackendEvent::PlaylistPosition(position) => self.playlist_position = position,
+            BackendEvent::PlaylistPosition(position) => self.playlist.moved_to(position),
             _ => {}
         }
         self.shared.emit(event);
@@ -727,8 +715,67 @@ mod tests {
         core.apply_filters(&filters);
         core.apply_filters(&filters[2..]);
         let chain = core.property("vf").unwrap();
-        core.destroy();
         let labels: Vec<_> = chain.as_array().unwrap().iter().map(|filter| filter["label"].as_str().unwrap()).collect();
         assert_eq!(labels, ["user", "bloom-dovi"]);
+    }
+
+    /// What an engine did with the core and what draws into it, in order.
+    static STEPS: Mutex<Vec<&str>> = Mutex::new(Vec::new());
+
+    struct Drawing(#[allow(dead_code)] Arc<Core>);
+    impl Drop for Drawing {
+        fn drop(&mut self) { STEPS.lock().unwrap().push("surface"); }
+    }
+
+    struct Recorder { fails: bool }
+    impl Host for Recorder {
+        fn name(&self) -> &'static str { "test" }
+        fn log_level(&self) -> &'static CStr { c"no" }
+        fn recovers_errors(&self) -> bool { false }
+        fn options(&self, _: &[String]) -> Vec<(&'static str, String)> { Vec::new() }
+        fn attach(&self, core: Arc<Core>) -> Result<Surface, String> { if self.fails { Err("no picture".into()) } else { Ok(Box::new(Drawing(core))) } }
+        fn closed(&self) { STEPS.lock().unwrap().push("closed"); }
+    }
+
+    #[test]
+    fn the_core_goes_after_its_surface_and_before_the_host_is_told() {
+        use std::ffi::{c_char, c_ulong};
+        unsafe extern "C" fn version() -> c_ulong { 2 << 16 }
+        unsafe extern "C" fn create() -> *mut Handle { std::ptr::dangling_mut::<u8>().cast() }
+        unsafe extern "C" fn initialize(_: *mut Handle) -> c_int { 0 }
+        unsafe extern "C" fn destroy(_: *mut Handle) { STEPS.lock().unwrap().push("core"); }
+        unsafe extern "C" fn option(_: *mut Handle, _: *const c_char, _: *const c_char) -> c_int { 0 }
+        unsafe extern "C" fn send(_: *mut Handle, _: u64, _: *mut Node) -> c_int { 0 }
+        unsafe extern "C" fn property(_: *mut Handle, _: *const c_char, _: c_int, _: *mut c_void) -> c_int { -1 }
+        unsafe extern "C" fn observe(_: *mut Handle, _: u64, _: *const c_char, _: c_int) -> c_int { 0 }
+        unsafe extern "C" fn log_level(_: *mut Handle, _: *const c_char) -> c_int { 0 }
+        unsafe extern "C" fn wait(_: *mut Handle, _: f64) -> *mut Event { std::thread::sleep(Duration::from_millis(1)); std::ptr::null_mut() }
+        unsafe extern "C" fn wakeup(_: *mut Handle) {}
+        let api: &'static Api = Box::leak(Box::new(Api {
+            client_api_version: version, create, initialize, terminate_destroy: destroy, set_option_string: option, command_node_async: send,
+            get_property: property, observe_property: observe, request_log_messages: log_level, wait_event: wait, wakeup, ..Api::stub()
+        }));
+        // Asked once per process, with a core of its own.
+        format_filter_support(api);
+        for (fails, steps) in [(false, vec!["surface", "core", "closed"]), (true, vec!["core", "closed"])] {
+            STEPS.lock().unwrap().clear();
+            let engine = Engine::new(api, Arc::new(Recorder { fails }), PathBuf::new());
+            let (ended, end) = std::sync::mpsc::channel();
+            let (started, start) = std::sync::mpsc::channel();
+            engine.events().subscribe(move |event| match event {
+                BackendEvent::Running(true) => { let _ = started.send(()); }
+                BackendEvent::Running(false) => { let _ = ended.send(()); }
+                _ => {}
+            }).forever();
+            engine.start(Launch { executable: String::new(), args: Vec::new(), url: "media".into() });
+            if !fails {
+                start.recv_timeout(Duration::from_secs(10)).expect("playback starts");
+                assert!(STEPS.lock().unwrap().is_empty());
+                // Replies never come here, so the stop runs into its deadline.
+                engine.stop();
+            }
+            end.recv_timeout(Duration::from_secs(10)).expect("playback ends");
+            assert_eq!(*STEPS.lock().unwrap(), steps);
+        }
     }
 }

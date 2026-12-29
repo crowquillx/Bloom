@@ -51,7 +51,6 @@ impl PlayerBackend for MissingBackend {
         });
     }
 
-    fn append(&self, _: &[String]) {}
     fn stop(&self) {}
     fn is_running(&self) -> bool { false }
     fn send(&self, _: Vec<Value>) {}
@@ -80,7 +79,7 @@ impl Host for ChildWindowHost {
         options
     }
 
-    fn attach(&self, _: Core) -> Result<Surface, String> { Ok(Box::new(())) }
+    fn attach(&self, _: Arc<Core>) -> Result<Surface, String> { Ok(Box::new(())) }
     fn closed(&self) { self.0.close(); }
 }
 
@@ -88,7 +87,6 @@ impl PlayerBackend for WindowsMpvBackend {
     fn name(&self) -> &'static str { WINDOWS_LIBMPV }
     fn events(&self) -> &Signal<BackendEvent> { self.engine.events() }
     fn start(&self, launch: Launch) { self.engine.start(launch); }
-    fn append(&self, urls: &[String]) { self.engine.append(urls); }
     fn stop(&self) { self.engine.stop(); }
     fn is_running(&self) -> bool { self.engine.is_running() }
     fn send(&self, command: Vec<Value>) { self.engine.send(command); }

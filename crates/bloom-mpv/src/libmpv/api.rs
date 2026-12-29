@@ -93,6 +93,18 @@ macro_rules! functions {
                 // SAFETY: the signatures are those of libmpv's stable client API, version 2.
                 unsafe { Ok(Self { $($field: *library.get(concat!($symbol, "\0").as_bytes())?,)* library: None }) }
             }
+
+            /// For tests, which replace the functions they expect to be called.
+            #[cfg(test)]
+            pub(super) fn stub() -> Self {
+                Self {
+                    $($field: {
+                        unsafe extern "C" fn unexpected($(_: $arg),*) $(-> $result)? { panic!(concat!("unexpected call of ", $symbol)) }
+                        unexpected
+                    },)*
+                    library: None,
+                }
+            }
         }
     };
 }

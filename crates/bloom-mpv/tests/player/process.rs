@@ -5,10 +5,12 @@ use serde_json::json;
 
 use crate::support::*;
 
-pub const TESTS: [Test; 16] = [
+pub const TESTS: [Test; 18] = [
     ("replacement_waits_for_finished_without_blocking", replacement_waits_for_finished_without_blocking),
     ("stop_forgets_a_queued_replacement", stop_forgets_a_queued_replacement),
     ("graceful_stop_escalates_without_blocking", graceful_stop_escalates_without_blocking),
+    ("stopping_without_ipc_terminates_at_once", stopping_without_ipc_terminates_at_once),
+    ("a_replacement_does_not_wait_for_an_mpv_without_ipc", a_replacement_does_not_wait_for_an_mpv_without_ipc),
     ("dropping_does_not_block_on_a_running_process", dropping_does_not_block_on_a_running_process),
     ("kill_escalation_is_bounded", kill_escalation_is_bounded),
     ("ipc_connection_deadline_is_bounded", ipc_connection_deadline_is_bounded),
@@ -101,6 +103,29 @@ fn graceful_stop_escalates_without_blocking() {
     wait_until("both states were reported", || log.pick(running).len() >= 2);
 }
 
+/// Longer than any test waits, so only a stop without a grace period can end in time.
+fn patient_options() -> ProcessOptions { ProcessOptions { graceful_quit: PATIENCE * 2, ..fast_options() } }
+
+fn stopping_without_ipc_terminates_at_once() {
+    let (process, log) = player(patient_options());
+    process.start(fake(&["--fake-no-ipc"], "no-ipc-media"));
+    wait_until("mpv started", || log.pick(running) == [true]);
+    stop(&process, &log);
+    let diagnostics = process.diagnostics();
+    assert_eq!((diagnostics.terminate_escalations, diagnostics.kill_escalations), (0, 0));
+    assert_eq!(log.pick(error), [""; 0]);
+}
+
+fn a_replacement_does_not_wait_for_an_mpv_without_ipc() {
+    let (process, log) = player(patient_options());
+    process.start(fake(&["--fake-no-ipc"], "first-media"));
+    wait_until("mpv started", || log.pick(running) == [true]);
+    process.start(fake(&[], "second-media"));
+    wait_until("the replacement connected", || log.count(is_connected) == 1);
+    stop(&process, &log);
+    assert_eq!(log.pick(running), [true, false, true, false]);
+}
+
 fn dropping_does_not_block_on_a_running_process() {
     let (process, log) = player(fast_options());
     process.start(fake(&["--fake-no-ipc", "--fake-ignore-terminate"], "destructor-media"));
@@ -128,10 +153,11 @@ fn ipc_connection_deadline_is_bounded() {
 }
 
 fn ipc_reconnect_attempts_are_bounded() {
-    let options = ProcessOptions { graceful_quit: ms(500), ipc_deadline: ms(2000), max_ipc_attempts: 3, ..fast_options() };
+    let options = ProcessOptions { terminate: ms(500), ipc_deadline: ms(2000), max_ipc_attempts: 3, ..fast_options() };
     let (process, log) = player(options);
     let started = Instant::now();
-    process.start(fake(&["--fake-no-ipc"], "attempt-limit-media"));
+    // It lingers, so its counters can still be read.
+    process.start(fake(&["--fake-no-ipc", "--fake-ignore-terminate"], "attempt-limit-media"));
     wait_until("the failure was reported", || !log.pick(error).is_empty());
     assert!(started.elapsed() < ms(1000), "the reconnect attempt limit was not bounded");
     assert!(log.pick(error)[0].contains("maximum reconnect attempts"));

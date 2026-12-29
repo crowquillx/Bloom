@@ -185,13 +185,6 @@ impl PlayerProcess {
         self.0.changed.notify_all();
     }
 
-    /// Adds entries behind the current one.
-    pub fn append(&self, urls: &[String]) {
-        for url in urls.iter().filter(|url| !url.is_empty()) {
-            self.send(vec!["loadfile".into(), url.as_str().into(), "append-play".into()]);
-        }
-    }
-
     /// Ends playback and forgets a queued replacement.
     pub fn stop(&self) {
         let mut state = self.0.lock();
@@ -285,22 +278,21 @@ impl State {
     fn begin_stop(&mut self, options: &ProcessOptions) {
         let Some(run) = &mut self.run else { return };
         if run.stop != StopStage::None { return; }
-        run.stop = StopStage::GracefulQuit;
         if run.launch.is_some() {
             // Nothing was started yet, so there is nothing to shut down.
             self.finish(None, false);
             return;
         }
         run.pending.clear();
-        match run.link {
-            Link::Connected(_) => {
-                let quit = message::encode(&["quit".into()], None, options.max_message_bytes);
-                if let Some(quit) = quit { let _ = run.write(quit, options); }
-            }
-            _ => run.link = Link::Idle,
+        if !matches!(run.link, Link::Connected(_)) {
+            log::info!("Terminating mpv: without a connection it cannot be asked to quit");
+            run.link = Link::Idle;
+            return run.terminate(options);
         }
+        let quit = message::encode(&["quit".into()], None, options.max_message_bytes);
+        if let Some(quit) = quit { let _ = run.write(quit, options); }
         log::info!("Requested graceful mpv shutdown");
-        run.stop_deadline = Some(Instant::now() + options.graceful_quit);
+        (run.stop, run.stop_deadline) = (StopStage::GracefulQuit, Some(Instant::now() + options.graceful_quit));
     }
 
     fn fail_ipc(&mut self, reason: &str, options: &ProcessOptions) {

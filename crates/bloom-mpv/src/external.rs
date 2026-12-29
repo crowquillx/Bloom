@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use crate::backend::{BackendOptions, PlayerBackend};
 use crate::child::{Cancel, Finished, Placement, RunError, RunLimits, run};
-use crate::event::{BackendEvent, DiagnosticStage};
+use crate::event::{BackendEvent, DiagnosticStage, SNAPSHOTS};
 use crate::factory::EXTERNAL;
 use crate::probe::RuntimeProbe;
 use crate::process::{Launch, PlayerProcess, ProcessEvent};
@@ -17,9 +17,6 @@ use crate::runtime::{
     AUDIO_DIAGNOSTIC_PROPERTIES, MpvRuntimeInfo, PLAYBACK_DIAGNOSTIC_PROPERTIES, PROVENANCE_PROPERTIES, parse_device_help,
 };
 
-/// `vo-passes` fills once frames are on screen; drop counters mean something a while later.
-const SNAPSHOTS: [(Duration, DiagnosticStage); 2] =
-    [(Duration::from_millis(1500), DiagnosticStage::Startup), (Duration::from_secs(8), DiagnosticStage::Steady)];
 /// `--audio-device=help` lists every driver's endpoints and exits.
 const DEVICE_LIST: RunLimits = RunLimits { deadline: Duration::from_secs(4), output: 256 * 1024, placement: Placement::Isolated };
 
@@ -106,7 +103,6 @@ impl PlayerBackend for ExternalMpvBackend {
         self.0.process.start(launch);
     }
 
-    fn append(&self, urls: &[String]) { self.0.process.append(urls); }
     fn stop(&self) { self.0.process.stop(); }
     fn is_running(&self) -> bool { self.0.process.is_running() }
     fn send(&self, command: Vec<Value>) { self.0.process.send(command); }

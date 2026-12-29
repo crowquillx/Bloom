@@ -73,17 +73,13 @@ struct Source { url: Url, headers: Headers, duration_ms: i64, tone_map: bool }
 #[derive(Default)]
 struct State {
     source: Option<Source>,
-    available: bool,
+    work: Work,
     suspended: bool,
-    /// Failed for good until the source or its stream changes.
-    stopped: bool,
-    run: Option<Run>,
     /// Cancelled helpers that may still live. Only one may touch the cache at a time.
     exiting: usize,
     /// Threads that may hold the cache.
     busy: usize,
     settle: Option<Timer>,
-    retry: Option<Timer>,
     cache: Option<Arc<SessionCache>>,
     total_bytes: u64,
     frames: HashMap<i64, PathBuf>,
@@ -93,6 +89,18 @@ struct State {
     order: Vec<i64>,
     failures: u32,
     next_id: u64,
+}
+
+/// What the generation of frames is up to.
+#[derive(Default)]
+enum Work {
+    #[default]
+    Idle,
+    Running(Run),
+    /// A frame failed; the timer goes on with the others.
+    Resting(Timer),
+    /// Failed for good until the source or its stream changes.
+    Stopped,
 }
 
 struct Run { id: u64, cancel: Cancel, frame: Option<i64>, deadline: Option<Timer>, exited: bool }
@@ -112,16 +120,21 @@ impl Failure {
 impl State {
     fn id(&mut self) -> u64 { self.next_id += 1; self.next_id }
     fn is_pending(&self, index: i64) -> bool { !self.frames.contains_key(&index) && !self.skipped.contains(&index) }
-    fn is_current(&self, run: u64) -> bool { self.run.as_ref().is_some_and(|current| current.id == run) }
+    fn run(&self) -> Option<&Run> { if let Work::Running(run) = &self.work { Some(run) } else { None } }
+    fn run_mut(&mut self) -> Option<&mut Run> { if let Work::Running(run) = &mut self.work { Some(run) } else { None } }
+    fn is_current(&self, run: u64) -> bool { self.run().is_some_and(|current| current.id == run) }
+    fn is_stopped(&self) -> bool { matches!(self.work, Work::Stopped) }
+    fn is_available(&self) -> bool { self.source.is_some() && (!self.is_stopped() || !self.frames.is_empty()) }
 
     fn index(&self, seconds: f64) -> Option<i64> {
-        let source = self.source.as_ref().filter(|_| self.available)?;
+        let source = self.source.as_ref().filter(|_| self.is_available())?;
         let ms = seconds * 1000.0;
         (seconds.is_finite() && seconds >= 0.0 && ms < source.duration_ms as f64).then_some(ms as i64 / super::INTERVAL_MS)
     }
 
     fn cancel_run(&mut self) {
-        let Some(run) = self.run.take() else { return };
+        if self.run().is_none() { return; }
+        let Work::Running(run) = std::mem::take(&mut self.work) else { return };
         if !run.exited { self.exiting += 1; }
         run.cancel.cancel();
     }
@@ -155,9 +168,7 @@ impl LocalSeekPreview {
             log::warn!("Local seek previews unavailable: helper is missing");
             return;
         }
-        let mut state = self.0.lock();
-        state.source = Some(Source { url, headers: descriptor.stream.headers.clone(), duration_ms: descriptor.duration_ms, tone_map });
-        state.available = true;
+        self.0.lock().source = Some(Source { url, headers: descriptor.stream.headers.clone(), duration_ms: descriptor.duration_ms, tone_map });
     }
 
     /// The same media under a new address. Keeps the images and restarts a running batch.
@@ -165,9 +176,13 @@ impl LocalSeekPreview {
         let updated = self.0.update(|state, events| {
             let (Some(source), Some(url)) = (&mut state.source, supported(stream)) else { return false };
             (source.url, source.headers) = (url, stream.headers.clone());
-            (state.stopped, state.failures, state.available) = (false, 0, true);
+            state.failures = 0;
             state.skipped.clear();
-            if state.run.is_some() { state.cancel_run(); self.0.launch(state, events); }
+            match state.work {
+                Work::Running(_) => { state.cancel_run(); self.0.launch(state, events); }
+                Work::Stopped => state.work = Work::Idle,
+                Work::Idle | Work::Resting(_) => {}
+            }
             true
         });
         if !updated { self.clear(); }
@@ -181,7 +196,7 @@ impl LocalSeekPreview {
     /// once they settle, from its centre outwards. Ask again for frames that are still on screen.
     pub fn request(&self, seconds: f64) {
         let mut state = self.0.lock();
-        let Some(index) = state.index(seconds).filter(|index| !state.stopped && state.is_pending(*index)) else { return };
+        let Some(index) = state.index(seconds).filter(|index| !state.is_stopped() && state.is_pending(*index)) else { return };
         state.requested_at.insert(index, self.0.options.timers.now());
         // A queued frame keeps its place. Only a new one restarts the delay, so continuous
         // scrubbing reads nothing.
@@ -202,9 +217,9 @@ impl LocalSeekPreview {
     }
 
     pub fn is_suspended(&self) -> bool { self.0.lock().suspended }
-    pub fn is_running(&self) -> bool { self.0.lock().run.is_some() }
+    pub fn is_running(&self) -> bool { self.0.lock().run().is_some() }
     /// Whether frames can be asked for, or exist already.
-    pub fn is_available(&self) -> bool { self.0.lock().available }
+    pub fn is_available(&self) -> bool { self.0.lock().is_available() }
 
     /// The JPEG file for a position, once it exists. It is deleted with the source.
     pub fn frame_at(&self, seconds: f64) -> Option<PathBuf> {
@@ -285,7 +300,7 @@ impl Shared {
     /// Starts the helper for the current batch unless something speaks against it. Whatever that
     /// is calls again when it is over.
     fn launch(self: &Arc<Self>, state: &mut State, events: &mut Events) {
-        if !state.available || state.run.is_some() || state.exiting > 0 || state.stopped || state.suspended || state.retry.is_some() { return; }
+        if !matches!(state.work, Work::Idle) || state.exiting > 0 || state.suspended { return; }
         let mut order = std::mem::take(&mut state.order);
         order.retain(|index| state.is_pending(*index));
         state.order = order;
@@ -297,7 +312,7 @@ impl Shared {
         }).to_string();
 
         let (id, cancel) = (state.id(), Cancel::default());
-        state.run = Some(Run { id, cancel: cancel.clone(), frame: None, deadline: None, exited: false });
+        state.work = Work::Running(Run { id, cancel: cancel.clone(), frame: None, deadline: None, exited: false });
         self.set_deadline(state, self.options.timeout);
         state.busy += 1;
         let shared = self.clone();
@@ -308,17 +323,17 @@ impl Shared {
         };
         if std::thread::Builder::new().name("bloom-seek-preview".into()).spawn(work).is_err() {
             state.busy -= 1;
-            if let Some(run) = &mut state.run { run.exited = true; }
+            if let Some(run) = state.run_mut() { run.exited = true; }
             self.fail(state, events, Failure::at("thread"));
         }
     }
 
     fn set_deadline(self: &Arc<Self>, state: &mut State, after: Duration) {
         let timer = self.timer(state, after, |shared, state, events, id| {
-            let expired = state.run.as_ref().and_then(|run| run.deadline.as_ref()).is_some_and(|timer| timer.id == id);
+            let expired = state.run().and_then(|run| run.deadline.as_ref()).is_some_and(|timer| timer.id == id);
             if expired { shared.fail(state, events, Failure { stage: "deadline", detail: 0, skip: true }); }
         });
-        if let Some(run) = &mut state.run { run.deadline = Some(timer); }
+        if let Some(run) = state.run_mut() { run.deadline = Some(timer); }
     }
 
     /// One helper from start to exit, on its own thread. That thread has to outlive the process:
@@ -373,7 +388,7 @@ impl Shared {
             let mut state = self.lock();
             if !state.is_current(id) { return Ok(()); }
             if state.order.first() != Some(&index) { return Err(Failure::at("progress-index")); }
-            let Some(run) = &mut state.run else { return Ok(()) };
+            let Some(run) = state.run_mut() else { return Ok(()) };
             match (stage, run.frame) {
                 ("begin", None) => {
                     run.frame = Some(index);
@@ -389,7 +404,7 @@ impl Shared {
         self.update(|state, events| {
             if !state.is_current(id) { return Ok(()); }
             if state.total_bytes + size > super::MAX_TOTAL_IMAGE_BYTES { return Err(Failure::at("image-validation")); }
-            if let Some(run) = &mut state.run { run.frame = None; }
+            if let Some(run) = state.run_mut() { run.frame = None; }
             state.order.remove(0);
             state.requested_at.remove(&index);
             state.total_bytes += size;
@@ -404,14 +419,14 @@ impl Shared {
     /// The process is gone and its thread is about to follow.
     fn ended(self: &Arc<Self>, id: u64, result: Result<(), Failure>) {
         self.update(|state, events| {
-            let Some(run) = state.run.as_mut().filter(|run| run.id == id) else {
+            let Some(run) = state.run_mut().filter(|run| run.id == id) else {
                 state.exiting -= 1;
                 return self.launch(state, events);
             };
             run.exited = true;
             let result = result.and_then(|()| if state.order.is_empty() { Ok(()) } else { Err(Failure::at("helper-exit")) });
             if let Err(failure) = result { return self.fail(state, events, failure); }
-            state.run = None;
+            state.work = Work::Idle;
             events.push(SeekPreviewEvent::Finished { complete: true });
             // Frames asked for in the meantime start the next batch.
             if state.settle.is_none() { self.launch_batch(state, events); }
@@ -421,7 +436,7 @@ impl Shared {
     fn fail(self: &Arc<Self>, state: &mut State, events: &mut Events, failure: Failure) {
         let Failure { stage, detail, skip } = failure;
         log::warn!("Local seek preview generation stopped at {stage}, detail {detail}, cached frames {}", state.frames.len());
-        let frame = state.run.as_ref().and_then(|run| run.frame).filter(|_| skip);
+        let frame = state.run().and_then(|run| run.frame).filter(|_| skip);
         if frame.is_some() { state.failures += 1; }
         let retry = frame.filter(|_| state.failures < MAX_FAILURES);
         if let Some(frame) = retry {
@@ -429,16 +444,19 @@ impl Shared {
             state.order.retain(|index| *index != frame);
             state.requested_at.remove(&frame);
         }
-        state.stopped = retry.is_none();
-        state.available = retry.is_some() || !state.frames.is_empty();
         state.cancel_run();
-        if retry.is_some() {
-            let timer = self.timer(state, self.options.retry_delay, |shared, state, events, id| {
-                if state.retry.take_if(|timer| timer.id == id).is_some() { shared.launch(state, events); }
-            });
-            state.retry = Some(timer);
-        }
-        if !state.available { events.push(SeekPreviewEvent::Unavailable); }
+        state.work = if retry.is_some() {
+            Work::Resting(self.timer(state, self.options.retry_delay, |shared, state, events, id| {
+                if !matches!(&state.work, Work::Resting(timer) if timer.id == id) { return; }
+                state.work = Work::Idle;
+                shared.launch(state, events);
+            }))
+        } else {
+            // Frames left in it would count as asked for already once a new stream lifts this.
+            state.order.clear();
+            Work::Stopped
+        };
+        if !state.is_available() { events.push(SeekPreviewEvent::Unavailable); }
         events.push(SeekPreviewEvent::Finished { complete: false });
     }
 }

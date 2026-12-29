@@ -1,5 +1,7 @@
 //! What a playing mpv reports, in one vocabulary for every backend.
 
+use std::time::Duration;
+
 use serde_json::Value;
 
 use crate::runtime::AudioDevice;
@@ -77,6 +79,21 @@ pub enum DiagnosticStage {
     Steady,
     /// Answer to a `request_audio_diagnostics` call with this tag.
     Audio(u64),
+}
+
+/// When a file is sampled after it loaded: `vo-passes` fills once frames are on screen, and drop
+/// counters mean something a while later.
+pub(crate) const SNAPSHOTS: [(Duration, DiagnosticStage); 2] =
+    [(Duration::from_millis(1500), DiagnosticStage::Startup), (Duration::from_secs(8), DiagnosticStage::Steady)];
+
+/// Where mpv is in its playlist, as far as it said.
+#[derive(Default)]
+pub(crate) struct Playlist { position: Option<i64>, pub count: i64 }
+
+impl Playlist {
+    /// mpv reports -1 while no entry is current.
+    pub fn moved_to(&mut self, position: i64) { self.position = Some(position).filter(|position| *position >= 0); }
+    pub fn entries_remain(&self) -> bool { self.position.is_some_and(|position| position + 1 < self.count) }
 }
 
 /// Sent in order from one backend thread, never from the thread that called the backend and never
@@ -166,6 +183,16 @@ mod tests {
         assert!(EndFileReason::Error.is_terminal(false));
         assert!(!EndFileReason::Eof.is_terminal(true));
         assert!(!EndFileReason::Redirect.is_terminal(false));
+    }
+
+    #[test]
+    fn entries_remain_only_behind_a_known_position() {
+        let mut playlist = Playlist { count: 2, ..Default::default() };
+        assert!(!playlist.entries_remain(), "mpv has not said where it is");
+        for (position, remain) in [(0, true), (1, false), (-1, false)] {
+            playlist.moved_to(position);
+            assert_eq!(playlist.entries_remain(), remain, "{position}");
+        }
     }
 
     #[test]

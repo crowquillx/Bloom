@@ -85,11 +85,8 @@ struct State {
     /// Playback has the endpoint to itself.
     held: bool,
     capabilities: AudioOutputCapabilities,
-    probing: Option<Probing>,
-    /// Probe again once the running one is over.
-    refresh_again: bool,
-    /// Drops answers that were asked for under other circumstances.
-    generation: u64,
+    probe: Probe,
+    /// When whoever waits hears that nothing is known. Outlives a probe that could not be started.
     deadline: Option<Deadline>,
     /// How many results came in, including timeouts.
     results: u64,
@@ -100,7 +97,20 @@ struct State {
     settle: Option<TimerHandle>,
 }
 
-struct Probing { device: String, generation: u64 }
+/// At most one probe runs, because a driver may hang.
+enum Probe { Idle, Running { device: String, answer: Answer } }
+
+/// What the running probe's answer is good for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Answer {
+    Wanted,
+    /// Nobody waited any longer. It is dropped.
+    Late,
+    /// It is about other circumstances, or was asked for again after it was late. It is dropped,
+    /// and the next probe starts.
+    Repeat,
+}
+
 struct Deadline { id: u64, _handle: TimerHandle }
 
 type Events = Vec<AudioOutputEvent>;
@@ -130,8 +140,7 @@ impl State {
 
     /// Forgets what is known about the endpoint.
     fn invalidate(&mut self, events: &mut Events) {
-        self.generation += 1;
-        self.refresh_again |= self.probing.is_some();
+        if let Probe::Running { answer, .. } = &mut self.probe { *answer = Answer::Repeat; }
         self.capabilities = unknown(self.resolution().device);
         events.push(AudioOutputEvent::CapabilitiesChanged);
     }
@@ -163,7 +172,7 @@ impl AudioOutputService {
     fn with_clock(settings: AudioSettings, options: AudioOptions, clock: Box<dyn Fn() -> SystemTime + Send + Sync>) -> Self {
         let state = State {
             settings, devices: None, running_driver: String::new(), failed: Vec::new(), held: false, capabilities: Default::default(),
-            probing: None, refresh_again: false, generation: 0, deadline: None, results: 0, waiters: 0, next_id: 0,
+            probe: Probe::Idle, deadline: None, results: 0, waiters: 0, next_id: 0,
             last_tick: clock(), tick: None, settle: None,
         };
         let watch_system = options.watch_system;
@@ -189,7 +198,7 @@ impl AudioOutputService {
     }
 
     /// Whether a look at the output has not been answered yet.
-    pub fn is_probing(&self) -> bool { self.shared.lock().probing.is_some() }
+    pub fn is_probing(&self) -> bool { matches!(self.shared.lock().probe, Probe::Running { .. }) }
 
     /// Looks at the output again without waiting.
     pub fn refresh(&self) { self.shared.refresh(); }
@@ -303,14 +312,12 @@ impl Shared {
 
     fn refresh_locked(self: &Arc<Self>, state: &mut State) {
         let device = state.resolution().device;
-        if let Some(probing) = &state.probing {
-            if probing.device != device { state.generation += 1; state.refresh_again = true; }
+        if let Probe::Running { device: probed, answer } = &mut state.probe {
+            if *probed != device || *answer == Answer::Late { *answer = Answer::Repeat; }
             if state.deadline.is_none() { self.start_deadline(state); }
             return;
         }
-        state.generation += 1;
-        let generation = state.generation;
-        state.probing = Some(Probing { device: device.clone(), generation });
+        state.probe = Probe::Running { device: device.clone(), answer: Answer::Wanted };
         self.start_deadline(state);
         let shared = self.clone();
         let started = std::thread::Builder::new().name("bloom-audio-probe".into()).spawn(move || {
@@ -320,17 +327,17 @@ impl Shared {
             let result = probe(&device);
             if let Some(shared) = owner.upgrade() { shared.probed(result); }
         });
-        if let Err(error) = started { log::warn!("cannot probe the audio output: {error}"); state.probing = None; }
+        if let Err(error) = started { log::warn!("cannot probe the audio output: {error}"); state.probe = Probe::Idle; }
     }
 
     fn probed(self: &Arc<Self>, result: AudioOutputCapabilities) {
         self.update(|state, events| {
-            let Some(probing) = state.probing.take() else { return };
-            if probing.generation == state.generation {
-                state.deadline = None;
-                state.finish(result, events);
+            let Probe::Running { answer, .. } = std::mem::replace(&mut state.probe, Probe::Idle) else { return };
+            match answer {
+                Answer::Wanted => { state.deadline = None; state.finish(result, events); }
+                Answer::Late => {}
+                Answer::Repeat => self.refresh_locked(state),
             }
-            if std::mem::take(&mut state.refresh_again) { self.refresh_locked(state); }
         });
         self.finished.notify_all();
     }
@@ -342,7 +349,7 @@ impl Shared {
             let Some(shared) = owner.upgrade() else { return };
             shared.update(|state, events| {
                 if state.deadline.take_if(|deadline| deadline.id == id).is_none() { return; }
-                state.generation += 1;
+                if let Probe::Running { answer: answer @ Answer::Wanted, .. } = &mut state.probe { *answer = Answer::Late; }
                 state.finish(unknown(state.resolution().device), events);
             });
             shared.finished.notify_all();

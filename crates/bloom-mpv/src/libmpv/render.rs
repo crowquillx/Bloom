@@ -37,17 +37,24 @@ impl Target {
     }
 }
 
-struct Context { core: Core, raw: *mut RenderContext }
+/// Frees the render context before what it uses: the core, and the target its callback is given.
+struct Context { raw: *mut RenderContext, core: Arc<Core>, wake: Box<Target> }
 
 // SAFETY: the render API may be used from any thread, one at a time; only the render thread does
 // until it has been joined.
 unsafe impl Send for Context {}
 
+impl Drop for Context {
+    // SAFETY: nobody else uses the context. The callback may run until this returns, and the fields
+    // it needs are dropped after it.
+    fn drop(&mut self) { unsafe { (self.core.api.render_context_free)(self.raw) } }
+}
+
 /// Renders into [`Frames`] until dropped.
 pub(crate) struct Renderer { target: Target, thread: Option<JoinHandle<()>>, frames: Frames }
 
 impl Renderer {
-    pub fn start(core: Core, target: Target, frames: Frames) -> Result<Self, String> {
+    pub fn start(core: Arc<Core>, target: Target, frames: Frames) -> Result<Self, String> {
         {
             let mut wanted = target.0.0.lock().unwrap();
             *wanted = Wanted { size: wanted.size, ..Default::default() };
@@ -60,29 +67,16 @@ impl Renderer {
         // SAFETY: the core is live and `params` ends with the null entry.
         let created = unsafe { (core.api.render_context_create)(&raw mut raw, core.handle, params.as_mut_ptr()) };
         core.api.check(created).map_err(|error| format!("mpv_render_context_create failed: {error}"))?;
-        let context = Context { core, raw };
-        // The callback may run until the context is freed, which happens on the render thread; that
-        // thread owns this reference.
-        let wake = Box::new(target.clone());
-        // SAFETY: `wake` stays at its address and lives until after the context is freed.
-        unsafe { (core.api.render_context_set_update_callback)(raw, Some(updated), (&raw const *wake).cast_mut().cast()) };
+        let context = Context { raw, core, wake: Box::new(target.clone()) };
+        context.listen();
 
-        let (loop_target, loop_frames) = (target.clone(), frames.clone());
+        let loop_frames = frames.clone();
+        // If the thread cannot start, the context goes with the closure.
         let thread = std::thread::Builder::new().name("bloom-mpv-render".into()).spawn(move || {
             let context = context;
-            render_loop(&context, &loop_target, &loop_frames);
-            // SAFETY: nobody else uses the context, and this comes before the core is destroyed.
-            unsafe { (context.core.api.render_context_free)(context.raw) };
-            drop(wake);
-        });
-        match thread {
-            Ok(thread) => Ok(Self { target, thread: Some(thread), frames }),
-            Err(error) => {
-                // SAFETY: the thread never ran.
-                unsafe { (core.api.render_context_free)(raw) };
-                Err(format!("no render thread: {error}"))
-            }
-        }
+            render_loop(&context, &loop_frames);
+        }).map_err(|error| format!("no render thread: {error}"))?;
+        Ok(Self { target, thread: Some(thread), frames })
     }
 }
 
@@ -103,7 +97,8 @@ unsafe extern "C" fn updated(target: *mut c_void) {
     target.0.1.notify_all();
 }
 
-fn render_loop(context: &Context, target: &Target, frames: &Frames) {
+fn render_loop(context: &Context, frames: &Frames) {
+    let target = &*context.wake;
     let mut spare = Vec::new();
     loop {
         let (size, resized) = {
@@ -134,6 +129,11 @@ fn render_loop(context: &Context, target: &Target, frames: &Frames) {
 }
 
 impl Context {
+    fn listen(&self) {
+        // SAFETY: `wake` stays at its address and lives until after the context is freed.
+        unsafe { (self.core.api.render_context_set_update_callback)(self.raw, Some(updated), (&raw const *self.wake).cast_mut().cast()) };
+    }
+
     fn skip(&self) {
         let mut skip: c_int = 1;
         let mut params = [
@@ -161,5 +161,36 @@ impl Context {
         // mpv leaves the fourth byte undefined.
         for pixel in rgba.as_chunks_mut::<4>().0 { pixel[3] = 255; }
         Ok(rgba)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicPtr, Ordering};
+
+    use super::super::api::{Api, Handle};
+    use super::*;
+
+    /// What a render thread that could not start leaves behind.
+    #[test]
+    fn the_context_goes_before_what_its_callback_uses() {
+        static WAKE: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+        static STEPS: Mutex<Vec<(&str, usize)>> = Mutex::new(Vec::new());
+        unsafe extern "C" fn listen(_: *mut RenderContext, _: Option<unsafe extern "C" fn(*mut c_void)>, data: *mut c_void) { WAKE.store(data, Ordering::SeqCst); }
+        unsafe extern "C" fn free(_: *mut RenderContext) {
+            // SAFETY: the callback's target must still be there, which is what this checks.
+            let owners = unsafe { Arc::strong_count(&(*WAKE.load(Ordering::SeqCst).cast::<Target>()).0) };
+            STEPS.lock().unwrap().push(("context", owners));
+        }
+        unsafe extern "C" fn create() -> *mut Handle { std::ptr::dangling_mut::<u8>().cast() }
+        unsafe extern "C" fn destroy(_: *mut Handle) { STEPS.lock().unwrap().push(("core", 0)); }
+        let api = Box::leak(Box::new(Api { create, terminate_destroy: destroy, render_context_set_update_callback: listen, render_context_free: free, ..Api::stub() }));
+
+        let target = Target::default();
+        let context = Context { raw: std::ptr::dangling_mut::<u8>().cast(), core: Arc::new(Core::create(api).unwrap()), wake: Box::new(target.clone()) };
+        context.listen();
+        drop(move || { let _context = &context; });
+        assert_eq!(*STEPS.lock().unwrap(), [("context", 2), ("core", 0)]);
+        assert_eq!(Arc::strong_count(&target.0), 1);
     }
 }

@@ -32,6 +32,5 @@ fn query(api: &'static Api) -> Option<Vec<AudioDevice>> {
         let _ = core.set_option(name, value);
     }
     let devices = core.initialize().ok().and_then(|()| core.property("audio-device-list"));
-    core.destroy();
     audio_devices(&devices?)
 }

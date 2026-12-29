@@ -20,7 +20,8 @@ tests! {
     batches_start_at_the_centre, requests_wait_for_scrubbing_to_settle, scrolled_away_frames_are_dropped,
     suspension_holds_the_batch_until_resumed, frames_are_paced, a_failure_waits_before_retrying, three_failures_stop_generation,
     unsupported_sources_are_rejected, a_new_source_drops_old_images, a_missing_helper_disables_previews, a_stalled_helper_has_a_deadline,
-    a_misbehaving_helper_is_stopped, header_injection_is_rejected, a_stream_refresh_keeps_images, shutdown_leaves_no_files,
+    a_misbehaving_helper_is_stopped, header_injection_is_rejected, a_stream_refresh_keeps_images,
+    a_refreshed_stream_is_tried_after_giving_up, shutdown_leaves_no_files,
     real_timeline, real_interframe_timeline, real_failures_keep_earlier_previews, real_source_change, real_decoder_failure,
     real_stalled_stream, real_authenticated_ranges, real_tone_mapping, real_self_test_with_a_utf8_locale,
 }
@@ -302,6 +303,18 @@ fn a_stream_refresh_keeps_images() {
     assert_eq!((preview.frame(40), preview.finished().len()), (last, 1), "nothing left to make");
     preview.previews.update_stream(&StreamRequest::default());
     assert!(!preview.previews.is_available());
+}
+
+fn a_refreshed_stream_is_tried_after_giving_up() {
+    let preview = Preview::fake(|_| {});
+    preview.previews.set_source(&source("http://fake.test/a?mode=early-exit", 41), false);
+    preview.previews.request(0.0);
+    wait_until("it gave up", || preview.unavailable() == 1);
+    assert!(!preview.previews.is_available());
+    preview.previews.update_stream(&source("http://fake.test/a", 41).stream);
+    assert!(preview.previews.is_available());
+    preview.previews.request(0.0);
+    wait_until("the frame exists", || preview.frame(0).is_some());
 }
 
 /// The other side of [`shutdown_leaves_no_files`], run by a process of its own.

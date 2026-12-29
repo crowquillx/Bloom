@@ -29,8 +29,8 @@ pub(crate) struct StillPlayer { core: Core, media: String, loaded: bool }
 impl StillPlayer {
     /// Writes numbered JPEG files into `output`. The first frame comes from `start` seconds.
     pub fn new(media: &str, headers: &[(String, String)], filter: &str, output: &Path, start: i64) -> Result<Self, String> {
-        let core = Core::create(Api::load()?).ok_or("libmpv refused to start")?;
-        let player = Self { core, media: media.to_owned(), loaded: false };
+        let player = Self { core: Core::create(Api::load()?).ok_or("libmpv refused to start")?, media: media.to_owned(), loaded: false };
+        let core = &player.core;
         // mpv only knows this option when it was built with Lua.
         player.set_optional("ytdl", "no")?;
         for (name, value) in OPTIONS { core.set_option(name, value)?; }
@@ -93,8 +93,4 @@ impl StillPlayer {
         let side = |name| self.core.property(name)?.as_i64().filter(|side| *side > 0);
         Some((side("video-out-params/w")?, side("video-out-params/h")?))
     }
-}
-
-impl Drop for StillPlayer {
-    fn drop(&mut self) { self.core.destroy(); }
 }

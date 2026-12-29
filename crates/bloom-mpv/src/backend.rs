@@ -40,7 +40,12 @@ pub trait PlayerBackend: Send + Sync {
 
     /// Plays, replacing whatever runs now. Embedded backends ignore `launch.executable`.
     fn start(&self, launch: Launch);
-    fn append(&self, urls: &[String]);
+    /// Adds entries behind the current one.
+    fn append(&self, urls: &[String]) {
+        for url in urls.iter().filter(|url| !url.is_empty()) {
+            self.send(vec!["loadfile".into(), url.as_str().into(), "append-play".into()]);
+        }
+    }
     fn stop(&self);
     fn is_running(&self) -> bool;
     /// Sends one mpv command, for example `["set_property", "pause", true]`.

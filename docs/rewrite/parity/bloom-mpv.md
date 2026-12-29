@@ -14,7 +14,7 @@ display, GPU, HDR screen or receiver; the desktops were tried in a virtual machi
 | Behaviour | Status | Rust |
 |---|---|---|
 | Start, stop, `is_running`, commands, playlist append, no blocking of the caller | done, real mpv | `src/process.rs`, `src/process/run.rs` |
-| `quit`, then terminate, then kill, each after its own deadline | done | `src/process/run.rs` |
+| `quit`, then terminate, then kill, each after its own deadline | done; without an IPC connection `quit` cannot arrive, so terminating comes first (changed) | `src/process/run.rs` |
 | A start during playback waits for the old process to end; a stop forgets it | done | `src/process/run.rs` |
 | Private endpoint per user and per instance (0700 directory, random name) | done | `src/process/endpoint.rs` |
 | Windows named pipe | done, unverified: no Windows machine | `src/process/{endpoint,stream}.rs` |
@@ -49,6 +49,7 @@ display, GPU, HDR screen or receiver; the desktops were tried in a virtual machi
 | Options: user arguments filtered, shaders resolved, video filters replayed in order after start | done, real libmpv | `src/args.rs`, `src/libmpv/options.rs` |
 | Enhancement layer dropped from the Dolby Vision filter if mpv rejects it | done, unverified: needs an mpv without it | `src/libmpv/{engine,options}.rs` |
 | Commands, observed properties, end reasons, diagnostics, device list while idle | done, real libmpv | `src/libmpv/{engine,devices,node}.rs` |
+| Shutdown: the render context goes before the core, the core with its last owner | done, real libmpv; the order is tested with a stand-in library | `src/libmpv/{engine,render}.rs` |
 | Broken streams reported as recoverable, curl errors kept, real ends left alone | done, unverified: only the decision and log parsing are tested, no stream was broken under a real libmpv | `src/libmpv/stream_failure.rs` |
 | Linux video | done, real libmpv: software render API into RGBA frames in place of OpenGL. Scaling, HDR output and `gpu-next` features are not available in this mode | `src/libmpv/render.rs`, `src/linux.rs` |
 | `BLOOM_LINUX_LIBMPV_ALLOW_FBO0`, `_SW_FALLBACK`, `_FORCE_SW`, `QSG_RHI_BACKEND` | no effect: they steered the OpenGL renderer | |
@@ -64,14 +65,14 @@ display, GPU, HDR screen or receiver; the desktops were tried in a virtual machi
 | Helper process | done, real libmpv: a hidden mode, `bloom --seek-preview-helper`. `main` must call `seek_preview::run_helper` first; `--self-test` works | `src/seek_preview/helper.rs` |
 | Frames from the centre outwards, one every 10 s of video, paced, settled before starting | done, real libmpv | `src/seek_preview/client.rs` |
 | Suspend and resume, stream refresh keeps frames, a new source drops them | done; the source change also with real libmpv | `src/seek_preview/client.rs` |
-| Stalled helper stopped; retry after a pause; three failures end generation | done; the stall also with real libmpv | `src/seek_preview/client.rs` |
+| Stalled helper stopped; retry after a pause; three failures end generation until the stream is refreshed | done; the stall also with real libmpv | `src/seek_preview/client.rs` |
 | HTTP headers passed over stdin, injection rejected, unsupported sources refused | done, real libmpv | `src/seek_preview.rs`, `src/seek_preview/client.rs` |
 | HDR tone mapping | done, real libmpv | `src/libmpv/still.rs` |
 | Private cache per session, abandoned ones removed | done | `src/seek_preview/cache.rs` |
 | Frame address for the UI | a file path in place of a `file:` URL | `src/seek_preview/client.rs` |
 | Shutdown | waits at most 1 s for the helper; C++ handed it to a detached cleanup | `src/seek_preview/client.rs` |
 | Trickplay sheets to one BGRA file | done; the caller supplies the download | `src/trickplay.rs` |
-| Starting the item that is already running | replaces it; C++ ignored the call. `is_processing` tells | `src/trickplay.rs` |
+| Starting the item that is already running | replaces it; C++ ignored the call | `src/trickplay.rs` |
 | Unsafe item ids hashed for the file name, sheets above 16384 pixels per side rejected (new) | done | `src/trickplay.rs` |
 
 ## Display
@@ -93,7 +94,7 @@ display, GPU, HDR screen or receiver; the desktops were tried in a virtual machi
 
 | Behaviour | Status | Rust |
 |---|---|---|
-| Probe off the caller's thread, one at a time, deadline, late answers dropped | done | `src/audio.rs` |
+| Probe off the caller's thread, one at a time, deadline, late answers dropped; asking again after a late one probes again | done | `src/audio.rs` |
 | Missing device resolves to `auto`, the setting stays | done | `src/audio.rs` |
 | Failed device avoided until hotplug; a held endpoint keeps its formats | done | `src/audio.rs` |
 | Devices of the active driver only | done | `src/audio.rs` |

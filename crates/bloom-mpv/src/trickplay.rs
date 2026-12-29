@@ -46,10 +46,7 @@ impl std::fmt::Display for TrickplayError {
 impl std::error::Error for TrickplayError {}
 
 /// Holds the frames of the current item. Dropping it deletes them.
-pub struct TrickplayProcessor { directory: Option<PathBuf>, generation: Generation, current: Mutex<Current> }
-
-#[derive(Default)]
-struct Current { item: Option<String>, path: Option<PathBuf>, frames: Option<TrickplayFrames> }
+pub struct TrickplayProcessor { directory: Option<PathBuf>, generation: Generation, /** The current item's file, which may not exist yet. */ current: Mutex<Option<PathBuf>> }
 
 impl Default for TrickplayProcessor {
     fn default() -> Self { Self::new(crate::paths::cache_dir().map(|cache| cache.join("trickplay"))) }
@@ -72,7 +69,7 @@ impl TrickplayProcessor {
             self.forget(&mut current);
             let name = file_name(item).ok_or_else(|| failed("Invalid item id"))?;
             let path = self.directory.as_ref().ok_or_else(|| failed("No cache directory"))?.join(name);
-            (current.item, current.path) = (Some(item.to_owned()), Some(path.clone()));
+            *current = Some(path.clone());
             (self.generation.begin(), path)
         };
         // The file is only named after the item once it is complete, so an outdated run for the
@@ -85,17 +82,13 @@ impl TrickplayProcessor {
         } else { Err(TrickplayError::Superseded) };
         if result.is_err() { let _ = std::fs::remove_file(&partial); }
         match result {
-            Ok(()) => {
-                let frames = TrickplayFrames {
-                    path, width: layout.width, height: layout.height, count: layout.count, interval_ms: info.interval.max(0) as u32,
-                };
-                current.frames = Some(frames.clone());
-                Ok(frames)
-            }
+            Ok(()) => Ok(TrickplayFrames {
+                path, width: layout.width, height: layout.height, count: layout.count, interval_ms: info.interval.max(0) as u32,
+            }),
             Err(error) => {
                 if let TrickplayError::Failed(reason) = &error {
                     log::warn!("trickplay processing failed: {}", crate::redact::redact_network_text(reason));
-                    *current = Current::default();
+                    *current = None;
                 }
                 Err(error)
             }
@@ -105,17 +98,9 @@ impl TrickplayProcessor {
     /// Deletes the frames and abandons running work.
     pub fn clear(&self) { self.forget(&mut self.current.lock().unwrap()); }
 
-    pub fn frames(&self) -> Option<TrickplayFrames> { self.current.lock().unwrap().frames.clone() }
-
-    /// Whether this item's sheets are being fetched right now.
-    pub fn is_processing(&self, item: &str) -> bool {
-        let current = self.current.lock().unwrap();
-        current.frames.is_none() && current.item.as_deref() == Some(item)
-    }
-
-    fn forget(&self, current: &mut Current) {
+    fn forget(&self, current: &mut Option<PathBuf>) {
         self.generation.cancel();
-        if let Some(path) = std::mem::take(current).path { let _ = std::fs::remove_file(path); }
+        if let Some(path) = current.take() { let _ = std::fs::remove_file(path); }
     }
 }
 
@@ -201,7 +186,7 @@ fn write_sheet(layout: &Layout, sheet: &image::RgbaImage, left: u32, out: &mut i
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
 
     use super::*;
 
@@ -241,10 +226,8 @@ mod tests {
             assert_eq!(frames.read(index).unwrap(), [200, 100, index as u8 + 1, 255].repeat(8), "frame {index}");
         }
         assert!(frames.read(6).is_none());
-        assert_eq!(fixture.processor.frames(), Some(frames.clone()));
-        assert!(!fixture.processor.is_processing("item-1"));
         fixture.processor.clear();
-        assert!(fixture.processor.frames().is_none() && !frames.path.exists() && frames.read(0).is_none());
+        assert!(!frames.path.exists() && frames.read(0).is_none());
     }
 
     #[test]
@@ -265,22 +248,22 @@ mod tests {
         for bad in [TrickplayTileInfo { tile_width: 0, ..INFO }, TrickplayTileInfo { height: -1, ..INFO }, TrickplayTileInfo { width: i32::MAX, ..INFO }] {
             assert_eq!(process(&bad, Ok(sheet(0, 8, 4))), failed("Invalid tile dimensions"));
         }
-        assert!(!fixture.processor.is_processing("a") && fixture.processor.frames().is_none());
         assert_eq!(fixture.files(), 0);
     }
 
     #[test]
     fn a_newer_item_wins() {
         let fixture = Fixture::new("newer");
-        let calls = Cell::new(0);
+        let (calls, newer) = (Cell::new(0), RefCell::new(None));
         let result = fixture.processor.process("old", &INFO, |number| {
             calls.set(calls.get() + 1);
-            assert!(fixture.processor.is_processing("old"));
-            fixture.processor.process("new", &INFO, |number| Ok(sheet(number, 8, 4))).unwrap();
+            *newer.borrow_mut() = Some(fixture.processor.process("new", &INFO, |number| Ok(sheet(number, 8, 4))).unwrap());
             Ok(sheet(number, 8, 4))
         });
         assert_eq!((result, calls.get()), (Err(TrickplayError::Superseded), 1));
-        assert_eq!(fixture.processor.frames().unwrap().path, fixture.dir.join("new.bin"));
+        let newer = newer.take().unwrap();
+        assert_eq!(newer.path, fixture.dir.join("new.bin"));
+        assert!(newer.read(5).is_some());
         assert_eq!(fixture.files(), 1);
     }
 
