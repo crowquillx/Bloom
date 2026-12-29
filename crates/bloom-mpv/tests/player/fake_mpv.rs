@@ -28,10 +28,6 @@ pub fn run(args: &[String]) -> i32 {
         // SAFETY: ignoring a signal runs no handler.
         unsafe { libc::signal(libc::SIGTERM, libc::SIG_IGN) };
     }
-    if let Some(log) = value("--fake-log=") {
-        let mut file = std::fs::OpenOptions::new().append(true).create(true).open(log).unwrap();
-        writeln!(file, "{}", args.last().unwrap()).unwrap();
-    }
     if has("--fake-crash") { std::process::abort(); }
     if has("--fake-no-ipc") { return hang(); }
 
@@ -57,6 +53,13 @@ fn version_probe(args: &[String], mode: Option<&str>, ready: Option<String>) -> 
     }
     print!("{}", if mode == Some("el") { FEL_VERSION } else { PRE_FEL_VERSION });
     0
+}
+
+/// Notes what mpv would play.
+fn log_media(args: &[String], url: &Value) {
+    let Some(log) = args.iter().find_map(|arg| arg.strip_prefix("--fake-log=")) else { return };
+    let mut file = std::fs::OpenOptions::new().append(true).create(true).open(log).unwrap();
+    writeln!(file, "{}", url.as_str().unwrap()).unwrap();
 }
 
 fn send(mut socket: &UnixStream, message: &Value) { let _ = writeln!(socket, "{message}"); }
@@ -85,6 +88,10 @@ fn serve(socket: &UnixStream, args: &[String], first: bool) {
             Some("quit") if !has("--fake-ignore-quit") => {
                 send(socket, &json!({"event": "end-file", "reason": "quit"}));
                 std::process::exit(0);
+            }
+            Some("loadfile") => {
+                log_media(args, &command[1]);
+                send(socket, &json!({"request_id": message["request_id"], "data": {"playlist_entry_id": 1}, "error": "success"}));
             }
             Some("get_property") if has("--fake-answer-properties") => {
                 let data = match command[1].as_str() {

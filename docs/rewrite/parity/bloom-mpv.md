@@ -14,6 +14,7 @@ display, GPU, HDR screen or receiver; the desktops were tried in a virtual machi
 | Behaviour | Status | Rust |
 |---|---|---|
 | Start, stop, `is_running`, commands, playlist append, no blocking of the caller | done, real mpv | `src/process.rs`, `src/process/run.rs` |
+| Stream address and HTTP headers sent over the endpoint, not on mpv's command line; mpv's yt-dlp fallback, which would put the address on one, is off (new; C++ passes the address as an argument) | done, real mpv | `src/process/program.rs` |
 | `quit`, then terminate, then kill, each after its own deadline | done; without an IPC connection `quit` cannot arrive, so terminating comes first (changed) | `src/process/run.rs` |
 | A start during playback waits for the old process to end; a stop forgets it | done | `src/process/run.rs` |
 | Private endpoint per user and per instance (0700 directory, random name) | done | `src/process/endpoint.rs` |

@@ -10,7 +10,8 @@ use serde_json::json;
 
 use super::message::{self, Message};
 use super::stream::IpcStream;
-use super::{Launch, ProcessDiagnostics, ProcessOptions, StopStage};
+use super::program::{OPENED, Program};
+use super::{ProcessDiagnostics, ProcessOptions, StopStage};
 use crate::child::ChildHandle;
 use crate::event::{BackendEvent, DiagnosticStage, Playlist, Properties};
 
@@ -31,8 +32,8 @@ pub(super) enum Link {
     Connected(Arc<IpcStream>),
 }
 
-/// Whether the current file's `file-loaded` was reported. mpv may open a local file before Bloom
-/// is connected, and that event does not come again.
+/// Whether the current file's `file-loaded` was reported. mpv may open one while the connection is
+/// lost, and that event does not come again.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Loaded { No, /** Concluded from its state; the event may still follow. */ Assumed, Reported }
 
@@ -41,7 +42,9 @@ struct Snapshot { stage: DiagnosticStage, values: Properties, outstanding: HashM
 pub(super) struct Run {
     pub id: u64,
     /// Taken when the worker starts the process.
-    pub launch: Option<Launch>,
+    pub program: Option<Program>,
+    /// Opens the media. Kept until mpv took it, so a connection lost before that loses nothing.
+    opening: Vec<Vec<u8>>,
     child: Option<ChildHandle>,
     /// How it ended and until when its last messages may arrive.
     pub exit: Option<(ExitStatus, Instant)>,
@@ -64,15 +67,16 @@ pub(super) struct Run {
 }
 
 impl Run {
-    pub fn new(id: u64, launch: Launch) -> Self {
+    pub fn new(id: u64, program: Program) -> Self {
         Self {
-            id, launch: Some(launch), child: None, exit: None, stop: StopStage::None, stop_deadline: None,
+            id, program: Some(program), opening: Vec::new(), child: None, exit: None, stop: StopStage::None, stop_deadline: None,
             link: Link::Idle, attempts: 0, pending: VecDeque::new(), outbox: VecDeque::new(), buffered: 0,
             loaded: Loaded::No, ended: false, playlist: Playlist::default(), snapshots: Vec::new(), next_request: 1,
         }
     }
 
-    pub fn started(&mut self, child: ChildHandle, options: &ProcessOptions) {
+    pub fn started(&mut self, child: ChildHandle, opening: Vec<Vec<u8>>, options: &ProcessOptions) {
+        self.opening = opening;
         match self.stop {
             // Only a Unix socket shows up as a file. Looking for a Windows pipe would use it up.
             StopStage::None => self.start_connecting(options, if cfg!(unix) { EAGER_ATTEMPTS } else { 0 }),
@@ -99,7 +103,7 @@ impl Run {
             message::encode(&[json!("observe_property"), json!(index + 1), json!(name)], None, options.max_message_bytes)
         });
         // In front of what queued up, so a file's first events are not missed.
-        let setup: Vec<_> = observe.chain([check]).flatten().collect();
+        let setup: Vec<_> = observe.chain([check]).flatten().chain(self.opening.iter().cloned()).collect();
         for line in setup.into_iter().rev() { self.pending.push_front(line); }
         self.flush_pending(options);
     }
@@ -204,6 +208,7 @@ impl Run {
                 self.loaded = Loaded::Assumed;
                 Some(BackendEvent::FileLoaded)
             }
+            Message::Reply { request: OPENED, .. } => { self.opening.clear(); None }
             Message::Reply { request, data } => {
                 let at = self.snapshots.iter().position(|snapshot| snapshot.outstanding.contains_key(&request))?;
                 let snapshot = &mut self.snapshots[at];

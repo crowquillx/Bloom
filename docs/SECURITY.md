@@ -86,6 +86,7 @@ Alternatively, use the "Sign Out" button in Bloom's settings, which deletes all 
 ## Privacy & Security
 
 - **No Logging**: Connection access, refresh, and profile tokens are never logged or written to disk outside the secure keychain by current config writes.
+- **Not on a command line**: The Rust app sends stream addresses and HTTP headers to external mpv over its private endpoint, and to the seek preview helper over stdin, because other users of the computer can read command lines.
 - **Encrypted at Rest**: Platform keychains encrypt credentials using OS-level encryption (e.g., user's login password on Linux, Windows Data Protection API on Windows).
 - **Automatic Cleanup**: Signing out deletes the credential from the keychain immediately. When the keyring refuses a change, the Rust app tries it again with the next change and when it quits; after that only the log says that an entry was left behind.
 

@@ -131,3 +131,63 @@ fn a_real_mpv_answers_the_runtime_probe_and_lists_devices() {
     backend.refresh_audio_devices();
     wait_for("the device list", || (*devices.lock().unwrap() > 0).then_some(()));
 }
+
+/// The command lines of the processes started with `mark` on theirs.
+#[cfg(target_os = "linux")]
+fn command_lines(mark: &str) -> Vec<String> {
+    let read = |entry: std::fs::DirEntry| std::fs::read(entry.path().join("cmdline")).ok();
+    let lines = std::fs::read_dir("/proc").unwrap().flatten().filter_map(read).map(|line| String::from_utf8_lossy(&line).into_owned());
+    lines.filter(|line| line.contains(mark)).collect()
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn credentials_reach_the_server_and_no_command_line() {
+    use std::io::{Read, Write};
+    use std::os::unix::fs::PermissionsExt;
+
+    let Some(executable) = mpv() else { return };
+    let dir = std::env::temp_dir().join(format!("bloom-real-mpv-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // Stands in for yt-dlp, which mpv runs when it cannot open an address.
+    let (downloader, asked) = (dir.join("yt-dlp"), dir.join("asked"));
+    std::fs::write(&downloader, format!("#!/bin/sh\necho \"$@\" >> '{}'\nexit 1\n", asked.display())).unwrap();
+    std::fs::set_permissions(&downloader, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/v.mkv?api_key=address-secret", server.local_addr().unwrap());
+    let requests: Arc<Mutex<Vec<String>>> = Arc::default();
+    let (seen, mark) = (requests.clone(), format!("--title=mark-{}", std::process::id()));
+    let (lines, wanted) = (Arc::new(Mutex::new(Vec::new())), mark.clone());
+    let found = lines.clone();
+    std::thread::spawn(move || for mut socket in server.incoming().flatten() {
+        let (mut request, mut chunk) = (Vec::new(), [0; 4096]);
+        while !request.windows(4).any(|end| end == b"\r\n\r\n") {
+            let Ok(count @ 1..) = socket.read(&mut chunk) else { break };
+            request.extend_from_slice(&chunk[..count]);
+        }
+        // mpv waits for the answer, so it is there to look at.
+        found.lock().unwrap().extend(command_lines(&wanted));
+        seen.lock().unwrap().push(String::from_utf8_lossy(&request).into_owned());
+        let _ = socket.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    });
+
+    let backend = ExternalMpvBackend::new(BackendOptions::default());
+    let ended: Arc<Mutex<Vec<EndFileReason>>> = Arc::default();
+    let target = ended.clone();
+    backend.events().subscribe(move |event| if let BackendEvent::PlaybackEnded { reason, .. } = event { target.lock().unwrap().push(*reason); }).forever();
+    let hook = format!("--script-opts-append=ytdl_hook-ytdl_path={}", downloader.display());
+    let extra = [mark.as_str(), &hook, "--http-header-fields-append=Authorization: Bearer header-secret, with a comma"];
+    backend.start(Launch { executable, args: args(&extra), url });
+    wait_for("the failure", || ended.lock().unwrap().contains(&EndFileReason::Error).then_some(()));
+    // It started idle, yet it does not stay.
+    wait_for("the end of mpv", || (!backend.is_running()).then_some(()));
+
+    let requests = requests.lock().unwrap();
+    assert!(requests[0].contains("api_key=address-secret") && requests[0].contains("Authorization: Bearer header-secret, with a comma"), "{requests:?}");
+    let lines = lines.lock().unwrap();
+    assert!(!lines.is_empty() && lines.iter().all(|line| !line.contains("secret")), "{lines:?}");
+    let asked = std::fs::read_to_string(&asked).unwrap_or_default();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(asked, "", "mpv ran a downloader");
+}

@@ -6,6 +6,7 @@
 
 mod endpoint;
 mod message;
+mod program;
 mod run;
 mod stream;
 
@@ -19,11 +20,11 @@ use std::time::{Duration, Instant};
 use bloom_rt::Signal;
 use serde_json::Value;
 
-use crate::args::strip_value_quotes;
 use crate::child::{ChildHandle, Placement};
 use crate::event::{BackendEvent, DiagnosticStage, EndFileReason, ErrorKind};
 use endpoint::Endpoints;
 use message::{Frame, Framer};
+use program::Program;
 use run::{Link, Run};
 use stream::IpcStream;
 
@@ -37,8 +38,7 @@ const FINAL_MESSAGES: Duration = Duration::from_millis(250);
 const MPV_BAD_START: i32 = 1;
 const MPV_UNPLAYABLE: i32 = 2;
 const MPV_PARTLY_UNPLAYABLE: i32 = 3;
-/// How often to look for the socket mpv creates. mpv opens a local file within milliseconds of
-/// that, and connecting later means missing what it says about it.
+/// How often to look for the socket mpv creates. Nothing plays before Bloom is connected.
 const SOCKET_POLL: Duration = Duration::from_millis(5);
 
 #[derive(Clone, Debug)]
@@ -138,14 +138,14 @@ struct State {
     ipc_path: Option<PathBuf>,
     sequence: u64,
     /// Replaces the current run once that ended.
-    queued: Option<Launch>,
+    queued: Option<Program>,
     run: Option<Run>,
     events: VecDeque<ProcessEvent>,
     counters: ProcessDiagnostics,
     closed: bool,
 }
 
-enum Step { Emit(ProcessEvent), Spawn(u64, Launch), Connect(u64, PathBuf), Wait(Option<Instant>), Exit }
+enum Step { Emit(ProcessEvent), Spawn(u64, Program), Connect(u64, PathBuf), Wait(Option<Instant>), Exit }
 
 impl Default for PlayerProcess {
     fn default() -> Self { Self::new(ProcessOptions::default()) }
@@ -170,17 +170,18 @@ impl PlayerProcess {
     pub fn events(&self) -> &Signal<ProcessEvent> { &self.0.events }
 
     /// Plays `launch`, replacing whatever runs now after it quit.
-    pub fn start(&self, mut launch: Launch) {
+    pub fn start(&self, launch: Launch) {
         let mut state = self.0.lock();
         if launch.executable.trim().is_empty() || launch.url.is_empty() {
             state.error(ErrorKind::Startup, "Cannot start mpv: executable or media URL is empty");
-        } else {
-            for arg in &mut launch.args { *arg = strip_value_quotes(arg); }
+        } else if let Some(program) = Program::new(launch, self.0.options.max_message_bytes) {
             if state.run.is_some() {
                 log::info!("Queueing replacement mpv playback after process exit");
                 state.begin_stop(&self.0.options);
             }
-            if state.run.is_some() { state.queued = Some(launch) } else { state.activate(launch) }
+            if state.run.is_some() { state.queued = Some(program) } else { state.activate(program) }
+        } else {
+            state.error(ErrorKind::Startup, "Cannot start mpv: the media URL or a header is too long");
         }
         self.0.changed.notify_all();
     }
@@ -270,15 +271,15 @@ impl State {
 
     fn current(&mut self, id: u64) -> Option<&mut Run> { self.run.as_mut().filter(|run| run.id == id) }
 
-    fn activate(&mut self, launch: Launch) {
+    fn activate(&mut self, program: Program) {
         self.sequence += 1;
-        self.run = Some(Run::new(self.sequence, launch));
+        self.run = Some(Run::new(self.sequence, program));
     }
 
     fn begin_stop(&mut self, options: &ProcessOptions) {
         let Some(run) = &mut self.run else { return };
         if run.stop != StopStage::None { return; }
-        if run.launch.is_some() {
+        if run.program.is_some() {
             // Nothing was started yet, so there is nothing to shut down.
             self.finish(None, false);
             return;
@@ -321,11 +322,11 @@ impl State {
             if let Some(event) = self.events.pop_front() { return Step::Emit(event); }
             let Some(run) = &mut self.run else {
                 match self.queued.take() {
-                    Some(launch) => { self.activate(launch); continue; }
+                    Some(program) => { self.activate(program); continue; }
                     None => return Step::Wait(None),
                 }
             };
-            if let Some(launch) = run.launch.take() { return Step::Spawn(run.id, launch); }
+            if let Some(program) = run.program.take() { return Step::Spawn(run.id, program); }
 
             let now = Instant::now();
             if let Some((status, drain_until)) = run.exit
@@ -397,7 +398,7 @@ impl Shared {
                         log::error!("A playback event handler panicked");
                     }
                 }
-                Step::Spawn(id, launch) => { drop(state); self.spawn(id, launch); }
+                Step::Spawn(id, program) => { drop(state); self.spawn(id, program); }
                 Step::Connect(id, path) => { drop(state); self.connect(id, &path); }
                 Step::Wait(None) => drop(self.changed.wait(state)),
                 Step::Wait(Some(at)) => {
@@ -408,7 +409,7 @@ impl Shared {
         }
     }
 
-    fn spawn(self: &Arc<Self>, id: u64, launch: Launch) {
+    fn spawn(self: &Arc<Self>, id: u64, program: Program) {
         let path = {
             let mut state = self.lock();
             if let Some(old) = &state.ipc_path { endpoint::remove(old); }
@@ -425,12 +426,12 @@ impl Shared {
         };
         let mut server = std::ffi::OsString::from("--input-ipc-server=");
         server.push(&path);
-        let mut command = Command::new(&launch.executable);
-        command.args(&launch.args).arg(server).arg(&launch.url);
+        let mut command = Command::new(&program.executable);
+        command.args(&program.args).arg(server);
         // Its output may name media URLs, so Bloom neither reads nor logs it.
         command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
 
-        log::info!("Starting external mpv process: {}", launch.executable);
+        log::info!("Starting external mpv process: {}", program.executable);
         let (started, owner) = (Instant::now(), Arc::downgrade(self));
         let child = ChildHandle::spawn(command, Placement::Plain, move |status| exited(&owner, id, status));
         let took = started.elapsed();
@@ -439,7 +440,7 @@ impl Shared {
         match child {
             Ok(child) => {
                 let Some(run) = state.current(id) else { child.kill(); return };
-                run.started(child, &self.options);
+                run.started(child, program.opening, &self.options);
                 state.counters.last_startup = Some(took);
                 state.events.push_back(ProcessEvent::Started(took));
                 state.emit(BackendEvent::Running(true));

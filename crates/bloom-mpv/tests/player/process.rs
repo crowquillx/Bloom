@@ -67,13 +67,13 @@ fn replacement_waits_for_finished_without_blocking() {
     let (process, log) = player(fast_options());
     process.start(fake(&[&log_arg], "first-media"));
     assert!(process.is_running());
-    wait_until("IPC connected", || log.count(is_connected) == 1);
+    wait_until("the first media was opened", || launches() == "first-media\n");
     let first_endpoint = process.ipc_path();
 
     assert_quick("replacement start", || process.start(fake(&[&log_arg], "second-media")));
     wait_until("the replacement connected", || log.count(is_connected) == 2);
     assert_eq!(log.count(is_finished), 1);
-    assert_eq!(launches(), "first-media\nsecond-media\n");
+    wait_until("the second media was opened", || launches() == "first-media\nsecond-media\n");
     assert_ne!(process.ipc_path(), first_endpoint);
     assert!(!first_endpoint.unwrap().exists());
     stop(&process, &log);
@@ -196,9 +196,13 @@ fn batched_ipc_messages_are_fully_drained() {
 }
 
 fn disconnected_ipc_reconnects_within_deadline() {
+    let dir = TempDir::new();
+    let path = dir.file("launches.log");
     let (process, log) = player(fast_options());
-    process.start(fake(&["--fake-disconnect-once"], "reconnect-media"));
+    // It hangs up without reading, so what opens the media has to be sent again.
+    process.start(fake(&["--fake-disconnect-once", &format!("--fake-log={}", path.display())], "reconnect-media"));
     wait_until("IPC reconnected", || log.count(is_connected) == 2);
+    wait_until("the media was opened", || std::fs::read_to_string(&path).is_ok_and(|text| text == "reconnect-media\n"));
     assert!(process.is_running());
     stop(&process, &log);
 }

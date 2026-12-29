@@ -192,6 +192,12 @@ external mpv processes from colliding. The Rust app runs once per user: another
 launch brings the first window forward and ends (`crates/bloom/src/alone.rs`).
 Profiles for trying things out (`--test-mode`, `BLOOM_PROFILE_DIR`) are exempt.
 
+Other users of the computer can read a process's command line, and stream addresses and HTTP
+headers carry credentials. The Rust app therefore starts external mpv idle (`--idle=once`) and sends
+both over the private endpoint once connected (`crates/bloom-mpv/src/process/program.rs`). It also
+turns mpv's `ytdl` off there: when a stream fails to open, mpv would run yt-dlp with the address on
+that command line. The Qt app still passes the address as an argument.
+
 When Linux embedded rendering fails, `PlayerController` keeps that backend
 alive until its asynchronous stopped signal arrives, then replaces it with the
 external-mpv backend on the next event-loop turn. Repeated render errors during
