@@ -355,3 +355,31 @@ fn a_seek_outlives_a_change_of_tracks() {
     assert_eq!(rig.mpv.named("seek"), [json!(["seek", 45.0, "absolute"])]);
     assert_eq!(rig.server.replans().len(), 1);
 }
+
+#[test]
+fn what_was_read_of_the_old_stream_says_nothing_about_the_new_one() {
+    let mut rig = watching_packaged(30_000, 100_000);
+    rig.at(10.0);
+    rig.emit(BackendEvent::CacheEnd(60.0));
+    rig.act(|player| player.seek(500.0));
+    rig.answer_replan(packaged(498_000, 500_000));
+    // mpv still has the old file.
+    rig.emit(BackendEvent::CacheEnd(61.0));
+    rig.act(|player| player.seek(520.0));
+    assert_eq!(rig.server.replans().iter().map(|replan| replan.position_ms).collect::<Vec<_>>(), [500_000, 520_000]);
+}
+
+#[test]
+fn a_seek_in_a_stream_that_was_replaced_can_be_refused() {
+    let mut rig = watching_packaged(30_000, 100_000);
+    rig.at(10.0);
+    rig.emit(BackendEvent::CacheEnd(60.0));
+    rig.act(|player| player.seek(500.0));
+    rig.act(|player| player.seek(60.0));
+    rig.answer_replan(packaged(498_000, 500_000));
+    rig.refuse_replan();
+    rig.emit(BackendEvent::FileLoaded);
+    rig.at(2.0);
+    rig.act(|player| player.seek_relative(10.0));
+    assert_eq!(rig.server.replans().last().map(|replan| replan.position_ms), Some(510_000));
+}

@@ -127,7 +127,8 @@ impl Controller {
             needs_reanchor: play.part().is_some_and(|part| part.descriptor.stream.seek_requires_reanchor),
             offset,
             start: play.part().map_or(0.0, Part::player_start),
-            position: play.at.0 - offset,
+            // A file mpv has yet to open starts there, whatever the old one said.
+            position: if self.replans.is_reloading() { play.part().map_or(0.0, Part::player_start) } else { play.at.0 - offset },
             cache_end: play.cache_end,
         };
         let target = match window.seek_to(seconds) {
@@ -298,7 +299,12 @@ impl Controller {
         if let Ok(audio) = part.descriptor.selected_audio_track_id.trim().parse() { part.audio = Some(audio); }
         let start = part.player_start().max(0.0);
         let still_asked = self.replans.queued.as_ref().is_some_and(|queued| queued.position.is_some());
-        if let Some(heading) = self.play.as_mut().and_then(|play| play.heading.as_mut()) { heading.needs_stream &= still_asked; }
+        if let Some(play) = &mut self.play {
+            // What was read of the old stream says nothing about this one.
+            play.cache_end = 0.0;
+            // Also a seek mpv made in the old stream now waits for one that has the place.
+            if let Some(heading) = &mut play.heading { heading.needs_stream = still_asked; }
+        }
         // mpv drops every subtitle file with the old stream; they are added again with the new.
         self.clear_external_subtitles(true);
         self.subtitles.pending_externals.clear();
@@ -336,7 +342,11 @@ impl Controller {
         let position = Some(queued.position.unwrap_or(position));
         if queued.audio.is_none() && queued.subtitle.is_none() {
             // The new stream may hold every place.
-            if let Some(to) = queued.position.filter(|_| self.part().is_some_and(|part| !part.descriptor.stream.seek_requires_reanchor)) { self.seek_to_source(to.0); return; }
+            if let Some(to) = queued.position.filter(|_| self.part().is_some_and(|part| !part.descriptor.stream.seek_requires_reanchor)) {
+                let needs_stream = self.seek_to_source(to.0);
+                if let Some(heading) = self.play.as_mut().and_then(|play| play.heading.as_mut()) { heading.needs_stream = needs_stream; }
+                return;
+            }
             self.request_replan(queued.is_seek, position);
             return;
         }

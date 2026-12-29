@@ -220,7 +220,7 @@ Rust tests are under `controller/tests/`, unless a path is given.
 | Theme songs, screensaver timing, countdown, quitting (new, C++ had none) | done | `../../{theme_song/tests,screensaver,up_next}.rs`, `endings.rs` |
 | Whole player with a real mpv (new) | done | `../../../tests/real_mpv.rs` |
 
-199 tests pass, and 3 with a real mpv. Without this variable those 3 say so and do nothing:
+201 tests pass, and 3 with a real mpv. Without this variable those 3 say so and do nothing:
 
 ```sh
 BLOOM_TEST_MPV="$(nix build --no-link --print-out-paths nixpkgs#mpv)/bin/mpv" \

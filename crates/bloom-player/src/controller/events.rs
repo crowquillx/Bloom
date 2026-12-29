@@ -140,6 +140,8 @@ impl Controller {
             BackendEvent::PlaybackEnded { reason, detail } => self.playback_ended(reason, &detail),
             BackendEvent::FileLoaded => self.replaced_file_loaded(),
             BackendEvent::CacheEnd(seconds) => {
+                // Still about the file that is being replaced.
+                if self.replans.is_reloading() { return; }
                 let Some(play) = &mut self.play else { return };
                 play.cache_end = seconds;
                 if seconds >= REMOTE_MOUNT_CACHE_SECONDS { self.finish_initial_cache(); }
