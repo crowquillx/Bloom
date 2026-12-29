@@ -1,10 +1,6 @@
 //! "Still watching?": asked after several episodes in a row that started by themselves.
 
-pub const DEFAULT_THRESHOLD: u32 = 3;
-/// 0 never asks.
-pub const THRESHOLD_CHOICES: [u32; 5] = [0, 2, 3, 4, 5];
-
-/// The nearest offered threshold.
+/// The nearest offered threshold: 2 to 5 episodes, and 0 never asks.
 pub fn normalize_threshold(threshold: i32) -> u32 {
     if threshold <= 0 {
         0

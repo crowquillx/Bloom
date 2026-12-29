@@ -16,6 +16,7 @@ use bloom_rt::{Executor, Observable, Signal};
 use url::Url;
 
 use crate::api::PlaybackApi;
+use crate::controller::position::TitlePosition;
 use crate::controller::previews::{Missing, SharedPreviews};
 use crate::controller::{Controller, Job, Queue, lock, tracks};
 pub use crate::controller::{Lane, PlayerOptions, Spawn};
@@ -83,7 +84,7 @@ impl Player {
             state: controller.published.clone(),
             events: controller.events.clone(),
             previews: controller.previews.shared.clone(),
-            backend: controller.shared_backend.clone(),
+            backend: controller.mpv.shared.clone(),
             api,
             config,
             track_preferences,
@@ -160,9 +161,9 @@ impl Player {
     pub fn stop(&self) { self.post(Controller::stop); }
     pub fn pause(&self) { self.post(|c| c.set_paused(true)); }
     pub fn resume(&self) { self.post(|c| c.set_paused(false)); }
-    pub fn toggle_pause(&self) { self.post(|c| c.command(&["cycle", "pause"])); }
+    pub fn toggle_pause(&self) { self.post(|c| c.mpv.command(&["cycle", "pause"])); }
     /// To a position of the title, in seconds.
-    pub fn seek(&self, seconds: f64) { self.post(move |c| c.seek(seconds)); }
+    pub fn seek(&self, seconds: f64) { self.post(move |c| c.seek(TitlePosition(seconds))); }
     pub fn seek_relative(&self, seconds: f64) { self.post(move |c| c.seek_relative(seconds)); }
     pub fn seek_to_chapter(&self, index: usize) { self.post(move |c| c.seek_to_chapter(index)); }
     pub fn previous_chapter(&self) { self.post(|c| c.change_chapter(-1)); }
@@ -179,9 +180,9 @@ impl Player {
 
     /// 0 to 200 percent.
     pub fn set_volume(&self, volume: i32) { self.post(move |c| c.set_volume(volume)); }
-    pub fn adjust_volume(&self, change: i32) { self.post(move |c| c.set_volume(c.volume + change)); }
+    pub fn adjust_volume(&self, change: i32) { self.post(move |c| c.set_volume(c.volume.level + change)); }
     pub fn set_muted(&self, muted: bool) { self.post(move |c| c.set_muted(muted)); }
-    pub fn toggle_mute(&self) { self.post(|c| c.set_muted(!c.muted)); }
+    pub fn toggle_mute(&self) { self.post(|c| c.set_muted(!c.volume.is_muted)); }
     pub fn set_audio_delay(&self, milliseconds: i32) { self.0.config.set_audio_delay(milliseconds); }
     /// `None` lets mpv choose.
     pub fn set_audio_track(&self, index: Option<i32>) { self.post(move |c| c.set_audio_track(index)); }
@@ -221,7 +222,7 @@ impl Player {
     /// One step larger or smaller per `steps`.
     pub fn adjust_subtitle_size(&self, steps: i32) { self.post(move |c| c.adjust_subtitle_size(steps)); }
     pub fn reset_subtitle_size(&self) { self.post(Controller::reset_subtitle_size); }
-    pub fn toggle_ass_override(&self) { self.post(|c| c.command(&["cycle-values", "sub-ass-override", "no", "yes"])); }
+    pub fn toggle_ass_override(&self) { self.post(|c| c.mpv.command(&["cycle-values", "sub-ass-override", "no", "yes"])); }
 
     /// How mpv would draw subtitles with `appearance`, and the profile whose options apply below.
     pub fn subtitle_preview(&self, appearance: &SubtitleAppearance) -> (Vec<MpvProperty>, String) {
@@ -247,7 +248,7 @@ impl Player {
 
     // --- Picture and mpv ---
 
-    pub fn toggle_deband(&self) { self.post(|c| c.command(&["cycle-values", "deband", "no", "yes"])); }
+    pub fn toggle_deband(&self) { self.post(|c| c.mpv.command(&["cycle-values", "deband", "no", "yes"])); }
     pub fn show_stats(&self) { self.post(|c| c.show_stats("display-stats")); }
     pub fn toggle_stats(&self) { self.post(|c| c.show_stats("display-stats-toggle")); }
     /// Page 0 to 9, as on the number keys, where 0 is the tenth.
@@ -259,7 +260,7 @@ impl Player {
     /// A key for mpv, by mpv's name for it.
     pub fn send_key(&self, key: impl Into<String>) {
         let key = key.into();
-        self.post(move |c| if c.state.is_running() && !key.is_empty() { c.command(&["keypress", &key]); });
+        self.post(move |c| if c.state().is_running() && !key.is_empty() { c.mpv.command(&["keypress", &key]); });
     }
 
     /// Where the picture goes.

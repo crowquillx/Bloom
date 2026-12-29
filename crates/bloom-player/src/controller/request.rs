@@ -14,11 +14,13 @@ use bloom_policy::sleep_timer::PlaybackStart;
 use bloom_policy::tracks::TrackOverride;
 use bloom_policy::versions::{VersionAffinity, VersionPreference, first_part_versions, select_version, version_options};
 
-use super::events::Event;
 use super::next::season_number;
+use super::phase::{Event, Failure};
+use super::position::{PartPosition, TitlePosition};
 use super::subtitles::SIDECAR_BASE;
 use super::tracks::{TrackOverrides, preferences_with_carry, resolve};
-use super::{Controller, Part, Play, Seasons, Timer};
+use super::title::{Part, Play, lay_out, part_at};
+use super::{Controller, Seasons, Timer};
 use crate::api::DescriptorRequest;
 use crate::state::{Overlay, PlaybackState, PlayerEvent, TrackOption};
 
@@ -46,6 +48,7 @@ pub struct PlaybackRequest {
     pub season_number: Option<i32>,
     /// Empty when unknown: it is looked up for the library's own mpv profile.
     pub library_id: String,
+    /// Within the title, over all its parts.
     pub start_ms: i64,
     pub overlay: Overlay,
     pub is_movie: bool,
@@ -106,9 +109,8 @@ pub(crate) struct Requests {
     pub failed: Option<PlaybackRequest>,
     libraries: HashMap<(String, String), String>,
     seasons: HashMap<(String, String), Seasons>,
-    /// The part whose session was asked for already.
-    asked_part: Option<(u64, usize)>,
-    part_retry: Option<Timer>,
+    /// Which version the viewer picks among, remembered for the next episode.
+    affinity: Option<VersionAffinity>,
 }
 
 /// The one request being prepared.
@@ -124,6 +126,8 @@ struct Pending {
     _deadline: Option<Timer>,
     asked_version: bool,
     parts: Vec<Part>,
+    /// The part it starts in, and where.
+    start: (usize, PartPosition),
     versions: Vec<bloom_policy::versions::VersionOption>,
     awaited_descriptors: usize,
 }
@@ -145,8 +149,8 @@ impl Controller {
         if !request.continues {
             // Anything else ends a running shuffle.
             if !request.is_shuffle { self.end_shuffle(); }
-            self.autoplay_chain = self.autoplay_chain.after_start(request.started_by_autoplay);
-            self.still_watching_prompt = false;
+            self.recovery.start_over();
+            self.next.started(request.started_by_autoplay);
             self.arm_sleep_timer_for(request.start);
         }
         // A series is never a season; a Silo card's parent falls back to it.
@@ -172,6 +176,7 @@ impl Controller {
             _deadline: None,
             asked_version: false,
             parts: Vec::new(),
+            start: Default::default(),
             versions: Vec::new(),
             awaited_descriptors: 0,
         });
@@ -245,15 +250,14 @@ impl Controller {
         let message = if message.is_empty() { NOT_STARTED } else { message };
         log::warn!(target: "bloom.playback", "Playback did not start: {message}");
         // What plays goes on.
-        if self.state.is_running() { return self.emit(PlayerEvent::Error { message: message.to_owned(), can_retry: false }); }
-        message.clone_into(&mut self.error);
-        self.error_is_recoverable = false;
+        if self.state().is_running() { return self.emit(PlayerEvent::Error { message: message.to_owned(), can_retry: false }); }
         self.requests.failed = Some(PlaybackRequest { continues: true, ..pending.request });
-        if self.state == PlaybackState::Idle {
+        if self.state() == PlaybackState::Idle {
             // Nothing takes the display over from the title before.
             self.restore_parked_display();
-            self.process(Event::ErrorOccurred);
+            self.process_with(Event::ErrorOccurred, Failure { message: message.to_owned(), is_recoverable: false });
         } else {
+            self.phase.set_error(message);
             self.announce_error();
         }
     }
@@ -265,8 +269,9 @@ impl Controller {
         let series = pending.request.series_id.clone();
         if !pending.request.library_id.is_empty() || series.is_empty() { return; }
         let key = (pending.connection.clone(), series.clone());
-        let known = if series == self.play.series_id && !self.play.library_id.is_empty() {
-            Some(self.play.library_id.clone())
+        let playing = self.play.as_ref().filter(|play| play.series_id == series && !play.library_id.is_empty());
+        let known = if let Some(play) = playing {
+            Some(play.library_id.clone())
         } else {
             let ended = self.next.ended().filter(|ended| ended.series == series && !ended.library.is_empty());
             ended.map(|ended| ended.library.clone()).or_else(|| self.requests.libraries.get(&key).cloned())
@@ -380,29 +385,30 @@ impl Controller {
         let Some(pending) = self.pending(id) else { return };
         let (request, info) = (pending.request.clone(), pending.infos.get(&pending.request.item_id).cloned().unwrap_or_default());
         let versions = first_part_versions(&info.media_sources);
-        let last = self.affinity.as_ref().filter(|_| request.same_version_as_last);
+        let last = self.requests.affinity.as_ref().filter(|_| request.same_version_as_last);
         let Some(source) = select_version(&versions, Some(&request.media_source_id), last, self.version_preference()).cloned() else { return self.fail_request(id, NO_SOURCES) };
-        self.affinity = Some(VersionAffinity::of(&source));
-        let parts = self.parts_of(id, &request, &info, &source);
+        self.requests.affinity = Some(VersionAffinity::of(&source));
+        let mut parts = self.parts_of(id, &request, &info, &source);
         if parts.is_empty() { return self.fail_request(id, NO_SOURCES); }
         // Another version starts at the first part, so a title in several would lose its place.
         let options = if parts.len() > 1 { Vec::new() } else { version_options(&versions, &source.id) };
         // The next title's name, while it loads.
-        self.play.overlay = Arc::new(request.overlay.clone());
+        self.overlay = Arc::new(request.overlay.clone());
 
+        lay_out(&mut parts);
+        let title_start = TitlePosition::from_ms(request.start_ms);
+        let (first, within) = part_at(&parts, title_start).unwrap_or((0, PartPosition(title_start.0)));
+        // The parts before it are asked for when the viewer goes back to them.
         let expires = self.api.queued_sessions_expire();
         let mut calls = Vec::new();
-        for (index, part) in parts.iter().enumerate() {
-            if index > 0 && expires { break; }
-            let start_position_ms = if index == 0 { request.start_ms } else { 0 };
-            calls.push((index, part.descriptor_request(start_position_ms)));
+        for (index, part) in parts.iter_mut().enumerate() {
+            part.is_deferred = index < first || (index > first && expires);
+            if !part.is_deferred { calls.push((index, part.descriptor_request(if index == first { within } else { PartPosition::default() }))); }
         }
-        let count = calls.len();
         let Some(pending) = self.pending(id) else { return };
         pending.versions = options;
-        pending.awaited_descriptors = count;
-        pending.parts = parts;
-        for part in pending.parts.iter_mut().skip(count) { part.is_deferred = true; }
+        pending.awaited_descriptors = calls.len();
+        (pending.parts, pending.start) = (parts, (first, within));
         for (index, call) in calls {
             self.ask(move |api| api.descriptor(&call), move |c, descriptor| c.stream_answered(id, index, descriptor));
         }
@@ -447,7 +453,7 @@ impl Controller {
         for (item, info) in more {
             let sources: Vec<_> = info.media_sources.iter().collect();
             // The same version as the first part, if the names tell.
-            let source = select_version(&sources, Some(&first.id), self.affinity.as_ref(), self.version_preference());
+            let source = select_version(&sources, Some(&first.id), self.requests.affinity.as_ref(), self.version_preference());
             if let Some(source) = source { parts.push(self.part_of(&item, source, &info, &preferences, request.tracks)); }
         }
         parts
@@ -473,19 +479,14 @@ impl Controller {
 
     fn play_parts(&mut self, pending: Pending) {
         self.attempt += 1;
-        self.play.report_on_next_position = false;
         self.clear_pending_autoplay();
         self.next.clear_prefetch();
         self.replace_playback(Box::new(move |c| c.begin_title(pending)));
     }
 
-    fn begin_title(&mut self, Pending { request, mut parts, versions, .. }: Pending) {
-        let mut offset_ms = 0;
-        for part in &mut parts {
-            part.offset_ms = offset_ms;
-            offset_ms += part.duration_ms;
-        }
-        let mut play = Play {
+    fn begin_title(&mut self, Pending { request, mut parts, start: (first, within), versions, .. }: Pending) {
+        let length_ms = lay_out(&mut parts);
+        let play = Play {
             item_id: request.item_id,
             series_id: request.series_id,
             season_id: request.season_id,
@@ -493,47 +494,52 @@ impl Controller {
             is_movie: request.is_movie,
             content: request.content,
             is_shuffle: request.is_shuffle,
-            overlay: Arc::new(request.overlay),
-            url: parts.first().and_then(|part| part.descriptor.stream.url.as_ref()).map(ToString::to_string).unwrap_or_default(),
-            duration: offset_ms as f64 / 1000.0,
+            url: parts.get(first).and_then(|part| part.descriptor.stream.url.as_ref()).map(ToString::to_string).unwrap_or_default(),
+            duration: TitlePosition::from_ms(length_ms).0,
             parts,
-            start_ms: request.start_ms,
-            queued_seek: (request.start_ms > 0).then_some(request.start_ms as f64 / 1000.0),
+            active: first,
+            playlist_offset: first,
             versions: Arc::new(versions),
             carry_season_id: request.carry_season_id,
             resume_floor_ms: if request.is_shuffle { request.resume_floor_ms } else { 0 },
             ..Play::default()
         };
-        play.append_urls = play.later_urls();
-        self.play = play;
-        self.terminal.stop_reported = false;
-        self.requests.asked_part = None;
-        if self.play.content.saves_subtitle_delay() && let Some((kind, id)) = self.preference_scope() {
+        let start = play.in_title(within);
+        self.overlay = Arc::new(request.overlay);
+        self.play = Some(play);
+        if request.content.saves_subtitle_delay() && let Some((kind, id)) = self.preference_scope() {
             let saved = self.track_preferences.get(kind, &id);
-            self.play.subtitle_delay_ms = saved.subtitle_delay_ms;
-            self.play.delay_overrides = saved.delay_overrides().iter().map(|entry| (entry.sync_key.clone(), entry.delay_ms)).collect();
+            if let Some(play) = &mut self.play {
+                play.subtitle_delay_ms = saved.subtitle_delay_ms;
+                play.delay_overrides = saved.delay_overrides().iter().map(|entry| (entry.sync_key.clone(), entry.delay_ms)).collect();
+            }
         }
         // A display still in the last title's mode stays there until this one has its own.
         self.hold_display();
         self.load_neighbours();
         self.request_chapters();
-        self.activate_part(0);
+        self.activate_part(first);
         self.process(Event::Play);
+        if within > PartPosition::default() { self.seek(start); }
         // Only a start that got nowhere left something here.
         self.restore_parked_display();
     }
 
     /// Makes a part the playing one: its tracks, subtitles, segments and previews.
-    fn activate_part(&mut self, index: usize) {
-        self.play.active = index;
-        self.play.part_position = 0.0;
-        self.play.cache_end = 0.0;
-        self.play.skip = Default::default();
-        self.play.segments = Default::default();
+    pub fn activate_part(&mut self, index: usize) {
+        let Some(play) = &mut self.play else { return };
+        play.active = index;
+        play.activation += 1;
+        (play.at, play.approach, play.cache_end) = (PartPosition::default(), None, 0.0);
+        (play.asked_next_part, play.part_retry) = (false, None);
+        (play.skip, play.segments) = Default::default();
+        // Answers about the part before are dropped, and with them the picks they would confirm.
+        self.replans.forget_part();
+        self.drop_held_picks();
         // mpv numbers another file's subtitles anew.
         self.clear_external_subtitles(false);
         self.plan_for_new_track();
-        if self.backend.is_running() { self.apply_audio_plan(); }
+        if self.mpv.is_running() { self.apply_audio_plan(); }
         self.queue_external_subtitles();
         self.request_segments();
         self.request_previews();
@@ -544,55 +550,53 @@ impl Controller {
     /// mpv went on in its playlist.
     pub fn playlist_position_changed(&mut self, position: i64) {
         // While the stream is replaced the playlist is, too.
-        if self.replans.awaiting_reload { return; }
-        let Ok(index) = usize::try_from(position) else { return };
-        let index = index + self.play.playlist_offset;
-        if index >= self.play.parts.len() || index == self.play.active { return; }
+        if self.replans.is_reloading() { return; }
+        let (Ok(index), Some(play)) = (usize::try_from(position), &self.play) else { return };
+        let index = index + play.playlist_offset;
+        if index >= play.parts.len() || index == play.active { return; }
         self.report_part_end();
         self.activate_part(index);
-        self.play.position = self.play.part_offset();
-        if self.state.has_started() { self.report_start(); }
+        if self.state().has_started() { self.report_start(); }
         self.request_deferred_part();
     }
 
     /// Opens the next part's session shortly before it plays.
     pub fn request_deferred_part(&mut self) {
-        let index = self.play.active + 1;
-        let Some(part) = self.play.parts.get(index).filter(|part| part.is_deferred) else { return };
-        let attempt = self.attempt;
-        if self.requests.asked_part == Some((attempt, index)) { return; }
-        let duration = self.play.part().map_or(0, |part| part.duration_ms) as f64 / 1000.0;
-        if duration > 0.0 && duration - self.play.part_position > DEFERRED_PART_LEAD { return; }
-        let call = DescriptorRequest { play_session_id: String::new(), ..part.descriptor_request(0) };
-        self.requests.asked_part = Some((attempt, index));
-        self.ask(move |api| api.descriptor(&call), move |c, descriptor| {
-            if c.attempt != attempt || c.requests.asked_part != Some((attempt, index)) { return; }
+        let Some(play) = self.play.as_mut().filter(|play| !play.asked_next_part) else { return };
+        let index = play.active + 1;
+        let Some(part) = play.parts.get(index).filter(|part| part.is_deferred) else { return };
+        let length = play.part().map_or(0.0, |part| PartPosition::from_ms(part.duration_ms).0);
+        if length > 0.0 && length - play.at.0 > DEFERRED_PART_LEAD { return; }
+        let call = DescriptorRequest { play_session_id: String::new(), ..part.descriptor_request(PartPosition::default()) };
+        play.asked_next_part = true;
+        self.ask_about(self.active_part(), move |api| api.descriptor(&call), move |c, descriptor| {
             let Some(descriptor) = descriptor.ok().filter(|descriptor| descriptor.stream.is_valid()) else {
-                c.requests.part_retry = Some(c.after(PART_RETRY, |c| c.requests.asked_part = None));
+                let retry = c.after(PART_RETRY, |c| if let Some(play) = &mut c.play { play.asked_next_part = false; });
+                if let Some(play) = &mut c.play { play.part_retry = Some(retry); }
                 return;
             };
-            let Some(part) = c.play.parts.get_mut(index).filter(|part| part.is_deferred) else { return };
+            let Some(play) = &mut c.play else { return };
+            let Some(part) = play.parts.get_mut(index).filter(|part| part.is_deferred) else { return };
             part.use_descriptor(descriptor);
             part.is_deferred = false;
-            if let Some(url) = &part.descriptor.stream.url { c.backend.append(&[url.to_string()]); }
+            lay_out(&mut play.parts);
+            // While mpv replaces its file, the later parts are added once it has.
+            if !c.replans.is_reloading() { c.mpv.append(&play.later_urls()); }
         });
     }
 
     // --- Going on with the same title ---
 
-    /// The playing title at its current position, as a new request.
+    /// The playing title from where it is, as a new request.
     pub fn continuing_request(&self) -> Option<PlaybackRequest> {
-        let play = &self.play;
-        if play.item_id.is_empty() { return None; }
-        // Before the first picture, where it was going to start.
-        let position = if play.position > 0.0 { play.part_position } else { play.queued_seek.unwrap_or(play.start_ms as f64 / 1000.0) };
+        let play = self.play.as_ref()?;
         Some(PlaybackRequest {
             item_id: play.item_id.clone(),
             series_id: play.series_id.clone(),
             season_id: play.season_id.clone(),
             library_id: play.library_id.clone(),
-            start_ms: (position * 1000.0).round().max(0.0) as i64,
-            overlay: (*play.overlay).clone(),
+            start_ms: self.place().ms(),
+            overlay: (*self.overlay).clone(),
             is_movie: play.is_movie,
             content: play.content,
             tracks: TrackOverrides {
@@ -611,15 +615,10 @@ impl Controller {
 
     /// Plays another version of the title from the same position.
     pub fn switch_version(&mut self, source_id: &str) {
-        if !self.is_active() || !self.play.versions.iter().any(|version| version.id == source_id && !version.selected) { return; }
-        let position = match self.state {
-            PlaybackState::Loading | PlaybackState::Buffering if self.play.queued_seek.is_some() => self.play.queued_seek.unwrap_or_default(),
-            PlaybackState::Loading if self.play.position <= 0.0 => self.play.start_ms as f64 / 1000.0,
-            _ => self.play.position,
-        };
+        let is_offered = self.play.as_ref().is_some_and(|play| play.versions.iter().any(|version| version.id == source_id && !version.selected));
+        if !self.is_active() || !is_offered { return; }
         let Some(request) = self.continuing_request() else { return };
         self.request_playback(PlaybackRequest {
-            start_ms: (position * 1000.0).round().max(0.0) as i64,
             media_source_id: source_id.to_owned(),
             // Track numbers belong to one file: the saved choices find them in the other.
             tracks: TrackOverrides::default(),
@@ -629,20 +628,12 @@ impl Controller {
     }
 }
 
-impl Play {
-    /// The parts after the active one, up to the first that has no session yet: mpv's playlist
-    /// must have the same order.
-    pub fn later_urls(&self) -> Vec<String> {
-        self.parts.iter().skip(self.active + 1).map_while(|part| (!part.is_deferred).then_some(part.descriptor.stream.url.as_ref()?).map(ToString::to_string)).collect()
-    }
-}
-
 impl Part {
-    fn descriptor_request(&self, start_position_ms: i64) -> DescriptorRequest {
+    pub fn descriptor_request(&self, start: PartPosition) -> DescriptorRequest {
         DescriptorRequest {
             item_id: self.item_id.clone(),
             source: self.source.clone(),
-            selection: PlaybackSelection { audio_track: self.audio, subtitle_track: self.subtitle, start_position_ms },
+            selection: PlaybackSelection { audio_track: self.audio, subtitle_track: self.subtitle, start_position_ms: start.ms() },
             play_session_id: self.descriptor.playback_session_id.clone(),
         }
     }

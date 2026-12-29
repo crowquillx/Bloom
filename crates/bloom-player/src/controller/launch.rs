@@ -4,13 +4,13 @@ use std::time::Duration;
 
 use bloom_config::config::{DolbyVisionFallback, HdrOutputMode, StartupBufferingMode};
 use bloom_models::MediaSource;
-use bloom_mpv::{DisplayClaim, DisplaySettings, LINUX_LIBMPV, Launch, WINDOWS_LIBMPV};
+use bloom_mpv::{DisplayClaim, DisplaySettings, WINDOWS_LIBMPV};
 use bloom_policy::dolby_vision::{DolbyVisionSource, FelCapability, FormatFilterSupport, stripping_filter_args, with_dolby_vision_filter};
 use bloom_policy::frame_rate::{display_sync_args, frame_rate};
 use bloom_policy::hdr::{HdrInput, HdrKind, HdrOutput};
 use bloom_policy::{audio as audio_policy, subtitle_style};
 
-use super::{Controller, lock};
+use super::Controller;
 use crate::state::PlaybackState;
 
 /// How much a slow mount gets to read before the picture starts.
@@ -35,7 +35,7 @@ fn send_hdr_unasked(args: &mut Vec<String>) {
 
 impl Controller {
     fn picture(&self) -> Picture {
-        let Some(part) = self.play.part() else { return Picture::default() };
+        let Some(part) = self.part() else { return Picture::default() };
         let (kind, convert_to_sdr) = (HdrKind::of(&part.source), self.config.dolby_vision_fallback() == DolbyVisionFallback::ToneMapUnsupported);
         Picture { frame_rate: frame_rate(&part.source), is_hdr: kind.is_hdr(), must_tone_map: kind.must_tone_map(convert_to_sdr) }
     }
@@ -45,7 +45,7 @@ impl Controller {
             content_is_hdr: picture.is_hdr,
             // The embedded Linux player draws SDR frames into Bloom's window. HDR on the display would
             // only make them wrong.
-            content_must_tone_map: picture.must_tone_map || self.backend.name() == LINUX_LIBMPV,
+            content_must_tone_map: picture.must_tone_map || self.mpv.is_embedded_on_linux(),
             hdr_enabled: self.config.hdr_enabled(),
             output_tone_maps: self.config.hdr_output_mode() == HdrOutputMode::ToneMapToSdr,
         }
@@ -81,7 +81,7 @@ impl Controller {
     }
 
     fn match_refresh_rate(&mut self, picture: Picture) {
-        if self.state != PlaybackState::Loading || self.play.url.is_empty() { return; }
+        if self.state() != PlaybackState::Loading { return; }
         if let Some(rate) = picture.frame_rate.filter(|_| self.config.framerate_matching_enabled()) {
             self.display_work(move |display| display.set_refresh_rate(rate), move |c, result| {
                 let Ok(switch) = result else { return c.start_mpv(Vec::new()) };
@@ -102,18 +102,19 @@ impl Controller {
     }
 
     pub fn uses_remote_mount_buffering(&self) -> bool {
-        self.config.startup_buffering_mode_for(&self.play.library_id) == StartupBufferingMode::RemoteMount
+        self.play.as_ref().is_some_and(|play| self.config.startup_buffering_mode_for(&play.library_id) == StartupBufferingMode::RemoteMount)
     }
 
     fn start_mpv(&mut self, display_sync: Vec<String>) {
-        if self.state != PlaybackState::Loading || self.play.url.is_empty() || self.mpv_runs { return; }
+        if self.state() != PlaybackState::Loading || self.mpv.runs { return; }
+        let Some(play) = &self.play else { return };
+        let (url, profile) = (play.url.clone(), self.config.mpv_profile_for(&play.library_id, &play.series_id));
         self.restore.display_sync.clone_from(&display_sync);
         let picture = self.picture();
-        let profile = self.config.mpv_profile_for(&self.play.library_id, &self.play.series_id);
         log::info!(target: "bloom.playback", "Starting mpv with profile \"{profile}\", HDR {:?}", self.hdr_output(picture));
 
         let mut args = self.config.mpv_base_args();
-        let is_windows_embedded = self.backend.name() == WINDOWS_LIBMPV;
+        let is_windows_embedded = self.mpv.name() == WINDOWS_LIBMPV;
         if is_windows_embedded {
             // That build reads HTTP through libcurl, which gives up on a dropped transfer soon.
             // FFmpeg's client keeps reconnecting.
@@ -135,8 +136,9 @@ impl Controller {
         self.subtitles.applied_appearance = subtitle_style::mpv_properties(&appearance, &args);
         args.extend(subtitle_style::mpv_arguments(&appearance));
 
-        self.play.waits_for_initial_cache = self.uses_remote_mount_buffering();
-        if self.play.waits_for_initial_cache {
+        let reads_ahead = self.uses_remote_mount_buffering();
+        if let Some(play) = &mut self.play { play.waits_for_initial_cache = reads_ahead; }
+        if reads_ahead {
             args.extend([
                 "--pause=yes".to_owned(),
                 "--cache=yes".into(),
@@ -155,7 +157,7 @@ impl Controller {
             // The film belongs on the screen that was switched for it.
             args.push(format!("--fs-screen-name={screen}"));
         }
-        if self.backend.name() == LINUX_LIBMPV {
+        if self.mpv.is_embedded_on_linux() {
             // Options of an external player would break rendering into Bloom's window.
             args = bloom_mpv::args::filter_managed(&args).0;
         }
@@ -163,7 +165,7 @@ impl Controller {
         args.extend(audio_policy::mpv_arguments(&self.audio.plan));
         // Last of the filters: a later `--vf=` would drop it.
         args = self.with_dolby_vision_args(args, picture);
-        let part = self.play.part();
+        let part = self.part();
         if part.is_some_and(|part| !part.carries_source_tracks()) {
             // FFmpeg opens a growing HLS playlist near its live edge.
             args.push("--demuxer-lavf-o-append=live_start_index=0".into());
@@ -173,15 +175,14 @@ impl Controller {
         if let Some(part) = part {
             args.extend(part.descriptor.stream.headers.iter().map(|(name, value)| format!("--http-header-fields-append={name}: {value}")));
         }
-        self.mpv_runs = true;
-        self.backend.start(Launch { executable: self.mpv.clone(), args, url: self.play.url.clone() });
+        self.mpv.start(args, url);
     }
 
     fn with_dolby_vision_args(&self, args: Vec<String>, picture: Picture) -> Vec<String> {
-        let source = self.play.part().map(|part| part.source.clone()).unwrap_or_default();
+        let source = self.part().map(|part| part.source.clone()).unwrap_or_default();
         let kind = if source == MediaSource::default() && picture.is_hdr { HdrKind::Hdr } else { HdrKind::of(&source) };
-        let renderer = self.backend.renderer_kind(&args);
-        let runtime = self.backend.runtime_info();
+        let renderer = self.mpv.backend().renderer_kind(&args);
+        let runtime = self.mpv.backend().runtime_info();
         let args = with_dolby_vision_filter(args, kind, runtime.format_filter);
         let Some(source) = DolbyVisionSource::of(&source) else { return args };
         let capability = FelCapability::evaluate(&runtime.for_policy(), renderer);
@@ -192,37 +193,28 @@ impl Controller {
     }
 
     pub fn log_runtime(&mut self) {
-        let runtime = self.backend.runtime_info();
+        let runtime = self.mpv.backend().runtime_info();
         if runtime.format_filter == FormatFilterSupport::Unknown { return; }
         let args = self.config.mpv_args_for_profile(&self.config.default_mpv_profile(), true, false);
-        let capability = FelCapability::evaluate(&runtime.for_policy(), self.backend.renderer_kind(&args));
+        let capability = FelCapability::evaluate(&runtime.for_policy(), self.mpv.backend().renderer_kind(&args));
         log::info!(target: "bloom.playback", "mpv {}: {}", runtime.mpv_version.as_deref().unwrap_or("of unknown version"), capability.summary());
     }
 
     // --- When the embedded player cannot draw ---
 
     /// Swaps the embedded Linux backend for external mpv, once. True when that is under way.
-    pub fn replace_backend(&mut self) -> bool {
-        if self.replacing_backend { return true; }
-        if self.backend.name() != LINUX_LIBMPV || std::mem::replace(&mut self.tried_replacing_backend, true) { return false; }
-        log::warn!(target: "bloom.playback", "The embedded player cannot draw here, using external mpv");
-        self.replacing_backend = true;
-        if self.mpv_runs { self.backend.stop(); } else { self.replace_backend_later(); }
+    pub fn swap_backend(&mut self) -> bool {
+        if self.mpv.is_being_swapped() { return true; }
+        if !self.mpv.begin_swap() { return false; }
+        if self.mpv.runs { self.mpv.stop(); } else { self.swap_backend_later(); }
         true
     }
 
-    pub fn replace_backend_later(&self) {
+    pub fn swap_backend_later(&self) {
         self.later(|c| {
-            if !c.replacing_backend { return; }
-            c.replacing_backend = false;
-            c.backend_events = None;
-            c.backend = (c.external_backend)();
-            *lock(&c.shared_backend) = c.backend.clone();
-            c.connect_backend();
-            if c.state == PlaybackState::Loading && !c.play.url.is_empty() {
-                let sync = c.restore.display_sync.clone();
-                c.start_mpv(sync);
-            }
+            if !c.mpv.finish_swap() || c.state() != PlaybackState::Loading { return; }
+            let sync = c.restore.display_sync.clone();
+            c.start_mpv(sync);
         });
     }
 }

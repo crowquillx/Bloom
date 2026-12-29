@@ -11,7 +11,8 @@ use bloom_mpv::seek_preview::{INTERVAL, LocalSeekPreview, SeekPreviewEvent};
 use bloom_mpv::trickplay::{TrickplayError, TrickplayFrames, TrickplayProcessor};
 use bloom_policy::hdr::HdrKind;
 
-use super::{Controller, Lane, Play, Timer, lock};
+use super::title::Play;
+use super::{Controller, Lane, Timer, lock};
 
 /// Starting or seeking needs the whole connection for a moment.
 const SETTLE: Duration = Duration::from_secs(5);
@@ -136,12 +137,11 @@ impl Controller {
     /// Looks for the active part's frames: the server's first.
     pub fn request_previews(&mut self) {
         self.clear_previews();
-        let Some(part) = self.play.part() else { return };
-        if !self.config.server_trickplay_enabled() || !enabled_on(self.backend.name()) { return self.use_local_previews(); }
-        let (item, source, attempt) = (part.item_id.clone(), part.source.id.clone(), self.attempt);
-        self.ask({ let (item, source) = (item.clone(), source.clone()); move |api| api.trickplay_info(&item, &source) }, move |c, info| {
-            if c.attempt != attempt || c.play.part_item_id() != item || c.terminal.is_active() { return; }
-            c.load_trickplay(item, source, &info.unwrap_or_default());
+        let Some(part) = self.part() else { return };
+        if !self.config.server_trickplay_enabled() || !enabled_on(self.mpv.name()) { return self.use_local_previews(); }
+        let (item, source) = (part.item_id.clone(), part.source.id.clone());
+        self.ask_about(self.active_part(), { let (item, source) = (item.clone(), source.clone()); move |api| api.trickplay_info(&item, &source) }, move |c, info| {
+            if !c.terminal.is_ending() { c.load_trickplay(item, source, &info.unwrap_or_default()); }
         });
     }
 
@@ -149,13 +149,12 @@ impl Controller {
         // A small image is enough above the scrubber, and quick to load.
         let wanted = info.range(..=PREFERRED_WIDTH).next_back().or_else(|| info.iter().next()).map(|(_, info)| *info);
         let Some(info) = wanted.filter(|info| info.interval > 0 && info.thumbnail_count > 0 && info.width > 0 && info.height > 0) else { return self.use_local_previews() };
-        let (trickplay, api, attempt) = (self.previews.trickplay.clone(), self.api.clone(), self.attempt);
-        let id = item.clone();
+        let (trickplay, api, subject) = (self.previews.trickplay.clone(), self.api.clone(), self.active_part());
         self.work(
             Lane::Previews,
-            move || trickplay.process(&id, &info, |tile| api.trickplay_tile(&id, &source, &info, tile).map_err(|error| error.user_message)),
+            move || trickplay.process(&item, &info, |tile| api.trickplay_tile(&item, &source, &info, tile).map_err(|error| error.user_message)),
             move |c, result| {
-                if c.attempt != attempt || c.play.part_item_id() != item || c.terminal.is_active() { return; }
+                if !c.still_plays(subject) || c.terminal.is_ending() { return; }
                 match result {
                     Ok(frames) if frames.count > 0 && frames.interval_ms > 0 => c.previews.set_source(Source::Server(frames)),
                     Err(TrickplayError::Superseded) => {}
@@ -171,12 +170,12 @@ impl Controller {
 
     fn use_local_previews(&mut self) {
         self.previews.set_source(Source::None);
-        let Some(part) = self.play.part() else { return };
+        let Some(part) = self.part() else { return };
         let kind = HdrKind::of(&part.source);
         // The helper cannot turn that kind of Dolby Vision into normal colours.
         if !self.config.local_seek_previews_enabled() || kind == HdrKind::DolbyVisionUnsupported { return; }
         self.previews.local.set_source(&part.descriptor, kind.is_hdr());
-        if enabled_on(self.backend.name()) && self.previews.local.is_available() { self.previews.set_source(Source::Local(self.previews.local.clone())); }
+        if enabled_on(self.mpv.name()) && self.previews.local.is_available() { self.previews.set_source(Source::Local(self.previews.local.clone())); }
     }
 
     pub fn clear_previews(&mut self) {
@@ -187,7 +186,7 @@ impl Controller {
 
     /// The server gave the same file another address.
     pub fn update_preview_stream(&self) {
-        if let Some(part) = self.play.part() { self.previews.local.update_stream(&part.descriptor.stream); }
+        if let Some(part) = self.part() { self.previews.local.update_stream(&part.descriptor.stream); }
     }
 
     pub fn seek_preview_event(&mut self, event: SeekPreviewEvent) {
@@ -202,13 +201,13 @@ impl Controller {
 
     /// Bloom's own frames read the stream too, so they wait while playback needs all of it.
     pub fn update_preview_suspension(&mut self) {
-        if !self.state.has_started() {
+        if !self.state().has_started() {
             self.previews.resume_timer = None;
             self.previews.local.set_suspended(true);
         } else if self.previews.local.is_suspended() && self.previews.resume_timer.is_none() {
             self.previews.resume_timer = Some(self.after(SETTLE, |c| {
                 c.previews.resume_timer = None;
-                if c.state.has_started() { c.previews.local.set_suspended(false); }
+                if c.state().has_started() { c.previews.local.set_suspended(false); }
             }));
         }
     }

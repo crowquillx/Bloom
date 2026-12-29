@@ -1,81 +1,93 @@
 //! Intros, credits and chapters.
+//!
+//! A file's segments are on its own clock, the chapters on the title's.
 
 use std::sync::Arc;
 
 use bloom_models::{Chapter, MediaSegment};
+use bloom_policy::segments::AutoSkip;
 
 use super::Controller;
-use crate::state::PlaybackChapter;
+use super::position::{PartPosition, TitlePosition};
+use crate::state::{PlaybackChapter, PlaybackState};
 
 impl Controller {
     /// Asks for the parts of the active file that can be skipped.
     pub fn request_segments(&mut self) {
-        let (item, attempt) = (self.play.part_item_id().to_owned(), self.attempt);
-        let source = self.play.part().map(|part| part.source.id.clone()).unwrap_or_default();
-        let (queue, same) = (self.queue.clone(), move |c: &Self, item: &str| c.attempt == attempt && c.play.part_item_id() == item);
-        let call = {
-            let item = item.clone();
-            move |api: &dyn crate::api::PlaybackApi| api.media_segments(&item, &source, &|early| {
-                let item = item.clone();
-                queue.post(move |c| if same(c, &item) { c.set_segments(early); });
-            })
-        };
-        self.ask(call, move |c, segments| {
-            if !same(c, &item) { return; }
-            match segments {
-                Ok(segments) => c.set_segments(segments),
-                Err(error) => log::info!(target: "bloom.playback", "No media segments: {}", error.user_message),
-            }
+        let Some(part) = self.part() else { return };
+        let (item, source) = (part.item_id.clone(), part.source.id.clone());
+        let (queue, subject) = (self.queue.clone(), self.active_part());
+        let call = move |api: &dyn crate::api::PlaybackApi| api.media_segments(&item, &source, &|early| {
+            queue.post(move |c| if c.still_plays(subject) { c.set_segments(early); });
+        });
+        self.ask_about(subject, call, |c, segments| match segments {
+            Ok(segments) => c.set_segments(segments),
+            Err(error) => log::info!(target: "bloom.playback", "No media segments: {}", error.user_message),
         });
     }
 
+    fn auto_skip(&self) -> AutoSkip {
+        // Only while it plays: a paused seek into an intro stays there.
+        let allowed = !matches!(self.state(), PlaybackState::Paused | PlaybackState::Idle | PlaybackState::Error);
+        AutoSkip { intro: allowed && self.config.auto_skip_intro(), outro: allowed && self.config.auto_skip_outro() }
+    }
+
+    /// Where the viewer is in the part's file. On the way to a resume point that is there already:
+    /// an intro at the beginning of the file has nothing to do with it.
+    fn place_in_part(&self) -> i64 { self.play.as_ref().map_or(0, |play| self.place().moved(-play.part_offset()).ms()) }
+
     fn set_segments(&mut self, segments: Vec<MediaSegment>) {
-        let (position, auto) = (self.play.position_ms(), self.auto_skip());
+        let (position, auto) = (self.place_in_part(), self.auto_skip());
+        let Some(play) = &mut self.play else { return };
         // An intro at the very start is skipped even when the answer took a moment.
-        if let Some(end) = self.play.skip.set_segments(&segments, position, auto) { self.seek(end as f64 / 1000.0); }
-        self.play.segments = Arc::new(segments);
+        let end = play.skip.set_segments(&segments, position, auto);
+        let offset = play.part().map_or(0, |part| part.offset_ms);
+        let in_title = |segment: MediaSegment| MediaSegment { start_ms: segment.start_ms + offset, end_ms: segment.end_ms + offset, ..segment };
+        play.segments = Arc::new(segments.into_iter().map(in_title).collect());
+        self.skip_to(end);
     }
 
     pub fn update_skip_segments(&mut self) {
-        let (position, auto) = (self.play.position_ms(), self.auto_skip());
-        if let Some(end) = self.play.skip.set_position(position, auto) { self.seek(end as f64 / 1000.0); }
+        let (position, auto) = (self.place_in_part(), self.auto_skip());
+        let end = self.play.as_mut().and_then(|play| play.skip.set_position(position, auto));
+        self.skip_to(end);
     }
 
-    fn skip_to(&mut self, end_ms: Option<i64>) {
-        if let Some(end) = end_ms { self.seek(end as f64 / 1000.0); }
-    }
+    /// To where a range of the file ends, which is never in another part.
+    fn skip_to(&mut self, end_ms: Option<i64>) { if let Some(end) = end_ms { self.seek_in_part(PartPosition::from_ms(end)); } }
 
-    pub fn skip_intro(&mut self) { self.skip_to(self.play.skip.intro_end(self.play.position_ms())); }
-    pub fn skip_outro(&mut self) { self.skip_to(self.play.skip.outro_end(self.play.position_ms())); }
-    pub fn skip_active_segment(&mut self) { self.skip_to(self.play.skip.active_end(self.play.position_ms())); }
+    pub fn skip_intro(&mut self) { self.skip_to(self.play.as_ref().and_then(|play| play.skip.intro_end(play.at.ms()))); }
+    pub fn skip_outro(&mut self) { self.skip_to(self.play.as_ref().and_then(|play| play.skip.outro_end(play.at.ms()))); }
+    pub fn skip_active_segment(&mut self) { self.skip_to(self.play.as_ref().and_then(|play| play.skip.active_end(play.at.ms()))); }
 
     // --- Chapters ---
 
     pub fn request_chapters(&mut self) {
-        let (item, attempt) = (self.play.item_id.clone(), self.attempt);
-        self.ask(move |api| api.chapters(&item), move |c, chapters| {
-            if c.attempt == attempt && let Ok(chapters) = chapters { c.set_chapters(chapters); }
-        });
+        let Some(play) = &self.play else { return };
+        let item = play.item_id.clone();
+        self.ask_about(self.title(), move |api| api.chapters(&item), |c, chapters| if let Ok(chapters) = chapters { c.set_chapters(chapters); });
     }
 
-    pub fn set_chapters(&mut self, chapters: Vec<Chapter>) {
+    fn set_chapters(&mut self, chapters: Vec<Chapter>) {
+        let Some(play) = &mut self.play else { return };
         let chapters = chapters.into_iter().enumerate();
-        self.play.chapters = Arc::new(
+        play.chapters = Arc::new(
             chapters.map(|(index, chapter)| PlaybackChapter { index, name: chapter.name, start_ms: chapter.start_ms, thumbnail: chapter.artwork }).collect(),
         );
     }
 
     pub fn chapter_index(&self) -> Option<usize> {
-        let position = self.play.position_ms();
-        self.play.chapters.iter().take_while(|chapter| chapter.start_ms <= position).count().checked_sub(1)
+        let play = self.play.as_ref()?;
+        let position = play.position().ms();
+        play.chapters.iter().take_while(|chapter| chapter.start_ms <= position).count().checked_sub(1)
     }
 
     pub fn seek_to_chapter(&mut self, index: usize) {
-        let start = self.play.chapters.get(index).map(|chapter| chapter.start_ms);
-        self.skip_to(start);
+        let start = self.play.as_ref().and_then(|play| play.chapters.get(index)).map(|chapter| chapter.start_ms);
+        if let Some(start) = start { self.seek(TitlePosition::from_ms(start)); }
     }
 
     pub fn change_chapter(&self, step: i32) {
-        if self.state.has_started() { self.command(&["add", "chapter", &step.to_string()]); }
+        if self.is_watching() { self.mpv.command(&["add", "chapter", &step.to_string()]); }
     }
 }

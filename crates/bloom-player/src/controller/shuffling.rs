@@ -133,7 +133,7 @@ impl Controller {
         };
         let library = self.shuffle.scope().filter(|scope| scope.kind == ShuffleScopeKind::Library).map(|scope| scope.id.clone());
         // Next pressed just before the last pick ended by itself: Up Next does not open.
-        let replaces_up_next = self.awaiting_next_episode;
+        let replaces_up_next = self.next.is_awaited;
         self.shuffling.up_next_pending = false;
         self.shuffling.up_next_waits = false;
         if start.from == PlaybackStart::UpNext || replaces_up_next { self.hold_display(); }
@@ -155,14 +155,14 @@ impl Controller {
             start: start.from,
             ..PlaybackRequest::default()
         });
-        if replaces_up_next { self.awaiting_next_episode = false; }
+        if replaces_up_next { self.next.is_awaited = false; }
     }
 
     fn shuffle_failed(&mut self, message: String) {
         let up_next_waited = std::mem::take(&mut self.shuffling.up_next_waits) | std::mem::take(&mut self.shuffling.up_next_pending);
         self.shuffling.start = None;
         if up_next_waited && !self.is_active() {
-            self.awaiting_next_episode = false;
+            self.next.is_awaited = false;
             self.release_up_next_display();
         }
         self.emit(PlayerEvent::ShuffleEnded { message });
@@ -170,7 +170,7 @@ impl Controller {
 
     pub fn open_shuffle_up_next(&mut self) {
         if !self.shuffle.is_active() {
-            self.awaiting_next_episode = false;
+            self.next.is_awaited = false;
             return self.release_up_next_display();
         }
         // Next moved the shuffle on already; its pick plays.
@@ -183,9 +183,9 @@ impl Controller {
         let (autoplay, asks) = self.up_next_autoplay();
         self.later(move |c| {
             if !c.shuffle.is_active() || c.is_active() { return; }
-            c.still_watching_prompt = asks;
+            c.next.asks_still_watching = asks;
             c.emit(PlayerEvent::ShuffleUpNext { next: Box::new(next), autoplay });
-            c.later(|c| c.awaiting_next_episode = false);
+            c.later(|c| c.next.is_awaited = false);
         });
         // The server replaces an item that can no longer play.
         self.shuffle.refresh(&self.api.connection_id());

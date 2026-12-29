@@ -40,11 +40,11 @@ impl Controller {
             SleepTimer::Off => "Sleep timer off".to_owned(),
             SleepTimer::Minutes(minutes) => format!("Sleep timer: {minutes} min"),
             SleepTimer::EndOfItem => {
-                let state = crate::state::PlayerState { content: self.play.content, series_id: self.play.series_id.clone(), ..Default::default() };
+                let state = crate::state::PlayerState { content: self.content(), series_id: self.play.as_ref().map(|play| play.series_id.clone()).unwrap_or_default(), ..Default::default() };
                 format!("Sleep timer: {}", state.end_of_item_label())
             }
         };
-        self.show_osd(&text, NOTICE_MS);
+        self.mpv.show_osd(&text, NOTICE_MS);
     }
 
     pub fn cycle_sleep_timer(&mut self) {
@@ -93,8 +93,8 @@ impl Controller {
             let left = grace.saturating_sub(1);
             self.sleep.grace = Some(left);
             if left == 0 { return self.finish_grace(); }
-            self.show_osd(&countdown_text(left), COUNTDOWN_MS);
-        } else if self.state == PlaybackState::Playing {
+            self.mpv.show_osd(&countdown_text(left), COUNTDOWN_MS);
+        } else if self.state() == PlaybackState::Playing {
             self.sleep.remaining = self.sleep.remaining.saturating_sub(1);
             if self.sleep.remaining == 0 { self.start_grace(); }
         }
@@ -104,29 +104,29 @@ impl Controller {
     /// Time is up: pause, and stop unless somebody is there after all.
     fn start_grace(&mut self) {
         self.sleep.grace = Some(GRACE_SECONDS);
-        if matches!(self.state, PlaybackState::Playing | PlaybackState::Buffering) {
+        if matches!(self.state(), PlaybackState::Playing | PlaybackState::Buffering) {
             self.sleep.pause_requested = true;
-            self.command(&["set", "pause", "yes"]);
+            self.mpv.command(&["set", "pause", "yes"]);
         }
-        self.show_osd(&countdown_text(GRACE_SECONDS), COUNTDOWN_MS);
+        self.mpv.show_osd(&countdown_text(GRACE_SECONDS), COUNTDOWN_MS);
     }
 
     fn finish_grace(&mut self) {
         self.clear_sleep_timer();
         self.sleep.stop_requested = true;
         self.stop();
-        if !self.terminal.is_active() { self.sleep.stop_requested = false; }
+        if !self.terminal.is_ending() { self.sleep.stop_requested = false; }
     }
 
     /// Whether the timer ended this playback, so nothing plays after it.
-    pub fn sleep_timer_at_ending(&mut self, ending: Ending) -> bool {
+    pub fn sleep_timer_at_ending(&mut self, ending: &Ending) -> bool {
         // It may have run out while the title reached its end by itself.
         let stopped_by_timer = std::mem::take(&mut self.sleep.stop_requested) || self.sleep.grace.is_some();
         let end = match ending {
             _ if stopped_by_timer => PlaybackEnd::Stopped,
             Ending::Stop => PlaybackEnd::Stopped,
             Ending::Finished => PlaybackEnd::Finished,
-            Ending::Error => PlaybackEnd::Failed,
+            Ending::Error(_) => PlaybackEnd::Failed,
         };
         let fires = self.sleep.choice.fires_at(end);
         if stopped_by_timer || !self.sleep.choice.survives(end) { self.clear_sleep_timer(); }
@@ -135,12 +135,10 @@ impl Controller {
 
     /// The viewer pressed or moved something while a video is up.
     pub fn note_input(&mut self) {
-        self.autoplay_chain = self.autoplay_chain.after_input();
+        self.next.note_input();
         if self.sleep.grace.is_some() {
             self.clear_sleep_timer();
-            self.show_osd("Sleep timer cancelled", NOTICE_MS);
+            self.mpv.show_osd("Sleep timer cancelled", NOTICE_MS);
         }
     }
-
-    pub fn asks_still_watching(&self) -> bool { self.autoplay_chain.should_ask(self.config.still_watching_episodes()) }
 }

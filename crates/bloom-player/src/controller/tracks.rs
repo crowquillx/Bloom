@@ -115,13 +115,13 @@ pub(crate) fn resolve(config: &Config, source: &MediaSource, preferences: &Title
 impl Controller {
     /// The menu's audio choice.
     pub fn set_audio_track(&mut self, index: Option<i32>) {
-        let previous = self.play.audio();
-        let Some(part) = self.play.part_mut().filter(|_| previous != index) else { return };
+        let previous = self.audio_track();
+        let Some(part) = self.part_mut().filter(|_| previous != index) else { return };
         part.audio = index;
         self.plan_for_new_track();
         let mut awaits_stream = false;
-        if self.state.has_started() {
-            let Some(part) = self.play.part() else { return };
+        if self.is_watching() {
+            let Some(part) = self.part() else { return };
             let stream = &part.descriptor.stream;
             // While a stream is being replaced, even the old stream's track needs a new one.
             let needs_stream = stream.pins_audio_track
@@ -136,9 +136,9 @@ impl Controller {
                 self.replans.previous_audio = None;
                 self.apply_audio_plan();
                 match (index, self.mpv_audio_track()) {
-                    (Some(_), Some(track)) => self.set_mpv("aid", track),
+                    (Some(_), Some(track)) => self.mpv.set("aid", track),
                     (Some(_), None) => {}
-                    (None, _) => self.set_mpv("aid", "auto"),
+                    (None, _) => self.mpv.set("aid", "auto"),
                 }
             }
         }
@@ -146,21 +146,21 @@ impl Controller {
     }
 
     pub fn cycle_audio_track(&mut self) {
-        if !self.state.has_started() { return; }
+        if !self.is_watching() { return; }
         self.track_writes.audio_cycled = true;
-        self.command(&["cycle", "audio"]);
+        self.mpv.command(&["cycle", "audio"]);
     }
 
     pub fn cycle_subtitle_track(&mut self) {
-        if !self.state.has_started() { return; }
+        if !self.is_watching() { return; }
         self.track_writes.subtitle_cycled = true;
-        self.command(&["cycle", "sub"]);
+        self.mpv.command(&["cycle", "sub"]);
     }
 
     pub fn mpv_audio_track_changed(&mut self, track: Option<i64>) {
-        if self.audio_is_reopening() || self.play.applying_initial_tracks { return; }
+        if self.audio_is_reopening() || self.play.as_ref().is_none_or(|play| !play.has_begun) { return; }
         let cycled = std::mem::take(&mut self.track_writes.audio_cycled);
-        let Some(part) = self.play.part_mut() else { return };
+        let Some(part) = self.part_mut() else { return };
         let Some(index) = track.and_then(|track| part.source_track(TrackKind::Audio, track)) else { return };
         if part.audio != Some(index) {
             let previous = part.audio.replace(index);
@@ -176,15 +176,15 @@ impl Controller {
 
     /// Where the server keeps the choice: one per series, or per movie.
     fn write_scope(&self) -> Option<String> {
-        self.preference_scope().map(|(kind, id)| if kind == TitleKind::Season { self.play.series_id.clone() } else { id })
+        self.preference_scope().map(|(kind, id)| if kind == TitleKind::Season { self.play.as_ref().map(|play| play.series_id.clone()).unwrap_or_default() } else { id })
     }
 
-    fn active_source(&self) -> MediaSource { self.play.part().map(|part| part.source.clone()).unwrap_or_default() }
+    fn active_source(&self) -> MediaSource { self.part().map(|part| part.source.clone()).unwrap_or_default() }
 
     /// Remembers what the viewer picked. A pick that needs a new stream first goes to the server
     /// only once that stream arrived.
     pub fn save_pick(&mut self, kind: TrackKind, index: Option<i32>, previous: Option<i32>, awaits_stream: bool) {
-        if !self.play.content.saves_track_picks() { return; }
+        if !self.content().saves_track_picks() { return; }
         let (Some((title, id)), Some(content)) = (self.preference_scope(), self.write_scope()) else { return };
         if !awaits_stream {
             self.track_writes.held.remove(&kind);
@@ -203,7 +203,7 @@ impl Controller {
 
     /// Saves a pick that is no stream of the file: it is found again by language and kind.
     pub fn save_subtitle_preference(&mut self, preference: TrackPreference) {
-        if !self.play.content.saves_track_picks() { return; }
+        if !self.content().saves_track_picks() { return; }
         let Some(content) = self.write_scope() else { return };
         self.track_writes.held.remove(&TrackKind::Subtitle);
         self.cancel_write(TrackKind::Subtitle, &content);
@@ -212,7 +212,7 @@ impl Controller {
 
     /// The server refused a pick, and `playing` goes on: so does the choice behind it.
     pub fn undo_pick(&mut self, kind: TrackKind, playing: Option<i32>) {
-        if !self.play.content.saves_track_picks() { return; }
+        if !self.content().saves_track_picks() { return; }
         let Some(content) = self.write_scope() else { return };
         let Some(mut held) = self.track_writes.held.remove(&kind) else { return };
         self.cancel_write(kind, &content);
@@ -241,7 +241,7 @@ impl Controller {
 
     /// The server answered with other tracks than the held picks asked for.
     pub fn undo_ungranted_picks(&mut self, asked_audio: Option<i32>, asked_subtitle: Option<i32>) {
-        for (kind, asked, playing) in [(TrackKind::Audio, asked_audio, self.play.audio()), (TrackKind::Subtitle, asked_subtitle, self.play.subtitle())] {
+        for (kind, asked, playing) in [(TrackKind::Audio, asked_audio, self.audio_track()), (TrackKind::Subtitle, asked_subtitle, self.subtitle_track())] {
             if playing != asked && self.track_writes.held.get(&kind).is_some_and(|held| held.index == asked) { self.undo_pick(kind, playing); }
         }
     }
@@ -320,9 +320,9 @@ impl Controller {
 
     /// The first episode of a new season keeps what the last season's episodes used.
     pub fn save_carried_preferences(&mut self) {
-        let carry = std::mem::take(&mut self.play.carry_season_id);
-        let season = self.play.season_id.clone();
-        if carry.is_empty() || season.is_empty() || !self.play.content.saves_track_picks() { return; }
+        let Some(play) = &mut self.play else { return };
+        let (carry, season) = (std::mem::take(&mut play.carry_season_id), play.season_id.clone());
+        if carry.is_empty() || season.is_empty() || !self.content().saves_track_picks() { return; }
         // Only here: the server keeps one choice for the whole series and has it already.
         let carried = preferences_with_carry(&self.track_preferences, TitleKind::Season, &season, &carry);
         self.track_preferences.set(TitleKind::Season, &season, carried);

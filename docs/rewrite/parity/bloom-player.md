@@ -25,17 +25,17 @@ video embedded in Bloom's window.
 
 | Behaviour | Status | Rust |
 |---|---|---|
-| `requestPlayback`: resume, restart, start position, only the latest request counts | done, real mpv | `request.rs` |
+| `requestPlayback`: resume, restart, start position on the title's timeline, only the latest request counts | done, real mpv | `request.rs` |
 | Version: best match, saved affinity, preference, "ask" with answer or cancel | done | `request.rs`: `choose_version` |
 | Switching version during playback at the same place | done | `request.rs`: `switch_version` |
-| Titles in several parts, missing parts skipped, one timeline | done | `request.rs`: `play_parts`, `activate_part` |
+| Titles in several parts, missing parts skipped, one timeline | done, real mpv | `title.rs`: `lay_out`, `part_at`; `request.rs`: `play_parts`, `activate_part` |
 | Later parts opened shortly before they play where sessions expire (Silo) | done | `request.rs`: `request_deferred_part` |
 | Library and season looked up when missing, 8 s limit, then playback starts anyway | done | `request.rs`: `find_library`, `find_season` |
 | mpv profile by series, library, default; profile arguments and `--bloom-*` markers | done | `launch.rs` |
 | Read-ahead before a remote mount starts (60 s of data) | done | `launch.rs`, `events.rs`: `finish_initial_cache` |
-| Limits: loading 30 s (300 s on a remote mount), buffering 60 s | done | `events.rs` |
+| Limits: loading 30 s (300 s on a remote mount), buffering 60 s | done | `phase.rs`, `events.rs` |
 | Dolby Vision fallback and enhancement layer arguments; profile 5 goes out as HDR, unlike in Qt | done, tried with a made-up profile 5 file and a virtual HDR screen | `launch.rs`: `with_dolby_vision_args` |
-| Embedded player that cannot draw is replaced by external mpv once | done, unverified: only with a fake | `launch.rs`: `replace_backend` |
+| Embedded player that cannot draw is replaced by external mpv once | done, unverified: only with a fake | `mpv.rs`, `launch.rs`: `swap_backend` |
 | Artwork, title, subtitle line, chapters, versions for the overlay | done | `../state.rs` |
 
 ## Display
@@ -53,12 +53,16 @@ video embedded in Bloom's window.
 
 | Behaviour | Status | Rust |
 |---|---|---|
+| States and what leads from one to the next | done | `phase.rs`: `next_state` |
 | Pause, resume, stop, seek, relative seek | done, real mpv | `mod.rs`, `replan.rs`, `terminal.rs` |
+| Seek into another part, both ways; resume, recovery and retry in a later part (new) | done, real mpv | `replan.rs`: `ask_for_part` |
+| Seeks before mpv opened a file wait for it, and only for that | done, real mpv | `phase.rs`: `Loading`, `replan.rs`: `Then` |
+| Pausing while mpv waits for data | done | `events.rs`: `pause_changed`, `starved_changed` |
 | Seek in a server stream: inside what is there, or a new stream | done, unverified: no live server | `replan.rs` |
 | New stream for a track the current one lacks; refused picks go back to what plays | done, unverified as above | `replan.rs`, `tracks.rs` |
 | Chapters: list, current one, next, previous, jump | done | `segments.rs` |
 | Intro, recap and credits: skip button, automatic skip once per range | done | `segments.rs` |
-| Volume 0 to 200, mute, saved 250 ms after the last change | done | `mod.rs` |
+| Volume 0 to 200, mute, saved 250 ms after the last change | done | `volume.rs` |
 | Audio delay, deband, ASS override, statistics and their pages, keys for mpv | done | `mod.rs`, `../player.rs` |
 | `BLOOM_LINUX_LIBMPV_ENABLE_STATS_HOTKEYS`, `BLOOM_LINUX_LIBMPV_ENABLE_TRICKPLAY` | done | `mod.rs`: `show_stats`, `previews.rs` |
 | mpv messages `bloom-skip-intro`, `-skip-outro`, `-next-item`, `-sleep-timer`, `-subtitle-size` | done | `events.rs`: `script_message` |
@@ -74,7 +78,7 @@ video embedded in Bloom's window.
 | Picks saved per season or movie, matched in other files | done | `tracks.rs`: `save_pick` |
 | Picks carried into the next season, saved once it plays | done | `tracks.rs`: `save_carried_preferences` |
 | Picks written to the server after 1.5 s, for the account that made them | done, unverified: no live server | `tracks.rs`: `write_soon` |
-| Stream numbers translated to and from mpv's | done, real mpv for audio | `mod.rs`, `tracks.rs` |
+| Stream numbers translated to and from mpv's | done, real mpv for audio | `title.rs`: `Part`, `tracks.rs` |
 | Choosing tracks on a detail page | done | `../player.rs`: `resolve_tracks`, `choose_track` |
 | External subtitle files, loaded when picked | done, real mpv | `subtitles.rs` |
 | Downloaded subtitles: load, select, time limits, saved once shown | done | `subtitles.rs`: `add_downloaded_subtitle` |
@@ -109,9 +113,11 @@ video embedded in Bloom's window.
 | Behaviour | Status | Rust |
 |---|---|---|
 | Start, progress every 10 s and every 60 s while paused, pause, resume, one stop | done, real mpv and a fake server | `reports.rs` |
+| Stopping or failing before the start position was reached keeps the resume point | done | `reports.rs`: `place` |
 | Reports in order; a slow server gets the latest position | done | `reports.rs`: `send_reports` |
 | Lost session starts again, ended session stops playback | done, unverified: no live server | `reports.rs`: `session_lost` |
 | Interrupted stream: ask the server every 5 s, go on at the same place | done, unverified as above | `recovery.rs` |
+| A stream that keeps failing: 5 s between restarts, the error with Retry after 5 | done | `recovery.rs` |
 | Retry and leaving an error | done | `recovery.rs`: `retry`, `clear_error` |
 
 ## After a title
@@ -160,7 +166,16 @@ length goes from the UI to `UpNextCountdown`.
   wait and puts the display back.
 - `retry` also works for a request that never started.
 - A failed request while something else plays reports an error and leaves that playing.
-- Recovery before the first position goes on from the requested start.
+- Recovery before the first position goes on from the requested start, and so do stop and progress
+  reports, which said 0 in the C++ and erased the server's resume point.
+- Recovery stops after 5 restarts that did not play for 30 s. The C++ restarted a broken file for
+  ever, without a pause.
+- Seeks and track picks go out at once while mpv rebuffers; the C++ kept a seek for the next time.
+  An intro at 0 that is learnt of during the first buffering is skipped.
+- A pause while mpv waits for data shows and is reported as one.
+- Seeking crosses the parts of a title, and segments are published on the title's timeline.
+- Later parts are added to mpv's playlist once the first one is open, not when mpv runs: under load
+  mpv began with the second part.
 - A later part the server cannot open is asked for again every 3 s.
 - Changing the connection drops a request that is still open.
 - Artwork is an `ArtworkRef`, not an address. Preview frames are values, not `image:` addresses.
@@ -186,6 +201,7 @@ Rust tests are under `controller/tests/`, unless a path is given.
 | `serverStreamReplansKeepTheSourceTimeline`, `inPlaceReloadKeepsHeadersPlaylistAndOrigins` | done | `streams.rs` |
 | Subtitle files, delay and appearance | done | `subtitles.rs`, `playing.rs`, `tracks.rs` |
 | Audio plan, devices, fallbacks, diagnostics | done | `sound.rs` |
+| Before the first picture, rebuffering, parts, failing streams (new) | done | `interruptions.rs` |
 | Skipping, switches, previews, heartbeat, session loss, recovery, retry, neighbours | done | `playing.rs` |
 | Still watching and sleep timer | done | `sleeping.rs` |
 | `pointerJitterIsNotInput` | done | `../../pointer.rs` |
@@ -203,7 +219,7 @@ Rust tests are under `controller/tests/`, unless a path is given.
 | Theme songs, screensaver timing, countdown, quitting (new, C++ had none) | done | `../../{theme_song/tests,screensaver,up_next}.rs`, `endings.rs` |
 | Whole player with a real mpv (new) | done | `../../../tests/real_mpv.rs` |
 
-157 tests pass, and 2 with a real mpv. Without this variable those 2 say so and do nothing:
+188 tests pass, and 3 with a real mpv. Without this variable those 3 say so and do nothing:
 
 ```sh
 BLOOM_TEST_MPV="$(nix build --no-link --print-out-paths nixpkgs#mpv)/bin/mpv" \

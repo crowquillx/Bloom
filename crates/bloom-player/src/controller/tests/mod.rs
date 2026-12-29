@@ -3,6 +3,7 @@
 
 mod display;
 mod endings;
+mod interruptions;
 mod playing;
 mod rig;
 mod shuffled;

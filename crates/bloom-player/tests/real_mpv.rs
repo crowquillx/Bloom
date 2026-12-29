@@ -38,8 +38,8 @@ fn wait_for<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T {
     }
 }
 
-/// A server with one file, and a subtitle beside it.
-struct Server { file: PathBuf, subtitle: PathBuf, reports: Mutex<Vec<PlaybackReport>> }
+/// A server with one file, which every part of a title is, and a subtitle beside it.
+struct Server { file: PathBuf, subtitle: PathBuf, parts: Vec<MediaItem>, reports: Mutex<Vec<PlaybackReport>> }
 
 fn stream(kind: MediaStreamKind, index: i32, language: &str) -> MediaStream { MediaStream { kind, index, language: language.into(), ..MediaStream::default() } }
 
@@ -50,7 +50,7 @@ impl PlaybackApi for Server {
         let source = MediaSource { id: "file".into(), duration_ms: 121_000, media_streams, ..MediaSource::default() };
         Ok(PlaybackInfo { play_session_id: "session".into(), media_sources: vec![source], ..PlaybackInfo::default() })
     }
-    fn additional_parts(&self, _: &str) -> ApiResult<Vec<MediaItem>> { Ok(vec![]) }
+    fn additional_parts(&self, _: &str) -> ApiResult<Vec<MediaItem>> { Ok(self.parts.clone()) }
     fn descriptor(&self, request: &DescriptorRequest) -> ApiResult<PlaybackDescriptor> {
         let subtitle = PlaybackTrack { track_id: "s".into(), language: "eng".into(), is_external: true, external_url: Url::from_file_path(&self.subtitle).ok(), ..PlaybackTrack::default() };
         let mut descriptor = PlaybackDescriptor {
@@ -108,7 +108,7 @@ fn write_silence(path: &Path, seconds: u32) {
     std::fs::write(path, wav).unwrap();
 }
 
-fn set_up(executable: String, with_sound: bool) -> Setup {
+fn set_up(executable: String, with_sound: bool, parts: &[&str]) -> Setup {
     let directory = tempfile::tempdir().unwrap();
     // The player's clock stands still unless a test moves it; mpv's side runs in real time.
     let timers = Timers::manual();
@@ -128,7 +128,7 @@ fn set_up(executable: String, with_sound: bool) -> Setup {
     let subtitle = directory.path().join("subtitle.srt");
     std::fs::write(&subtitle, "1\n00:00:00,000 --> 00:00:05,000\nHello\n").unwrap();
     let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/seek-preview-h264.mkv").canonicalize().unwrap();
-    let server = Arc::new(Server { file, subtitle, reports: Mutex::default() });
+    let server = Arc::new(Server { file, subtitle, parts: parts.iter().map(|&id| MediaItem { media: MediaRef::new("connection", id), ..MediaItem::default() }).collect(), reports: Mutex::default() });
     let backend = Arc::new(ExternalMpvBackend::new(BackendOptions::default()));
     let heard: Arc<Mutex<Vec<BackendEvent>>> = Arc::default();
     backend.events().subscribe({ let heard = heard.clone(); move |event| heard.lock().unwrap().push(event.clone()) }).forever();
@@ -173,7 +173,7 @@ impl Setup {
 #[test]
 fn a_real_mpv_is_driven_from_start_to_stop() {
     let Some(executable) = mpv() else { return };
-    let setup = set_up(executable, true);
+    let setup = set_up(executable, true, &[]);
     let player = &setup.player;
     player.play(PlaybackRequest { item_id: "movie".into(), is_movie: true, ..PlaybackRequest::default() });
     setup.wait_for_state(PlaybackState::Playing);
@@ -216,11 +216,52 @@ fn a_real_mpv_is_driven_from_start_to_stop() {
 #[test]
 fn a_real_mpv_plays_a_movie_to_its_end() {
     let Some(executable) = mpv() else { return };
-    let setup = set_up(executable, false);
+    let setup = set_up(executable, false, &[]);
     // Resumed shortly before the end.
     setup.player.play(PlaybackRequest { item_id: "movie".into(), is_movie: true, start_ms: 119_500, ..PlaybackRequest::default() });
     let movie = wait_for("the end", || setup.events.lock().unwrap().iter().find_map(|event| match event { PlayerEvent::AfterMovie(movie) => Some(movie.media.item_id.clone()), _ => None }));
     assert_eq!((movie.as_str(), setup.player.state().get().playback), ("movie", PlaybackState::Idle));
     setup.wait_for_report(Report::Stop, |report| report.position_ms >= Some(119_500));
     assert!(setup.player.shutdown(Duration::from_secs(5)));
+}
+
+#[test]
+fn a_real_mpv_seeks_across_the_parts_of_a_title() {
+    let Some(executable) = mpv() else { return };
+    let setup = set_up(executable, false, &["part-2"]);
+    let player = &setup.player;
+    // Two files of 121 s. `within` is where mpv is in the one that plays.
+    let arrives = |title: f64, part: &str, within: f64| {
+        // Bloom shows the new place at once, so mpv itself has to say that it is there.
+        let there = |event: &BackendEvent| matches!(event, BackendEvent::Position(at) if (within..within + 5.0).contains(at));
+        wait_for(&format!("mpv at {title} s"), || std::mem::take(&mut *setup.heard.lock().unwrap()).iter().any(there).then_some(()));
+        wait_for(&format!("{title} s"), || {
+            let state = player.state().get();
+            assert!(state.error.is_empty(), "{}", state.error);
+            (state.playback == PlaybackState::Playing && (title..title + 5.0).contains(&state.position_seconds)).then_some(())
+        });
+        let before = setup.server.reports.lock().unwrap().len();
+        setup.timers.advance(Duration::from_secs(10));
+        let report = wait_for("a report", || setup.server.reports.lock().unwrap().get(before..)?.iter().rfind(|report| report.event == Report::Progress).cloned());
+        let position = report.position_ms.unwrap() as f64 / 1000.0;
+        assert!(report.media.item_id == part && (within..within + 6.0).contains(&position), "{part} at {within}: {} at {position}", report.media.item_id);
+    };
+    player.play(PlaybackRequest { item_id: "movie".into(), is_movie: true, start_ms: 50_000, ..PlaybackRequest::default() });
+    arrives(50.0, "movie", 50.0);
+    player.seek(200.0);
+    arrives(200.0, "part-2", 79.0);
+    player.seek_relative(-100.0);
+    arrives(100.0, "movie", 100.0);
+    // Seeks that come while mpv opens the other file are not lost.
+    player.seek(200.0);
+    std::thread::sleep(Duration::from_millis(5));
+    player.seek(30.0);
+    player.seek(40.0);
+    arrives(40.0, "movie", 40.0);
+    // From the end of the first part mpv goes on into the second by itself, and that is the end.
+    player.seek(119.5);
+    arrives(121.0, "part-2", 0.0);
+    player.seek(240.5);
+    wait_for("the end", || setup.events.lock().unwrap().iter().any(|event| matches!(event, PlayerEvent::AfterMovie(_))).then_some(()));
+    assert!(player.shutdown(Duration::from_secs(5)));
 }

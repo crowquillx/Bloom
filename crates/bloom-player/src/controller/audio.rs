@@ -77,7 +77,7 @@ impl Controller {
     }
 
     fn audio_plan(&self) -> AudioOutputPlan {
-        let source = self.play.part().map(|part| {
+        let source = self.part().map(|part| {
             let id = part.audio.map(|index| index.to_string());
             let described = part.descriptor.audio_tracks.iter().find(|track| Some(&track.track_id) == id.as_ref());
             described.map_or_else(|| selected_source(&part.source, part.audio), |track| track.audio.clone())
@@ -100,10 +100,10 @@ impl Controller {
     }
 
     pub fn apply_audio_plan(&self) {
-        for (option, value) in mpv_options(&self.audio.plan) { self.set_mpv(option, value); }
+        for (option, value) in mpv_options(&self.audio.plan) { self.mpv.set(option, value); }
     }
 
-    pub fn mpv_audio_track(&self) -> Option<i64> { self.play.part().and_then(|part| part.mpv_track(TrackKind::Audio, part.audio)) }
+    pub fn mpv_audio_track(&self) -> Option<i64> { self.part().and_then(|part| part.mpv_track(TrackKind::Audio, part.audio)) }
 
     pub fn audio_is_reopening(&self) -> bool { self.audio.reopening.is_some() }
 
@@ -111,16 +111,16 @@ impl Controller {
     fn reopen_audio(&mut self) {
         self.audio.reload_timer = None;
         self.audio.reload_must_reopen = false;
-        if !self.backend.is_running() { return; }
+        if !self.mpv.is_running() { return; }
         self.update_audio_plan();
         self.apply_audio_plan();
         self.audio.reopening = Some(self.after(REOPEN_SETTLES, |c| c.audio.reopening = None));
         self.audio.reopen_check = Some(self.after(VERIFY_AFTER_REOPEN, Self::request_audio_check));
         if let Some(track) = self.mpv_audio_track() {
-            self.set_mpv("aid", "no");
-            self.set_mpv("aid", track);
+            self.mpv.set("aid", "no");
+            self.mpv.set("aid", track);
         }
-        self.command(&["ao-reload"]);
+        self.mpv.command(&["ao-reload"]);
     }
 
     fn reload_audio_soon(&mut self, must_reopen: bool) {
@@ -146,13 +146,13 @@ impl Controller {
     }
 
     fn request_audio_check(&mut self) {
-        if self.backend.is_running() { self.backend.request_audio_diagnostics(self.audio.generation); }
+        if self.mpv.is_running() { self.mpv.backend().request_audio_diagnostics(self.audio.generation); }
     }
 
     /// One step down per check: encoded sound to PCM, exclusive to shared, a device to System
     /// Default, and then trying again every few seconds.
     pub fn verify_audio(&mut self, generation: u64, properties: &Properties) {
-        if generation != self.audio.generation || !self.backend.is_running() { return; }
+        if generation != self.audio.generation || !self.mpv.is_running() { return; }
         let actual = verify(&self.audio.plan, properties);
         let endpoint_available = self.audio_output.capabilities().endpoint_available;
         self.audio.driver = properties.get("current-ao").and_then(|value| value.as_str()).unwrap_or_default().to_owned();
@@ -197,7 +197,7 @@ impl Controller {
         self.audio.devices.clone_from(&devices);
         self.audio_output.set_devices(devices);
         self.update_audio_status();
-        if is_first || !self.backend.is_running() { return; }
+        if is_first || !self.mpv.is_running() { return; }
         // A device that refused exclusive mode may accept it now.
         self.audio.used.shared_mode = false;
         self.reload_audio_soon(true);
@@ -207,14 +207,14 @@ impl Controller {
         match event {
             AudioOutputEvent::CapabilitiesChanged => {
                 self.audio.used.pcm = false;
-                if self.backend.is_running() { self.reload_audio_soon(false); }
+                if self.mpv.is_running() { self.reload_audio_soon(false); }
                 self.update_audio_status();
             }
             AudioOutputEvent::DevicesChanged => self.update_audio_status(),
             // A running mpv watches the devices itself.
             AudioOutputEvent::SystemOutputsChanged => {
-                if self.backend.is_running() { return; }
-                self.audio.refresh_timer = Some(self.after(RELOAD_DELAY, |c| if !c.backend.is_running() { c.backend.refresh_audio_devices(); }));
+                if self.mpv.is_running() { return; }
+                self.audio.refresh_timer = Some(self.after(RELOAD_DELAY, |c| if !c.mpv.is_running() { c.mpv.backend().refresh_audio_devices(); }));
             }
         }
     }
@@ -223,7 +223,7 @@ impl Controller {
         self.apply_audio_settings();
         if *setting == Setting::AudioPassthrough {
             self.audio.used.pcm = false;
-            if self.backend.is_running() { self.reload_audio_soon(false); }
+            if self.mpv.is_running() { self.reload_audio_soon(false); }
             return self.update_audio_status();
         }
         self.audio.used.shared_mode = false;
@@ -261,7 +261,7 @@ impl Controller {
 
     pub fn refresh_audio_outputs(&self) {
         self.audio_output.refresh();
-        if !self.backend.is_running() { self.backend.refresh_audio_devices(); }
+        if !self.mpv.is_running() { self.mpv.backend().refresh_audio_devices(); }
     }
 
     // --- What the viewer sees ---
@@ -274,7 +274,7 @@ impl Controller {
 
     pub fn update_audio_status(&mut self) {
         let output = self.audio_output.device_resolution();
-        let is_running = self.backend.is_running();
+        let is_running = self.mpv.is_running();
         let label = |device: &str| if device == AUTO { String::new() } else { self.device_label(device) };
         let actual = &self.audio.actual;
         let status = AudioOutputStatus {
@@ -306,7 +306,7 @@ impl Controller {
     }
 
     fn audio_notice(&self, message: String) {
-        self.show_osd(&message, NOTICE_MS);
+        self.mpv.show_osd(&message, NOTICE_MS);
         self.emit(PlayerEvent::AudioOutputNotice(message));
     }
 }

@@ -180,6 +180,12 @@ fn only_what_a_season_lacks_is_carried() {
     assert_eq!(resolve("season-3"), (Some(2), Some(4)));
     choose("season-1", TrackKind::Subtitle, None);
     assert_eq!(resolve("season-3"), (Some(2), None), "off is a choice, too");
+    choose("season-1", TrackKind::Subtitle, Some(4));
+    choose("season-2", TrackKind::Subtitle, None);
+    assert_eq!(resolve("season-2"), (Some(1), None), "and one that a carried pick does not replace");
+    // A movie has no season before it.
+    let movie = rig.player.resolve_tracks(&plain_source("file"), TitleKind::Movie, "season-3", "season-1", Default::default());
+    assert_eq!(movie.audio.index, Some(1));
 }
 
 #[test]

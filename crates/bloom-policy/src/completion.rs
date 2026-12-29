@@ -80,15 +80,12 @@ pub enum PostPlaybackScreen {
     ShuffleUpNext,
 }
 
-/// A playback that ended.
+/// A playback that ended without an error.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct EndedPlayback<'a> {
     pub content: ContentKind,
-    pub failed: bool,
     /// The sleep timer ended it.
     pub ended_by_sleep_timer: bool,
-    /// Its completion was already handled.
-    pub already_evaluated: bool,
     pub item_id: &'a str,
     /// Empty unless it is an episode.
     pub series_id: &'a str,
@@ -104,8 +101,7 @@ pub struct EndedPlayback<'a> {
 
 impl EndedPlayback<'_> {
     pub fn is_completed(&self) -> bool {
-        !self.already_evaluated
-            && !self.item_id.is_empty()
+        !self.item_id.is_empty()
             && has_reached(
                 self.position_seconds,
                 self.duration_seconds,
@@ -113,16 +109,10 @@ impl EndedPlayback<'_> {
             )
     }
 
-    /// A completed episode, which is what autoplay needs.
-    pub fn is_completed_episode(&self) -> bool {
-        !self.series_id.is_empty() && self.is_completed()
-    }
-
-    /// Only a completed playback leads anywhere, and never after an error, an extra or the sleep
-    /// timer. A shuffle pick that leads nowhere ends the shuffle.
+    /// Only a completed playback leads anywhere, and never after an extra or the sleep timer. A
+    /// shuffle pick that leads nowhere ends the shuffle.
     pub fn next_screen(&self) -> PostPlaybackScreen {
-        if self.failed
-            || self.ended_by_sleep_timer
+        if self.ended_by_sleep_timer
             || !self.content.allows_up_next()
             || !self.is_completed()
         {

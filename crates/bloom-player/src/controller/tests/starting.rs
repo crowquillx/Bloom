@@ -341,7 +341,7 @@ fn an_embedded_player_that_cannot_draw_is_replaced_once() {
     rig.emit(cannot_draw());
     assert_eq!((rig.mpv.stops(), rig.spare.starts(), rig.playback()), (1, 0, PlaybackState::Loading));
     rig.finish_mpv();
-    assert_eq!((rig.c.backend.name(), rig.playback()), ("spare", PlaybackState::Loading));
+    assert_eq!((rig.c.mpv.name(), rig.playback()), ("spare", PlaybackState::Loading));
     assert_eq!(rig.spare.url(), "https://example.invalid/movie-1");
     rig.spare.events().emit(BackendEvent::Position(0.0));
     rig.pump();

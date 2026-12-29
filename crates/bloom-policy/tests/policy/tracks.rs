@@ -546,15 +546,6 @@ fn builds_and_carries_picks() {
     );
     let nothing = TrackPick::Track(PickedTrack::default());
     assert_eq!(nothing.find_stream(&streams, TrackKind::Subtitle), None);
-
-    let previous = picks_on(&source, 2, Some(4));
-    let own = TrackPicks {
-        audio: TrackPick::Unset,
-        subtitle: TrackPick::Off,
-    };
-    let carried = own.with_carried(&previous);
-    assert_eq!(carried.audio, previous.audio);
-    assert_eq!(carried.subtitle, TrackPick::Off);
 }
 
 #[test]

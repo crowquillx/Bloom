@@ -45,23 +45,18 @@ fn evaluates_completion_and_prefetch_thresholds() {
         threshold_percent: 90,
         ..EndedPlayback::default()
     };
-    assert!(episode.is_completed_episode());
+    assert_eq!(episode.next_screen(), PostPlaybackScreen::UpNext);
     let short = EndedPlayback {
         position_seconds: 89.999,
         ..episode
     };
-    assert!(!short.is_completed_episode());
-    let repeated = EndedPlayback {
-        position_seconds: 100.0,
-        already_evaluated: true,
-        ..episode
-    };
-    assert!(!repeated.is_completed_episode());
-    let movie = EndedPlayback {
+    assert_eq!(short.next_screen(), PostPlaybackScreen::None);
+    let without_series = EndedPlayback {
         series_id: "",
         ..episode
     };
-    assert!(!movie.is_completed_episode());
+    assert!(without_series.is_completed());
+    assert_eq!(without_series.next_screen(), PostPlaybackScreen::None);
 
     let prefetch = PrefetchInput {
         already_requested: false,
@@ -114,8 +109,6 @@ fn chooses_the_post_playback_screen() {
     #[rustfmt::skip]
     let nowhere = [
         EndedPlayback { position_seconds: 40.0, ..movie },
-        EndedPlayback { failed: true, ..movie },
-        EndedPlayback { already_evaluated: true, ..movie },
         EndedPlayback { duration_seconds: 0.0, ..movie },
         EndedPlayback { item_id: "", ..movie },
         // Without a series, only an item the request called a movie counts.
@@ -146,7 +139,6 @@ fn completed_shuffle_pick_leads_into_shuffle_up_next() {
     #[rustfmt::skip]
     let ends = [
         EndedPlayback { position_seconds: 50.0, ..episode },
-        EndedPlayback { failed: true, ..movie },
         EndedPlayback { ended_by_sleep_timer: true, ..movie },
         EndedPlayback { duration_seconds: 0.0, ..movie },
     ];

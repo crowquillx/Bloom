@@ -50,20 +50,6 @@ pub struct TrackPicks {
     pub subtitle: TrackPick,
 }
 
-impl TrackPicks {
-    /// Fills what this season has no pick for from the season the user came from.
-    pub fn with_carried(self, previous: &TrackPicks) -> Self {
-        let or = |own: TrackPick, carried: &TrackPick| match own {
-            TrackPick::Unset => carried.clone(),
-            own => own,
-        };
-        Self {
-            audio: or(self.audio, &previous.audio),
-            subtitle: or(self.subtitle, &previous.subtitle),
-        }
-    }
-}
-
 impl TrackPick {
     /// The pick to save when the user chooses a stream of `source`. `None` turns subtitles off;
     /// for audio, and with a negative index, it clears the pick.

@@ -7,6 +7,8 @@ use bloom_models::MediaRef;
 use bloom_models::provider::{PlaybackReport, PlaybackReportEvent as Event, PlaybackSessionLoss};
 use bloom_policy::shuffle::report_position_ms;
 
+use super::phase::Phase;
+use super::position::TitlePosition;
 use super::{Controller, Timer};
 use crate::state::PlaybackState;
 
@@ -16,8 +18,6 @@ const PAUSED_EVERY: u32 = 6;
 
 #[derive(Default)]
 pub(crate) struct Reports {
-    pub timer: Option<Timer>,
-    paused_ticks: u32,
     /// They go out one at a time: a stop must not overtake the progress before it.
     queue: VecDeque<PlaybackReport>,
     in_flight: bool,
@@ -30,31 +30,43 @@ impl Reports {
 fn track_id(index: Option<i32>) -> String { index.filter(|&index| index >= 0).map(|index| index.to_string()).unwrap_or_default() }
 
 impl Controller {
-    pub fn start_progress_timer(&mut self) {
-        self.reports.paused_ticks = 0;
-        self.arm_progress_timer();
+    /// The next regular report, for the phase that waits for it.
+    pub fn next_report(&self) -> Timer { self.after(INTERVAL, Self::report_regularly) }
+
+    fn report_regularly(&mut self) {
+        let next = self.next_report();
+        match &mut self.phase {
+            Phase::Playing { reports } => *reports = next,
+            Phase::Paused { reports, silent_ticks } => {
+                *reports = next;
+                *silent_ticks += 1;
+                if *silent_ticks < PAUSED_EVERY { return; }
+                *silent_ticks = 0;
+            }
+            _ => return,
+        }
+        self.report_progress_now();
     }
 
-    fn arm_progress_timer(&mut self) {
-        self.reports.timer = Some(self.after(INTERVAL, |c| {
-            c.arm_progress_timer();
-            if c.state == PlaybackState::Paused {
-                c.reports.paused_ticks += 1;
-                if c.reports.paused_ticks < PAUSED_EVERY { return; }
-                c.reports.paused_ticks = 0;
-            }
-            c.report_progress_now();
-        }));
+    /// Where playback is, or where it is going to begin while it did not get there yet.
+    pub fn place(&self) -> TitlePosition {
+        let Some(play) = &self.play else { return TitlePosition::default() };
+        if let Phase::Loading { queued_seek: Some(target), .. } = &self.phase { return *target; }
+        play.approach.as_ref().map_or_else(|| play.position(), |approach| approach.target)
     }
 
     /// Where the server is told playback is, within the active part.
     fn reported_position(&self) -> i64 {
-        let position = (self.play.part_position * 1000.0).round() as i64;
-        report_position_ms(position, self.play.resume_floor_ms)
+        let Some(play) = &self.play else { return 0 };
+        let (place, length) = (self.place(), play.part().map_or(0, |part| part.duration_ms));
+        let within = place.moved(-play.part_offset()).ms();
+        // On the way to another part, this one is left at its nearer end.
+        let within = if length > 0 && place != play.position() { within.min(length) } else { within };
+        report_position_ms(within, play.resume_floor_ms)
     }
 
     fn report(&mut self, event: Event, position_ms: Option<i64>) {
-        let Some(part) = self.play.part().filter(|part| !part.item_id.is_empty()) else { return };
+        let Some((play, part)) = self.play.as_ref().and_then(|play| Some((play, play.part()?))) else { return };
         let report = PlaybackReport {
             event,
             media: MediaRef::new(self.api.connection_id(), &part.item_id),
@@ -63,9 +75,9 @@ impl Controller {
             audio_track_id: track_id(part.audio),
             subtitle_track_id: track_id(part.subtitle),
             playback_session_id: part.descriptor.playback_session_id.clone(),
-            can_seek: self.play.duration > 0.0,
-            is_paused: event == Event::Pause || (event != Event::Resume && self.state == PlaybackState::Paused),
-            is_muted: self.muted,
+            can_seek: play.duration > 0.0,
+            is_paused: event == Event::Pause || (event != Event::Resume && self.state() == PlaybackState::Paused),
+            is_muted: self.volume.is_muted,
             playback_method: part.descriptor.stream.method.as_str().to_owned(),
             repeat_mode: "RepeatNone".to_owned(),
             playback_order: "Default".to_owned(),
@@ -97,12 +109,12 @@ impl Controller {
     pub fn report_paused(&mut self) { self.report(Event::Pause, Some(self.reported_position())); }
     pub fn report_resumed(&mut self) { self.report(Event::Resume, Some(self.reported_position())); }
     pub fn report_progress_now(&mut self) {
-        if self.state.has_started() { self.report(Event::Progress, Some(self.reported_position())); }
+        if self.state().has_started() { self.report(Event::Progress, Some(self.reported_position())); }
     }
 
     /// The last progress and the stop, once per title.
     pub fn report_stop(&mut self) {
-        if self.play.part().is_none() || std::mem::replace(&mut self.terminal.stop_reported, true) { return; }
+        if self.play.as_mut().is_none_or(|play| std::mem::replace(&mut play.stop_reported, true)) { return; }
         let position = Some(self.reported_position());
         self.report(Event::Progress, position);
         self.report(Event::Stop, position);
@@ -110,13 +122,16 @@ impl Controller {
 
     /// mpv went on to the next part: this one played to its end.
     pub fn report_part_end(&mut self) {
-        let duration = self.play.part().map_or(0, |part| part.duration_ms);
+        let duration = self.play.as_ref().and_then(|play| play.part()).map_or(0, |part| part.duration_ms);
         let position = if duration > 0 { duration } else { self.reported_position() };
         self.report(Event::Stop, Some(position));
     }
 
+    /// The viewer jumped to another part.
+    pub fn report_part_left(&mut self) { self.report(Event::Stop, Some(self.reported_position())); }
+
     fn session_lost(&mut self, session: &str, loss: PlaybackSessionLoss) {
-        if loss == PlaybackSessionLoss::None || session.is_empty() || session != self.play.play_session_id() || !self.state.has_started() { return; }
+        if loss == PlaybackSessionLoss::None || session.is_empty() || !self.state().has_started() || self.play.as_ref().is_none_or(|play| play.play_session_id() != session) { return; }
         if loss == PlaybackSessionLoss::Ended {
             self.fail_playback("The server ended this playback.".to_owned(), false);
         } else {

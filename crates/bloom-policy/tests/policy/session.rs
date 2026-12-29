@@ -1,9 +1,7 @@
 //! The sleep timer and "Still watching?".
 
 use bloom_policy::sleep_timer::{GRACE_SECONDS, PlaybackEnd, PlaybackStart, SleepTimer};
-use bloom_policy::still_watching::{
-    AutoplayChain, DEFAULT_THRESHOLD, THRESHOLD_CHOICES, normalize_threshold,
-};
+use bloom_policy::still_watching::{AutoplayChain, normalize_threshold};
 
 fn chain(length: u32) -> AutoplayChain {
     (0..length).fold(AutoplayChain::default(), |chain, _| chain.after_start(true))
@@ -35,8 +33,6 @@ fn counts_the_autoplay_chain() {
 
 #[test]
 fn normalizes_still_watching_thresholds() {
-    assert_eq!(THRESHOLD_CHOICES, [0, 2, 3, 4, 5]);
-    assert_eq!(DEFAULT_THRESHOLD, 3);
     for (threshold, expected) in [(0, 0), (-3, 0), (1, 2), (4, 4), (12, 5)] {
         assert_eq!(normalize_threshold(threshold), expected);
     }

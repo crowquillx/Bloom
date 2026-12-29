@@ -17,7 +17,7 @@ The crate does no I/O and has no threads, clock or global state. It depends on `
 | `bestLanguageStreamIndex`, `resolveTrackSelection` | done | `tracks.rs`: `language_stream`, `resolve_tracks` |
 | `serverAudioChoice`, `serverSubtitleChoice` | done | `tracks.rs` |
 | `explicitTrackPreference`, `explicitStreamIndex` | done | `tracks.rs`: `TrackPick::new`, `find_stream` |
-| Carrying picks into the next season (`PlayerController`) | done | `tracks.rs`: `TrackPicks::with_carried` |
+| Carrying picks into the next season (`PlayerController`) | not here: needs the saved choices | `bloom-player`: `controller/tracks.rs`: `preferences_with_carry` |
 | `classifyMediaSourceHdr`, `isHdr`, `shouldToneMapToSdr`, `hdrContentKindName` | done | `hdr.rs`: `HdrKind` |
 | `evaluateHdrPlayback` | done | `hdr.rs`: `HdrInput::output` |
 | Content frame rate, `--display-fps` override (`PlayerController`) | done | `frame_rate.rs` |

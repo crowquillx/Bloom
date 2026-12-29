@@ -7,6 +7,7 @@ use bloom_models::{ArtworkKind, ArtworkRef, MediaItem, NetworkError};
 use bloom_policy::completion::{EpisodeContext, PrefetchInput, is_usable_prefetch};
 use bloom_policy::episodes::{self, Direction, Neighbour, adjacent_episodes, adjacent_season, entry_episode};
 use bloom_policy::sleep_timer::PlaybackStart;
+use bloom_policy::still_watching::AutoplayChain;
 use bloom_policy::tracks::TrackOverride;
 
 use super::request::PlaybackRequest;
@@ -25,6 +26,11 @@ pub(crate) struct NextEpisode {
     /// The episode that ended, until another title starts or the viewer leaves Up Next.
     ended: Option<Ended>,
     pub neighbours: Option<Neighbours>,
+    /// The title ended and what follows is not on screen yet: keep the player surface up.
+    pub is_awaited: bool,
+    chain: AutoplayChain,
+    /// Up Next asks "Still watching?" instead of counting down.
+    pub asks_still_watching: bool,
 }
 
 /// The next episode asked for while `item` plays.
@@ -56,6 +62,12 @@ enum AdjacentSeason { #[default] NotAsked, Asked, Loaded(Vec<MediaItem>) }
 
 impl NextEpisode {
     pub fn clear_prefetch(&mut self) { self.prefetch = None; }
+    pub fn started(&mut self, by_autoplay: bool) {
+        self.chain = self.chain.after_start(by_autoplay);
+        self.asks_still_watching = false;
+    }
+    /// Somebody is there.
+    pub fn note_input(&mut self) { self.chain = self.chain.after_input(); }
     pub fn ended(&self) -> Option<&Ended> { self.ended.as_ref() }
 }
 
@@ -74,14 +86,14 @@ impl Controller {
     // --- Up Next ---
 
     pub fn prefetch_next_episode(&mut self) {
-        let play = &self.play;
+        let Some(play) = &self.play else { return };
         if !play.content.allows_next_episode() || self.is_shuffle_playback() { return; }
         let is_due = PrefetchInput {
             already_requested: self.next.prefetch.is_some(),
-            is_playing: self.state.has_started(),
+            is_playing: self.state().has_started(),
             series_id: &play.series_id,
             item_id: &play.item_id,
-            position_seconds: play.position,
+            position_seconds: play.position().0,
             duration_seconds: play.duration,
             trigger_percent: PREFETCH_PERCENT,
         }
@@ -89,17 +101,16 @@ impl Controller {
         if !is_due { return; }
         let (series, item, connection) = (play.series_id.clone(), play.item_id.clone(), self.api.connection_id());
         self.next.prefetch = Some(Prefetch { series: series.clone(), item: item.clone(), next: None });
-        self.ask({ let (series, item) = (series.clone(), item.clone()); move |api| api.next_episode(&series, &item) }, move |c, next| {
+        self.ask_about(self.title(), move |api| api.next_episode(&series, &item), move |c, next| {
             if c.api.connection_id() != connection { return; }
-            let prefetch = c.next.prefetch.as_mut().filter(|prefetch| prefetch.series == series && prefetch.item == item);
             // A failure is no news: the end of the episode asks again.
-            if let (Some(prefetch), Ok(next)) = (prefetch, next) { prefetch.next = next; }
+            if let (Some(prefetch), Ok(next)) = (&mut c.next.prefetch, next) { prefetch.next = next; }
         });
     }
 
     /// The episode was watched to its end: Up Next follows.
     pub fn expect_next_episode(&mut self) {
-        let play = &self.play;
+        let Some(play) = &self.play else { return };
         let ended = EpisodeContext { series_id: &play.series_id, item_id: &play.item_id };
         let prefetched = self.next.prefetch.take().and_then(|prefetch| {
             let looked_up_for = EpisodeContext { series_id: &prefetch.series, item_id: &prefetch.item };
@@ -114,7 +125,7 @@ impl Controller {
             waiting: true,
             prefetched,
         });
-        self.awaiting_next_episode = true;
+        self.next.is_awaited = true;
     }
 
     pub fn offer_next_episode(&mut self) {
@@ -147,16 +158,16 @@ impl Controller {
         let (series_id, season_id) = (ended.series.clone(), ended.season.clone());
         let carry_season_id = next.as_ref().map(|next| self.carried_season(episodes::season_id(next).unwrap_or_default())).unwrap_or_default();
         let (autoplay, asks) = if next.is_some() { self.up_next_autoplay() } else { (false, false) };
-        self.still_watching_prompt = asks;
+        self.next.asks_still_watching = asks;
         self.emit(PlayerEvent::UpNext { next: next.map(Box::new), series_id, season_id, carry_season_id, autoplay });
         // Up Next is on screen before the player surface goes.
-        self.later(|c| c.awaiting_next_episode = false);
+        self.later(|c| c.next.is_awaited = false);
     }
 
     /// Whether the next item starts by itself, and whether to ask for a sign of life instead.
     pub fn up_next_autoplay(&self) -> (bool, bool) {
         let configured = self.config.autoplay_next_episode();
-        let asks = configured && self.asks_still_watching();
+        let asks = configured && self.next.chain.should_ask(self.config.still_watching_episodes());
         (configured && !asks, asks)
     }
 
@@ -171,8 +182,8 @@ impl Controller {
 
     pub fn clear_pending_autoplay(&mut self) {
         self.next.ended = None;
-        self.awaiting_next_episode = false;
-        self.still_watching_prompt = false;
+        self.next.is_awaited = false;
+        self.next.asks_still_watching = false;
     }
 
     /// Plays what Up Next offers. `by_autoplay` when its countdown ran out.
@@ -193,7 +204,7 @@ impl Controller {
             backdrop: None,
             logo: self.series_logo(series_id),
         };
-        self.play.overlay = Arc::new(overlay.clone());
+        self.overlay = Arc::new(overlay.clone());
         self.emit(PlayerEvent::PlayingNextEpisode { name: episode.name.clone(), series_name: episode.series_name.clone() });
         self.request_playback(PlaybackRequest {
             item_id: episode.item_id().to_owned(),
@@ -216,9 +227,9 @@ impl Controller {
 
     pub fn load_neighbours(&mut self) {
         self.next.neighbours = None;
-        let play = &self.play;
+        let Some(play) = &self.play else { return };
         // A shuffle pick's next is the shuffle's.
-        if play.is_shuffle || play.series_id.is_empty() || play.season_id.is_empty() || play.item_id.is_empty() { return; }
+        if play.is_shuffle || play.series_id.is_empty() || play.season_id.is_empty() { return; }
         self.next.neighbours = Some(Neighbours {
             connection: self.api.connection_id(),
             season: None, series: None, before: AdjacentSeason::NotAsked, after: AdjacentSeason::NotAsked, previous: None, next: None,
@@ -232,10 +243,8 @@ impl Controller {
         &self, call: impl FnOnce(&dyn crate::PlaybackApi) -> crate::ApiResult<Vec<MediaItem>> + Send + 'static,
         store: impl FnOnce(&mut Neighbours, Vec<MediaItem>) + Send + 'static,
     ) {
-        let attempt = self.attempt;
-        self.ask(call, move |c, items| {
+        self.ask_about(self.title(), call, move |c, items| {
             let connection = c.api.connection_id();
-            if c.attempt != attempt { return; }
             let (Some(neighbours), Ok(items)) = (c.next.neighbours.as_mut().filter(|n| n.connection == connection), items) else { return };
             store(neighbours, items);
             c.find_neighbours();
@@ -243,8 +252,8 @@ impl Controller {
     }
 
     fn find_neighbours(&mut self) {
-        let Some(neighbours) = &mut self.next.neighbours else { return };
-        let Some((previous, next)) = neighbours.season.as_ref().and_then(|season| adjacent_episodes(season, &self.play.item_id)) else { return };
+        let (Some(neighbours), Some(play)) = (&mut self.next.neighbours, &self.play) else { return };
+        let Some((previous, next)) = neighbours.season.as_ref().and_then(|season| adjacent_episodes(season, &play.item_id)) else { return };
         let mut wanted = Vec::new();
         for (neighbour, direction) in [(previous, Direction::Previous), (next, Direction::Next)] {
             let (listing, slot) = match direction {
@@ -256,7 +265,7 @@ impl Controller {
                 Neighbour::InAdjacentSeason => {
                     if matches!(listing, AdjacentSeason::NotAsked) && let Some(series) = &neighbours.series {
                         *listing = AdjacentSeason::Asked;
-                        if let Some(season) = adjacent_season(series, &self.play.season_id, direction) { wanted.push((season.to_owned(), direction)); }
+                        if let Some(season) = adjacent_season(series, &play.season_id, direction) { wanted.push((season.to_owned(), direction)); }
                     }
                     if let AdjacentSeason::Loaded(episodes) = &*listing { entry_episode(episodes, direction) } else { None }
                 }
@@ -290,7 +299,8 @@ impl Controller {
     }
 
     fn play_neighbour(&mut self, episode: &MediaItem) {
-        let (play, number) = (&self.play, season_number(episode));
+        let Some(play) = &self.play else { return };
+        let number = season_number(episode);
         let season_id = match episodes::season_id(episode) {
             Some(season) => season.to_owned(),
             None if number.is_some() => String::new(),
@@ -303,7 +313,7 @@ impl Controller {
             TrackPick::Explicit(_) => play.subtitle().filter(|&index| index >= 0).map_or(TrackOverride::None, TrackOverride::Stream),
             TrackPick::Unset => TrackOverride::None,
         };
-        let title = if episode.series_name.is_empty() { play.overlay.title.clone() } else { episode.series_name.clone() };
+        let title = if episode.series_name.is_empty() { self.overlay.title.clone() } else { episode.series_name.clone() };
         self.request_playback(PlaybackRequest {
             item_id: episode.item_id().to_owned(),
             series_id: play.series_id.clone(),
@@ -314,8 +324,8 @@ impl Controller {
             overlay: Overlay {
                 title,
                 subtitle: episode_subtitle(episode),
-                backdrop: play.overlay.backdrop.clone(),
-                logo: play.overlay.logo.clone().or_else(|| self.series_logo(&play.series_id)),
+                backdrop: self.overlay.backdrop.clone(),
+                logo: self.overlay.logo.clone().or_else(|| self.series_logo(&play.series_id)),
             },
             tracks: TrackOverrides { audio: play.audio().map_or(TrackOverride::None, TrackOverride::Stream), subtitle },
             allow_version_prompt: false,
