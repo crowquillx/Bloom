@@ -378,9 +378,29 @@ fn an_unplugged_screen_takes_its_settings_along() {
     manager.set_refresh_rate(24.0).unwrap();
     desktop.told();
     desktop.screens.lock().unwrap().remove(0);
-    assert_eq!((manager.set_hdr(false), manager.restore_refresh_rate()), (Ok(()), Ok(())));
+    assert_eq!((manager.set_hdr(false), manager.restore_refresh_rate()), (Err(DisplayError::ScreenAway), Err(DisplayError::ScreenAway)));
     assert!(desktop.told().is_empty(), "the other screen was never switched");
-    assert!(!manager.needs_hdr_restore() && !manager.needs_refresh_restore());
+    // The next film goes on the other one, and only that goes back.
+    manager.set_refresh_rate(24.0).unwrap();
+    assert!(!manager.needs_hdr_restore() && manager.needs_refresh_restore());
+    manager.restore_refresh_rate().unwrap();
+    assert_eq!(desktop.told(), ["DP-1 24000", "DP-1 60000"]);
+}
+
+#[test]
+fn a_screen_that_was_off_for_a_while_is_still_restored() {
+    let _turn = turn();
+    let desktop = FakeDesktop::with(vec![screen("HDMI-A-1", Hdr::Off)]);
+    let manager = desktop.manager();
+    manager.capture_original_refresh_rate();
+    manager.set_hdr(true).unwrap();
+    manager.set_refresh_rate(24.0).unwrap();
+    let screen = desktop.screens.lock().unwrap().remove(0);
+    assert_eq!((manager.set_hdr(false), manager.restore_refresh_rate()), (Err(DisplayError::ScreenAway), Err(DisplayError::ScreenAway)));
+    desktop.screens.lock().unwrap().push(screen);
+    assert_eq!((manager.set_hdr(false), manager.restore_refresh_rate()), (Ok(()), Ok(())));
+    let now = desktop.screens().unwrap().remove(0);
+    assert_eq!((now.hdr, now.mode.unwrap().refresh), (Hdr::Off, 60_000));
 }
 
 #[test]

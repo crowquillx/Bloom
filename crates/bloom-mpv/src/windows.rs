@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use self::host_window::HostWindow;
 use crate::backend::{BackendOptions, PlayerBackend, VideoOutput};
-use crate::embed::{log_level, render_options};
+use crate::embed::{is_audio_only, log_level, render_options};
 use crate::event::{BackendEvent, ErrorKind};
 use crate::factory::WINDOWS_LIBMPV;
 use crate::geometry::Viewport;
@@ -72,6 +72,7 @@ impl Host for ChildWindowHost {
 
     fn options(&self, args: &[String]) -> Vec<(&'static str, String)> {
         let mut options = render_options(args);
+        if is_audio_only(args) { return options; }
         match self.0.open() {
             Some(window) => options.push(("wid", window.to_string())),
             None => log::warn!("no window to embed mpv in; it will open its own"),

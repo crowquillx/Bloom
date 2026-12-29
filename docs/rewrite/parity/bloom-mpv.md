@@ -83,7 +83,9 @@ display, GPU, HDR screen or receiver; the desktops were tried in a virtual machi
 | Compatible multiples skip the switch | done | `src/display/rates.rs` |
 | Capture, restore, and tracking of what needs a restore | done | `src/display.rs` |
 | A newer call replaces the running one | done; calls block a worker and answer `Superseded` in place of `*Finished` signals. A `DisplayClaim` ends with a cancel, also between two calls | `src/display.rs` |
-| Shutdown restores HDR, then refresh, without waiting | done | `src/display/command.rs` |
+| Shutdown restores HDR, then refresh | done; waits up to 1.5 s for a desktop, and on Windows (new), for nothing with commands on Linux | `src/display.rs`, `src/display/command.rs` |
+| A screen that is off when it should be restored stays to be restored; a film on another screen ends that (new) | done, with a stand-in desktop | `src/display.rs` |
+| Theme songs and interface sounds open no window on Windows, not even for a cover (new); `--no-name` reaches embedded mpv as `name=no` | done, unverified: no Windows machine | `src/embed.rs`, `src/libmpv/options.rs` |
 | HDR before refresh at start | the caller's order, so `bloom-services` | |
 | Current refresh rate on Linux | supplied by the UI through `DisplayOptions::current_refresh_rate`; 60 Hz without it | `src/display.rs` |
 | Linux without commands (new): KDE, GNOME, Cinnamon, Sway, Hyprland, Mango, Umbriel, Jay, gamescope, X11 and any `wlr-output-management` desktop | done, tried in a virtual machine with a virtual HDR screen, see `docs/linux-hdr.md` | `src/display/desktop.rs`, `src/display/linux/` |

@@ -84,6 +84,8 @@ pub enum DisplayError {
     TimedOut,
     /// The settings hold no command for this.
     NotConfigured,
+    /// The screen to restore is off or unplugged. It is still to be restored once it is back.
+    ScreenAway,
     Failed(String),
 }
 
@@ -92,6 +94,7 @@ impl fmt::Display for DisplayError {
         match self {
             Self::Superseded => f.write_str("replaced by a newer display operation"),
             Self::TimedOut => f.write_str("the display did not switch in time"),
+            Self::ScreenAway => f.write_str("the screen to restore is off or unplugged"),
             Self::NotConfigured => f.write_str("no display command is configured"),
             Self::Failed(reason) => f.write_str(reason),
         }
@@ -187,7 +190,7 @@ impl State {
     fn needs_refresh_restore(&self) -> bool { self.rate_changed || self.original_rate.is_some() }
     fn needs_restore(&self) -> bool { self.original_hdr.is_some() || self.needs_refresh_restore() }
 
-    /// The screen to restore was unplugged, and what it showed went with it.
+    /// The screen to restore is gone while another is used, and what it showed went with it.
     fn forget_screen(&mut self) {
         (self.screen, self.original_mode, self.original_hdr, self.original_rate, self.rate_changed) = (None, None, None, None, false);
     }
@@ -245,7 +248,7 @@ impl DisplayManager {
             self.desktop_without(&state.settings.refresh_rate_command)
         };
         if let Some(desktop) = desktop {
-            match self.look(&Cancel::default(), desktop) {
+            match self.look(&Cancel::default(), desktop, false) {
                 Ok(screen) => { let mut state = self.lock(); if !state.is_void(claim) { state.keep_mode(&screen); } }
                 Err(error) => log::warn!("cannot tell the display's original mode: {error}"),
             }
@@ -321,18 +324,23 @@ impl DisplayManager {
 
     fn desktop_without(&self, command: &str) -> Option<Arc<dyn Desktop>> { self.options.desktop.clone().filter(|_| command.trim().is_empty()) }
 
-    /// The screen Bloom is on. While something is to be restored, the screen that is about.
-    fn look(&self, cancel: &Cancel, desktop: Arc<dyn Desktop>) -> Result<Screen, DisplayError> {
+    /// The screen Bloom is on. While something is to be restored, the screen that is about. If that
+    /// one is gone, a film goes on with another; to `restore` it, it has to come back.
+    fn look(&self, cancel: &Cancel, desktop: Arc<dyn Desktop>, restore: bool) -> Result<Screen, DisplayError> {
         let screens = worker::run(cancel, self.options.deadline, move |_| desktop.screens().map_err(DisplayError::Failed))?;
         let mut state = self.lock();
         state.several_screens = screens.len() > 1;
         let known = state.screen.clone().filter(|_| state.needs_restore());
         let screen = match known {
-            Some(name) => screens.iter().find(|screen| screen.name == name).or_else(|| {
-                log::info!("{name} is gone, and what was to be restored with it");
-                state.forget_screen();
-                desktop::own_screen(&screens)
-            }),
+            Some(name) => match screens.iter().find(|screen| screen.name == name) {
+                None if restore => return Err(DisplayError::ScreenAway),
+                None => {
+                    log::info!("{name} is gone, and what was to be restored with it");
+                    state.forget_screen();
+                    desktop::own_screen(&screens)
+                }
+                found => found,
+            },
             None => desktop::own_screen(&screens),
         };
         let screen = screen.ok_or_else(|| DisplayError::Failed("no screen is on".into()))?;
@@ -372,7 +380,7 @@ impl DisplayManager {
 
     fn set_desktop_hdr(&self, turn: &Turn, desktop: Arc<dyn Desktop>, enabled: bool) -> Result<(), DisplayError> {
         let mut switch = HdrSwitch { requested: enabled, before: false };
-        let result = self.look(&turn.cancel, desktop.clone()).and_then(|screen| {
+        let result = self.look(&turn.cancel, desktop.clone(), !enabled).and_then(|screen| {
             let asked = desktop.clone();
             let announced = worker::run(&turn.cancel, self.options.deadline, move |_| Ok(asked.announces_hdr()))?;
             {
@@ -401,7 +409,7 @@ impl DisplayManager {
     }
 
     fn switch_desktop_rate(&self, turn: &Turn, desktop: Arc<dyn Desktop>, hz: f64) -> Result<RefreshSwitch, DisplayError> {
-        let screen = self.look(&turn.cancel, desktop.clone())?;
+        let screen = self.look(&turn.cancel, desktop.clone(), false)?;
         let current = screen.mode.clone().ok_or_else(|| DisplayError::Failed(format!("{} does not say its refresh rate", screen.name)))?;
         let stays = |skipped_compatible_multiple| Ok(RefreshSwitch { changed: false, skipped_compatible_multiple, effective_rate: current.hz() });
         if rates::is_same_rate(current.hz(), hz, false) { return stays(false); }
@@ -425,8 +433,7 @@ impl DisplayManager {
     }
 
     fn restore_desktop_mode(&self, turn: &Turn, desktop: Arc<dyn Desktop>) -> Result<(), DisplayError> {
-        let screen = self.look(&turn.cancel, desktop.clone())?;
-        // Nothing left means the screen itself is gone.
+        let screen = self.look(&turn.cancel, desktop.clone(), true)?;
         let Some(mode) = self.lock().original_mode.clone().filter(|mode| screen.mode.as_ref() != Some(mode)) else { return Ok(()) };
         self.set_desktop_mode(turn, desktop, screen.name, &mode)
     }
@@ -645,7 +652,9 @@ impl DisplayManager {
             RunLimits { deadline: self.options.deadline, output: 0, placement: Placement::Isolated });
         let rate = state.needs_refresh_restore().then(|| state.original_rate.unwrap_or(self.baseline));
         let switched = self.switched.clone();
+        let (done, finished) = std::sync::mpsc::channel::<()>();
         worker::queue(move || {
+            let _done = done;
             if let Some(original) = original_hdr {
                 let command = command::hdr_command(&settings.hdr_command, original);
                 match command::parse(&command) {
@@ -655,6 +664,8 @@ impl DisplayManager {
             }
             if let Some(rate) = rate { let _ = native::restore_refresh_rate(rate, &|| true); }
         });
+        // The worker ends with Bloom, and Windows takes nothing back by itself.
+        let _ = finished.recv_timeout(FAREWELL);
     }
 }
 

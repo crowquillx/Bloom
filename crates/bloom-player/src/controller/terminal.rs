@@ -18,6 +18,8 @@ const HDR_SETTLES: Duration = Duration::from_millis(300);
 /// When a display that did not go back is asked again. After the last one only the next title or
 /// quitting does.
 const RESTORE_AGAIN: [Duration; 3] = [Duration::from_secs(5), Duration::from_secs(30), Duration::from_secs(120)];
+/// How often to look for a screen that was off. It may be off all night, and looking costs nothing.
+const LOOK_AGAIN: Duration = Duration::from_secs(30);
 
 /// Why playback ends. A later reason wins when it is worse.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -64,6 +66,20 @@ impl Terminal {
 #[derive(Clone, Copy, Default, PartialEq)]
 struct Needs { hdr: bool, refresh_rate: bool }
 
+/// Whether something did not go back, and may the next time.
+#[derive(Clone, Copy, PartialEq)]
+enum Left { Nothing, Failed, ScreenAway }
+
+impl Left {
+    fn of(result: &Result<(), DisplayError>) -> Self {
+        match result {
+            Err(DisplayError::TimedOut | DisplayError::Failed(_)) => Self::Failed,
+            Err(DisplayError::ScreenAway) => Self::ScreenAway,
+            _ => Self::Nothing,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct DisplayRestore {
     /// Counts up whenever the display's next state changes hands; older work is dropped.
@@ -80,8 +96,6 @@ pub(crate) struct DisplayRestore {
     /// The movie whose screen holds the display, and when it must let go.
     after_movie: Option<(u64, Timer)>,
 }
-
-fn is_worth_another_try(result: &Result<(), DisplayError>) -> bool { matches!(result, Err(DisplayError::TimedOut | DisplayError::Failed(_))) }
 
 impl DisplayRestore {
     pub fn is_under_way(&self) -> bool { self.under_way }
@@ -296,35 +310,41 @@ impl Controller {
         // Queued, so that a title that starts right now still keeps the display.
         self.later(move |c| {
             if c.restore.turn.load(Ordering::Acquire) != turn { return; }
-            if !needs.hdr { return c.restore_refresh_rate(false, tried); }
+            if !needs.hdr { return c.restore_refresh_rate(Left::Nothing, tried); }
             // HDR goes first: leaving it may set another mode.
             c.display_work(|display| display.set_hdr(false), move |c, result| {
                 if let Err(error) = &result { log::warn!(target: "bloom.display", "HDR was not turned off: {error:?}"); }
-                let failed = is_worth_another_try(&result);
+                let hdr = Left::of(&result);
                 if !needs.refresh_rate {
-                    c.display_given_back(Needs { hdr: failed, refresh_rate: false }, tried);
+                    c.display_given_back(hdr, Left::Nothing, tried);
                 } else if result.is_ok() {
-                    c.restore.settle_timer = Some(c.after(HDR_SETTLES, move |c| c.restore_refresh_rate(false, tried)));
+                    c.restore.settle_timer = Some(c.after(HDR_SETTLES, move |c| c.restore_refresh_rate(Left::Nothing, tried)));
                 } else {
-                    c.restore_refresh_rate(failed, tried);
+                    c.restore_refresh_rate(hdr, tried);
                 }
             });
         });
     }
 
-    fn restore_refresh_rate(&mut self, hdr_failed: bool, tried: usize) {
+    fn restore_refresh_rate(&mut self, hdr: Left, tried: usize) {
         self.display_work(DisplayClaim::restore_refresh_rate, move |c, result| {
-            c.display_given_back(Needs { hdr: hdr_failed, refresh_rate: is_worth_another_try(&result) }, tried);
+            c.display_given_back(hdr, Left::of(&result), tried);
             if let Err(error) = result { log::warn!(target: "bloom.display", "The refresh rate was not restored: {error:?}"); }
         });
     }
 
-    /// One round is over, and `left` did not go back. Quitting has a way of its own for that.
-    fn display_given_back(&mut self, left: Needs, tried: usize) {
+    /// One round is over. Quitting has a way of its own for what did not go back.
+    fn display_given_back(&mut self, hdr: Left, refresh_rate: Left, tried: usize) {
         self.restore.under_way = false;
+        let left = Needs { hdr: hdr != Left::Nothing, refresh_rate: refresh_rate != Left::Nothing };
         if left == Needs::default() || self.is_closing() { return; }
-        let Some(&pause) = RESTORE_AGAIN.get(tried) else { return };
-        self.restore.settle_timer = Some(self.after(pause, move |c| c.give_display_back(left, tried + 1)));
+        // Nothing was tried with a screen that is off.
+        let is_away = [hdr, refresh_rate].contains(&Left::ScreenAway);
+        let (pause, tried) = if is_away { (LOOK_AGAIN, tried) } else {
+            let Some(&pause) = RESTORE_AGAIN.get(tried) else { return };
+            (pause, tried + 1)
+        };
+        self.restore.settle_timer = Some(self.after(pause, move |c| c.give_display_back(left, tried)));
     }
 
     pub fn restore_parked_display(&mut self) {

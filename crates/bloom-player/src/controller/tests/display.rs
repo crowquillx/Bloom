@@ -412,6 +412,22 @@ fn a_desktop_needs_no_commands() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn a_tv_that_is_switched_off_after_the_film_goes_back_once_it_is_on() {
+    let (mut rig, desktop) = FakeDesktop::rig("fake", &[("HDMI-A-1", Hdr::Off)]);
+    rig.play(movie_request("movie-1"));
+    rig.start_pictures();
+    let tv = desktop.0.lock().unwrap().remove(0);
+    rig.act(|player| player.stop());
+    for _ in 0..200 { rig.pass(30); }
+    assert!(rig.display.needs_hdr_restore() && rig.display.needs_refresh_restore());
+    desktop.0.lock().unwrap().push(tv);
+    rig.pass(30);
+    rig.pass(1);
+    assert_eq!(desktop.first(), (Hdr::Off, 60_000));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn the_film_opens_on_the_screen_that_was_switched() {
     let (mut rig, _desktop) = FakeDesktop::rig("fake", &[("DP-2", Hdr::Off), ("HDMI-A-1", Hdr::Off)]);
     rig.play(movie_request("movie-1"));

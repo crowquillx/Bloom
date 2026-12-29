@@ -10,10 +10,14 @@ const MOVE_SETTLE: Duration = Duration::from_millis(75);
 /// After minimize, maximize, restore or a scale change, which animate.
 const STATE_SETTLE: Duration = Duration::from_millis(90);
 
+/// Theme songs and interface sounds. Without this mpv would open a window for a cover picture.
+pub(crate) fn is_audio_only(args: &[String]) -> bool { args.iter().any(|arg| arg == "--no-video") }
+
 /// mpv's output options for the render API named in Bloom's own `--bloom-windows-*` arguments.
 /// Without a choice, mpv picks one.
 pub(crate) fn render_options(args: &[String]) -> Vec<(&'static str, String)> {
     let value = |name: &str| args.iter().rev().find_map(|arg| arg.strip_prefix(name)).map(|value| value.trim().to_lowercase());
+    if is_audio_only(args) { return vec![("vo", "null".to_owned())]; }
     let api = value("--bloom-windows-render-api=");
     let ten_bit = matches!(value("--bloom-windows-10bit-output=").as_deref(), Some("yes" | "true" | "1"));
     let mut options = vec![("vo", "gpu-next")];
@@ -86,6 +90,7 @@ mod tests {
         };
         const TEN_BIT: &str = "--bloom-windows-10bit-output=yes";
         assert_eq!(options(&[]), ["vo=gpu-next"]);
+        assert_eq!(options(&["--no-video"]), ["vo=null"]);
         assert_eq!(options(&["--bloom-windows-render-api=auto", TEN_BIT]), ["vo=gpu-next"]);
         assert_eq!(options(&["--bloom-windows-render-api=metal"]), ["vo=gpu-next"]);
         assert_eq!(options(&["--bloom-windows-render-api=d3d11"]), ["vo=gpu-next", "gpu-api=d3d11", "gpu-context=d3d11"]);

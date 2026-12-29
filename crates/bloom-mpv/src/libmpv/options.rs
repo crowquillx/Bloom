@@ -26,9 +26,10 @@ pub(super) fn plan(args: &[String], config_dir: &Path) -> Startup {
     let shaders = split.shaders.iter().map(|path| resolve_portable_path(path, config_dir)).collect();
     let options = split.other.iter().filter_map(|arg| {
         let option = arg.strip_prefix("--")?;
-        let (name, value) = option.split_once('=').unwrap_or((option, "yes"));
-        // The last two are command line spellings that the client API does not know.
-        let allowed = is_safe_builtin_profile(arg) || !is_bloom_managed(name) && !matches!(name, "no-osc" | "display-fps");
+        // `--no-video` is a command line spelling, and the client API knows only `video=no`.
+        let (name, value) = option.split_once('=').or_else(|| option.strip_prefix("no-").map(|name| (name, "no"))).unwrap_or((option, "yes"));
+        // Not in every libmpv.
+        let allowed = is_safe_builtin_profile(arg) || !is_bloom_managed(name) && !matches!(name, "osc" | "display-fps");
         if !allowed { log::debug!("Skipping embedded mpv option {name}"); }
         allowed.then(|| (name.to_owned(), value.to_owned()))
     }).collect();
@@ -89,12 +90,12 @@ mod tests {
     #[test]
     fn only_options_bloom_does_not_manage_pass() {
         let args = list(&["--target-colorspace-hint=auto", "--target-colorspace-hint-mode=target", "--gpu-api=vulkan", "--gpu-context=winvk",
-            "--vulkan-device=GPU-1", "--wid=12345", "--profile=fast", "--profile=high-quality", "--profile=custom", "--no-osc", "--deband",
+            "--vulkan-device=GPU-1", "--wid=12345", "--profile=fast", "--profile=high-quality", "--profile=custom", "--no-osc", "--no-video", "--deband",
             "--sub-font=\"Noto Sans\"", "stray"]);
         let pair = |name: &str, value: &str| (name.to_owned(), value.to_owned());
         assert_eq!(plan(&args, Path::new("/cfg")).options, [
             pair("target-colorspace-hint", "auto"), pair("target-colorspace-hint-mode", "target"), pair("profile", "fast"),
-            pair("profile", "high-quality"), pair("deband", "yes"), pair("sub-font", "Noto Sans"),
+            pair("profile", "high-quality"), pair("video", "no"), pair("deband", "yes"), pair("sub-font", "Noto Sans"),
         ]);
     }
 
