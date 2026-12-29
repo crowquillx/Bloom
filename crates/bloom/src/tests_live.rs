@@ -475,3 +475,30 @@ fn back_during_a_sign_in_abandons_it() {
     rig.rt.update(|s, tx| { s.onboarding.as_mut().expect("setup").step = Step::SignIn; live::account::sign_in(s, tx); });
     rig.until("the second sign-in", |_| auth.is_authenticated());
 }
+
+#[test]
+fn a_sign_in_left_before_a_worker_took_it_on_never_begins() {
+    let mut rig = opening("", |_| {});
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let held = std::sync::Arc::new(std::sync::Mutex::new(held));
+    rig.rt.update(|s, tx| {
+        // More than there are workers.
+        for n in 0..16 {
+            let held = held.clone();
+            s.ask(format!("held-{n}"), move |_| { let _ = held.lock().unwrap().recv(); Ok(()) }, |_, _, _: live::Result<()>| {});
+        }
+        let setup = s.onboarding.as_mut().expect("setup");
+        (setup.step, setup.gate, setup.address) = (Step::SignIn, Gate::Password, TextEdit::new("https://media.test"));
+        (setup.username, setup.password) = (TextEdit::new("alice"), TextEdit::new("secret"));
+        live::account::sign_in(s, tx);
+        live::account::step_back(s);
+    });
+    // Time for whatever Back left to a thread.
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    drop(release);
+    rig.quiet();
+    let auth = rig.rt.state.live.as_ref().expect("servers").reader.auth.clone();
+    assert!(!auth.is_authenticated());
+    rig.rt.update(live::account::sign_in);
+    rig.until("the next sign-in", |_| auth.is_authenticated());
+}

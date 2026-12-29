@@ -15,7 +15,7 @@ use bloom_profiles::{WorkspaceError, WorkspaceEvent};
 use bloom_services::AuthEvent;
 use bloom_services::{DeviceList, Devices as AccountDevices, Revoked};
 use bloom_services::library::RatingScale;
-use bloom_services::auth::{DeviceSignInMethod, DeviceSignInState, SignIn, SignInOptionsState};
+use bloom_services::auth::{Attempt, DeviceSignInMethod, DeviceSignInState, SignIn, SignInOptionsState};
 use rune::{TextEdit, Tx};
 use std::collections::HashMap;
 
@@ -59,9 +59,17 @@ fn show(s: &mut Bloom, step: SignIn, tx: &mut Tx) {
     s.enter_page(tx);
 }
 
-fn work(s: &mut Bloom, run: impl FnOnce(&super::Reader) -> super::Result<SignIn> + Send + 'static) {
+/// Something of a sign-in that Back can abandon, also before a worker took it on.
+fn attempt(s: &mut Bloom) -> Attempt {
+    let new = Attempt::default();
+    if let Some(live) = &mut s.live { live.signing = new.clone(); }
+    new
+}
+
+fn work(s: &mut Bloom, run: impl FnOnce(&super::Reader, &Attempt) -> super::Result<SignIn> + Send + 'static) {
+    let attempt = attempt(s);
     if let Some(setup) = &mut s.onboarding { (setup.busy, setup.problem) = (true, String::new()); }
-    s.ask("sign-in", run, |s, tx, result| match result {
+    s.ask("sign-in", move |reader| run(reader, &attempt), |s, tx, result| match result {
         Ok(step) => show(s, step, tx),
         Err(error) => { if let Some(setup) = &mut s.onboarding { (setup.busy, setup.problem) = (false, error.user_message().to_owned()); } }
     });
@@ -94,19 +102,19 @@ pub fn sign_in(s: &mut Bloom, tx: &mut Tx) {
     if s.live.is_none() { return onboarding::go_on(s, tx); }
     let Some(setup) = &mut s.onboarding else { return };
     let (address, username, password) = (tidy(&setup.address.text), setup.username.text.trim().to_owned(), Secret::from(setup.password.text.as_str()));
-    work(s, move |reader| reader.auth.sign_in(&address, &username, &password));
+    work(s, move |reader, attempt| reader.auth.sign_in_as(attempt, &address, &username, &password));
 }
 
 pub fn choose_profile(s: &mut Bloom, id: String) {
     if let Some(setup) = &mut s.onboarding { setup.chosen.clone_from(&id); }
-    work(s, move |reader| reader.auth.select_profile(&id));
+    work(s, move |reader, attempt| reader.auth.select_profile_as(attempt, &id));
 }
 
 pub fn enter_pin(s: &mut Bloom) {
     let Some(setup) = &mut s.onboarding else { return };
     let (Gate::Pin(id), pin) = (setup.gate.clone(), Secret::from(setup.pin.text.trim())) else { return };
     setup.pin = TextEdit::new("");
-    work(s, move |reader| reader.auth.verify_pin(&id, &pin));
+    work(s, move |reader, attempt| reader.auth.verify_pin_as(attempt, &id, &pin));
 }
 
 /// A code to approve on another device, instead of typing a password with a remote.
@@ -115,27 +123,38 @@ pub fn start_code(s: &mut Bloom) {
     let Some(setup) = &mut s.onboarding else { return };
     (setup.gate, setup.code, setup.problem) = (Gate::Code, Code::default(), String::new());
     let address = tidy(&setup.address.text);
-    s.ask("code", move |reader| reader.auth.start_device_sign_in(&address), |s, _, result| if let (Err(error), Some(setup)) = (result, &mut s.onboarding) { setup.problem = error.user_message().to_owned(); });
+    let attempt = attempt(s);
+    s.ask("code", move |reader| reader.auth.start_device_sign_in_as(&attempt, &address), |s, _, result| if let (Err(error), Some(setup)) = (result, &mut s.onboarding) { setup.problem = error.user_message().to_owned(); });
 }
 
 /// Leaves the step of a sign-in without finishing it.
 pub fn step_back(s: &mut Bloom) -> bool {
     let Some(live) = &s.live else { return false };
-    let auth = live.reader.auth.clone();
+    let (auth, attempt) = (live.reader.auth.clone(), live.signing.clone());
     let Some(setup) = &mut s.onboarding else { return false };
     // Whatever is being asked is about the step that is left, and must not lead on from the one before.
     let asking = std::mem::take(&mut setup.busy);
     setup.problem.clear();
     let step = setup.step;
     s.forget("sign-in");
+    // Here and not on a thread, so that it cannot reach a sign-in that is started next.
+    if asking { attempt.cancel(); }
+    let abandon = |attempt: Attempt| { let auth = auth.clone(); std::thread::spawn(move || auth.abandon_sign_in(&attempt)); };
     let Some(setup) = s.onboarding.as_mut().filter(|_| step == Step::SignIn) else { return false };
     match setup.gate {
-        // A sign-in that is under way would finish after all.
-        Gate::Password => { if asking { std::thread::spawn(move || auth.abandon_sign_in()); } false }
-        Gate::Code => { setup.gate = Gate::Password; std::thread::spawn(move || auth.cancel_device_sign_in()); setup.password_allowed }
+        // It may have signed in already.
+        Gate::Password => { if asking { abandon(attempt); } false }
+        Gate::Code => {
+            setup.gate = Gate::Password;
+            let password = setup.password_allowed;
+            attempt.cancel();
+            auth.cancel_device_sign_in();
+            abandon(attempt);
+            password
+        }
         Gate::Pin(_) => { setup.gate = Gate::Profiles; true }
         // Half signed in: that session is of no use.
-        Gate::Profiles => { setup.gate = Gate::Password; setup.password = TextEdit::new(""); std::thread::spawn(move || auth.abandon_sign_in()); true }
+        Gate::Profiles => { setup.gate = Gate::Password; setup.password = TextEdit::new(""); abandon(auth.latest_attempt()); true }
     }
 }
 

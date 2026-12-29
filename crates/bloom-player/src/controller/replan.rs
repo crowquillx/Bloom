@@ -51,6 +51,8 @@ struct Queued {
     /// Set when the viewer picked another track since the request in flight.
     audio: Option<Option<i32>>,
     subtitle: Option<Option<i32>>,
+    /// mpv went to `position` already, in the stream it has.
+    is_there: bool,
 }
 
 impl Replans {
@@ -106,7 +108,8 @@ impl Controller {
         if self.state() == PlaybackState::Loading { return self.seek(target); }
         if !self.state().is_running() { return; }
         let Some(play) = &mut self.play else { return };
-        let needs_reanchor = play.part().is_some_and(|part| part.descriptor.stream.seek_requires_reanchor);
+        // A stream that is on its way replaces this one, which only a seek to a place outlives.
+        let needs_reanchor = self.replans.is_in_flight() || play.part().is_some_and(|part| part.descriptor.stream.seek_requires_reanchor);
         if play.jump.is_some() || needs_reanchor || self.replans.is_reloading() || play.find(target).0 != play.active { return self.seek(target); }
         // mpv knows better where it is.
         play.goes_to(target, false);
@@ -125,7 +128,11 @@ impl Controller {
             cache_end: play.cache_end,
         };
         let target = match window.seek_to(seconds) {
-            Seek::Local(target) => target,
+            Seek::Local(target) => {
+                // The stream that was asked for replaces this one, and has to go there too.
+                if self.replans.is_in_flight() && self.request_replan(true, Some(PartPosition(seconds))) && let Some(queued) = &mut self.replans.queued { queued.is_there = true; }
+                target
+            }
             Seek::Reanchor { source, .. } if self.request_replan(true, Some(PartPosition(source))) => return,
             Seek::Reanchor { fallback, .. } => fallback,
         };
@@ -159,8 +166,11 @@ impl Controller {
         self.ask_about(self.title(), move |api| api.descriptor(&call), move |c, answer| {
             if !matches!(c.terminal, Terminal::None) || !c.state().is_running() { return; }
             if c.play.as_mut().and_then(|play| play.jump.take_if(|jump| jump.id == id)).is_none() { return; }
+            let is_valid = answer.as_ref().is_ok_and(|descriptor| descriptor.stream.is_valid());
+            // It stays where it is, so that is the place to report again.
+            if !is_valid && let Some(play) = &mut c.play { play.approach.take_if(|approach| approach.target == target); }
             match answer {
-                Ok(descriptor) if descriptor.stream.is_valid() => c.go_on_in_part(index, within, descriptor, sessions_expire),
+                Ok(descriptor) if is_valid => c.go_on_in_part(index, within, descriptor, sessions_expire),
                 Ok(_) => log::warn!(target: "bloom.playback", "The server has no stream for part {}", index + 1),
                 Err(error) => log::warn!(target: "bloom.playback", "Part {} cannot be opened: {}", index + 1, error.user_message),
             }
@@ -199,7 +209,7 @@ impl Controller {
         if let Some(running) = &self.replans.in_flight {
             let earlier = self.replans.queued.take();
             // A change of tracks also moves the stream, so both become one change of tracks.
-            let mut queued = Queued { is_seek: is_seek && earlier.as_ref().is_none_or(|queued| queued.is_seek), position: None, audio: None, subtitle: None };
+            let mut queued = Queued { is_seek: is_seek && earlier.as_ref().is_none_or(|queued| queued.is_seek), position: None, audio: None, subtitle: None, is_there: false };
             if let Some(earlier) = earlier { (queued.position, queued.audio, queued.subtitle) = (earlier.position, earlier.audio, earlier.subtitle); }
             if is_seek {
                 queued.position = position;
@@ -255,6 +265,8 @@ impl Controller {
             self.undo_pick(TrackKind::Subtitle, subtitle);
         }
         self.check_pending_download();
+        // This stream stays, and is where the viewer wants it.
+        self.replans.queued.take_if(|queued| queued.is_seek && queued.is_there);
         self.send_queued_replan(self.play.as_ref().map_or_else(PartPosition::default, |play| play.at));
         self.release_held_picks();
     }
@@ -309,6 +321,8 @@ impl Controller {
         let Some(queued) = self.replans.queued.take() else { return };
         let position = Some(queued.position.unwrap_or(position));
         if queued.audio.is_none() && queued.subtitle.is_none() {
+            // The new stream may hold every place.
+            if let Some(to) = queued.position.filter(|_| self.part().is_some_and(|part| !part.descriptor.stream.seek_requires_reanchor)) { return self.seek_to_source(to.0); }
             self.request_replan(queued.is_seek, position);
             return;
         }

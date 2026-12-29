@@ -191,8 +191,11 @@ impl DeviceSignInFlow {
     }
 
     /// The code was abandoned: withdraws it, so that nobody approves a request nobody waits for.
-    fn abandon(&self) -> bool {
+    fn abandon_if(&self, may: impl Fn(&Target) -> bool) -> bool {
         let mut flow = lock(&self.flow);
+        if !flow.target.as_deref().is_some_and(may) {
+            return false;
+        }
         let withdraw = (flow.state == DeviceSignInState::Waiting)
             .then(|| flow.target.clone().map(|target| (target, flow.device_code.clone())))
             .flatten();
@@ -231,6 +234,12 @@ impl Auth {
     /// Asks the server found by [`Auth::check_sign_in_options`] for a code. After that the flow
     /// goes on by itself: watch [`Auth::device_sign_in`].
     pub fn start_device_sign_in(&self, address: &str) -> Result<()> {
+        self.start_device_sign_in_as(&Attempt::default(), address)
+    }
+
+    /// [`start_device_sign_in`](Self::start_device_sign_in) that can be abandoned from the moment
+    /// it is asked for.
+    pub fn start_device_sign_in_as(&self, attempt: &Attempt, address: &str) -> Result<()> {
         let found = self.found_server();
         let offered = found.options.device
             && found.options.state == SignInOptionsState::Ready
@@ -240,7 +249,7 @@ impl Auth {
         let adapter = adapter
             .filter(|_| offered)
             .ok_or_else(|| ServiceError::refused("This server doesn't offer sign-in with a code."))?;
-        self.leave(Leaving::Suspend);
+        self.leave_for(attempt)?;
         let target = Arc::new(Target {
             adapter,
             context: self.0.device.context(&found.base_url),
@@ -248,11 +257,13 @@ impl Auth {
             detected: found.detected,
             method: if quick_connect { DeviceSignInMethod::QuickConnect } else { DeviceSignInMethod::Code },
             can_withdraw: found.can_withdraw,
-            attempt: self.begin_attempt(),
+            attempt: attempt.clone(),
         });
         let cancel = CancelToken::new();
         {
             let mut flow = lock(&self.0.device_sign_in.flow);
+            // Whoever abandons it cancels the attempt first and ends the flow next.
+            attempt.check()?;
             flow.reset();
             flow.target = Some(target.clone());
             flow.cancel = cancel.clone();
@@ -265,7 +276,16 @@ impl Auth {
 
     /// Abandons the flow and withdraws its code.
     pub fn cancel_device_sign_in(&self) {
-        if self.0.device_sign_in.abandon() {
+        self.end_device_sign_in_if(|_| true);
+    }
+
+    /// Leaves alone a flow that a newer sign-in started meanwhile.
+    pub(super) fn end_abandoned_device_sign_in(&self) {
+        self.end_device_sign_in_if(|target| target.attempt.check().is_err());
+    }
+
+    fn end_device_sign_in_if(&self, may: impl Fn(&Target) -> bool) {
+        if self.0.device_sign_in.abandon_if(may) {
             self.emit(AuthEvent::DeviceSignInChanged);
         }
     }

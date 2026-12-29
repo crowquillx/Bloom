@@ -9,7 +9,7 @@ use bloom_http::NetworkFailure;
 use bloom_http::testing::Reply;
 use bloom_models::provider::ProviderKind;
 use bloom_services::ServiceError;
-use bloom_services::auth::{SignIn, SignInStep};
+use bloom_services::auth::{Attempt, SignIn, SignInStep};
 use support::*;
 
 const ME: &str = r#"{"id":"42","username":"Alice","role":"user","permissions":[],"download_allowed":true}"#;
@@ -103,7 +103,7 @@ fn choosing_a_server_type_leaves_a_live_session_saved() {
 fn backing_out_of_the_profiles_keeps_a_saved_account() {
     let (_queue, app) = silo_without_profile();
     assert_eq!(app.auth.restore(), Ok(Some(SignIn::ChooseProfile)));
-    app.auth.abandon_sign_in();
+    app.auth.abandon_sign_in(&app.auth.latest_attempt());
     assert_eq!(app.auth.step(), SignInStep::Credentials);
     assert_eq!((app.stored("erin", AccessToken), app.stored("erin", RefreshToken)), ("access-1".into(), "refresh-1".into()));
     assert_eq!(app.auth.activate("erin"), Ok(SignIn::ChooseProfile));
@@ -113,7 +113,7 @@ fn backing_out_of_the_profiles_keeps_a_saved_account() {
     queue.reply(200, SILO_LOGIN.replace("access-1", "access-2"));
     app.auth.set_provider_choice(Some(ProviderKind::Silo));
     assert_eq!(app.auth.sign_in(SILO, "Alice", &"password".into()), Ok(SignIn::ChooseProfile));
-    app.auth.abandon_sign_in();
+    app.auth.abandon_sign_in(&app.auth.latest_attempt());
     assert_eq!(app.stored("erin", AccessToken), "access-2");
 }
 
@@ -123,7 +123,7 @@ fn backing_out_of_a_new_sign_in_leaves_no_credentials() {
     let app = App::new(&queue.http);
     app.auth.set_provider_choice(Some(ProviderKind::Silo));
     // Twice: the account is listed the second time, but still has nothing saved.
-    let ways: [fn(&App); 2] = [|app| app.auth.abandon_sign_in(), |app| app.auth.set_provider_choice(None)];
+    let ways: [fn(&App); 2] = [|app| app.auth.abandon_sign_in(&app.auth.latest_attempt()), |app| app.auth.set_provider_choice(None)];
     for back_out in ways {
         queue.reply(200, SILO_LOGIN).reply(200, TWO_PROFILES);
         assert_eq!(app.auth.sign_in(SILO, "Alice", &"password".into()), Ok(SignIn::ChooseProfile));
@@ -133,6 +133,32 @@ fn backing_out_of_a_new_sign_in_leaves_no_credentials() {
         assert_eq!((app.stored(&id, AccessToken), app.stored(&id, RefreshToken)), (String::new(), String::new()));
         assert_eq!(app.auth.active_connection(), None);
     }
+}
+
+#[test]
+fn an_abandoned_sign_in_touches_no_other() {
+    let (queue, app) = silo_app();
+    // Given up before a thread took it on: nothing is asked, and whoever is signed in stays.
+    let attempt = Attempt::default();
+    attempt.cancel();
+    let gone = Err(ServiceError::SessionChanged);
+    assert_eq!(app.auth.sign_in_as(&attempt, SILO, "Bob", &"password".into()), gone);
+    assert_eq!(app.auth.select_profile_as(&attempt, "profile-1"), gone);
+    app.auth.abandon_sign_in(&attempt);
+    assert!(app.auth.is_authenticated() && queue.requests().is_empty() && app.events().is_empty());
+
+    // Given up late, when another one is done already.
+    let (auth, late, second) = (app.auth.clone(), Attempt::default(), Attempt::default());
+    let slow = late.clone();
+    queue.during(move || slow.cancel(), answer(200, SILO_LOGIN)).reply(200, SILO_LOGIN).reply(200, ONE_PROFILE);
+    assert_eq!(auth.sign_in_as(&late, SILO, "Alice", &"password".into()), gone);
+    assert_eq!(auth.sign_in_as(&second, SILO, "Alice", &"password".into()), Ok(SignIn::Done));
+    app.clear_events();
+    auth.abandon_sign_in(&late);
+    assert!(auth.is_authenticated() && app.events().is_empty());
+    // Its own is left.
+    auth.abandon_sign_in(&second);
+    assert!(!auth.is_authenticated());
 }
 
 #[test]

@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use bloom_http::Method;
 use bloom_models::provider::ProviderKind;
-use bloom_services::auth::{DeviceSignInMethod, DeviceSignInState, SignInOptionsState, SignInStep};
+use bloom_services::auth::{Attempt, DeviceSignInMethod, DeviceSignInState, SignInOptionsState, SignInStep};
 use serde_json::json;
 use support::*;
 
@@ -231,6 +231,20 @@ fn a_failed_exchange_ends_the_code() {
     poll(&app, 1, &queue);
     assert_eq!(app.auth.device_sign_in().state, DeviceSignInState::Failed);
     assert_eq!(app.auth.step(), SignInStep::Credentials);
+}
+
+#[test]
+fn a_code_abandoned_before_it_was_asked_for_is_not_asked_for() {
+    let (queue, app) = fixture();
+    begin(&queue, &app);
+    let requests = queue.requests().len();
+    let late = Attempt::default();
+    late.cancel();
+    assert!(app.auth.start_device_sign_in_as(&late, JELLYFIN).is_err());
+    app.auth.abandon_sign_in(&late);
+    // The code that is shown is another one.
+    assert_eq!(app.auth.device_sign_in().state, DeviceSignInState::Waiting);
+    assert_eq!(queue.requests().len(), requests);
 }
 
 #[test]

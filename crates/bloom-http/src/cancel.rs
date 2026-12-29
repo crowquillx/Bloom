@@ -20,6 +20,9 @@ pub(crate) struct CancelHook { owner: CancelToken, id: Option<u64> }
 impl CancelToken {
     pub fn new() -> Self { Self::default() }
 
+    /// Whether both cancel the same thing.
+    pub fn is_same(&self, other: &Self) -> bool { Arc::ptr_eq(&self.0, &other.0) }
+
     pub fn is_canceled(&self) -> bool { self.0.canceled.load(Ordering::Acquire) }
 
     pub fn cancel(&self) {

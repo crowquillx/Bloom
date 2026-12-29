@@ -147,11 +147,17 @@ struct State {
     replaced: u64,
 }
 
-/// Something the user started and may abandon.
+/// Something the user started and may abandon. Made before the work is handed to a thread, it ends
+/// that work even when it has not begun by then.
 #[derive(Clone, Default)]
-struct Attempt(CancelToken);
+pub struct Attempt(CancelToken);
 
 impl Attempt {
+    /// It goes no further. See [`Auth::abandon_sign_in`] for what it did already.
+    pub fn cancel(&self) {
+        self.0.cancel();
+    }
+
     fn check(&self) -> Result<()> {
         if self.0.is_canceled() { Err(ServiceError::SessionChanged) } else { Ok(()) }
     }
@@ -471,10 +477,21 @@ impl Auth {
         self.emit(AuthEvent::SignedOut);
     }
 
-    /// Backs out of choosing a profile or entering its PIN. An account that was saved before stays
-    /// signed in on its server and saved; a sign-in that was never completed is forgotten.
-    pub fn abandon_sign_in(&self) {
-        self.suspend();
+    /// The sign-in that was started last.
+    pub fn latest_attempt(&self) -> Attempt {
+        lock(&self.0.state).attempt.clone()
+    }
+
+    /// Backs out of a sign-in, also while a profile or its PIN is asked for. An account that was
+    /// saved before stays signed in on its server and saved; a sign-in that was never completed is
+    /// forgotten. Nothing happens when a newer sign-in has begun meanwhile, or this one never did.
+    pub fn abandon_sign_in(&self, attempt: &Attempt) {
+        attempt.cancel();
+        let next = Attempt::default();
+        let is_latest = |state: &State| state.attempt.0.is_same(&attempt.0) && state.active.is_some();
+        if self.leave_if(Leaving::Suspend, &next, is_latest) {
+            self.emit(AuthEvent::SignedOut);
+        }
     }
 
     /// Deletes the active sign-in, or the one the next start would restore, without telling the
@@ -528,12 +545,28 @@ impl Auth {
     /// Ends the active session and any sign-in in progress. Emits what changed, but not
     /// [`AuthEvent::SignedOut`].
     fn leave(&self, leaving: Leaving) {
-        self.cancel_device_sign_in();
-        // Signed for the account that leaves.
-        self.0.adapters.iter().filter_map(|adapter| adapter.artwork_sources()).for_each(|sources| sources.clear());
+        self.leave_if(leaving, &Attempt::default(), |_| true);
+    }
+
+    /// [`leave`](Self::leave) for a sign-in that takes over at once. Fails when it was abandoned
+    /// before it began.
+    fn leave_for(&self, attempt: &Attempt) -> Result<()> {
+        if self.leave_if(Leaving::Suspend, attempt, |_| attempt.check().is_ok()) {
+            Ok(())
+        } else {
+            Err(ServiceError::SessionChanged)
+        }
+    }
+
+    /// Leaves if `may`, which is asked under the same lock that puts `next` in place: whoever
+    /// comes late must not end what began after it.
+    fn leave_if(&self, leaving: Leaving, next: &Attempt, may: impl Fn(&State) -> bool) -> bool {
         let (session, unfinished, had, dropped) = {
             let mut state = lock(&self.0.state);
-            std::mem::take(&mut state.attempt).0.cancel();
+            if !may(&state) {
+                return false;
+            }
+            std::mem::replace(&mut state.attempt, next.clone()).cancel();
             let session = state.active.take();
             let had = (!state.profiles.is_empty(), !state.auth_sessions.is_empty());
             state.profiles.clear();
@@ -549,6 +582,9 @@ impl Auth {
             }
             (session, unfinished, had, dropped)
         };
+        self.end_abandoned_device_sign_in();
+        // Signed for the account that leaves.
+        self.0.adapters.iter().filter_map(|adapter| adapter.artwork_sources()).for_each(|sources| sources.clear());
         let connection = session.map(|session| session.connection());
         let forgotten = match leaving {
             Leaving::Suspend => connection.filter(|_| unfinished),
@@ -577,6 +613,7 @@ impl Auth {
         }
         self.emit(AuthEvent::AccountChanged);
         self.set_step(SignInStep::Credentials);
+        true
     }
 
     /// Tries once more what the keyring did not take, and waits until every credential change is

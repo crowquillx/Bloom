@@ -89,11 +89,15 @@ impl Auth {
     /// Signs in with a password and makes the connection the active one. Any session before it is
     /// left, but keeps its credentials.
     pub fn sign_in(&self, address: &str, username: &str, password: &Secret) -> Result<SignIn> {
-        self.leave(Leaving::Suspend);
-        let attempt = self.begin_attempt();
+        self.sign_in_as(&Attempt::default(), address, username, password)
+    }
+
+    /// [`sign_in`](Self::sign_in) that can be abandoned from the moment it is asked for.
+    pub fn sign_in_as(&self, attempt: &Attempt, address: &str, username: &str, password: &Secret) -> Result<SignIn> {
+        self.leave_for(attempt)?;
         let address = ServerAddress::parse(address).ok_or_else(|| ServiceError::refused("Server URL is required."))?;
         let transport = (self.0.transports)();
-        let login = |url: &str, last: bool| self.log_in(&transport, &attempt, url, username, password, last);
+        let login = |url: &str, last: bool| self.log_in(&transport, attempt, url, username, password, last);
         let (url, outcome) = match (login(&address.url, address.fallback.is_none()), address.fallback) {
             (Err(failure), Some(fallback)) if failure.silent && attempt.check().is_ok() => {
                 log::info!(target: AUTH, "HTTPS is unreachable and no scheme was typed; trying HTTP");
@@ -103,14 +107,25 @@ impl Auth {
             (outcome, _) => (address.url, outcome),
         };
         let (target, result) = outcome.map_err(|failure| failure.error)?;
-        self.accept_login(&attempt, target.adapter, &url, target.detected, result)
+        self.accept_login(attempt, target.adapter, &url, target.detected, result)
     }
 
     pub(super) fn begin_attempt(&self) -> Attempt {
         let attempt = Attempt::default();
         let old = std::mem::replace(&mut lock(&self.0.state).attempt, attempt.clone());
-        old.0.cancel();
+        old.cancel();
         attempt
+    }
+
+    /// Makes `attempt` the one in progress, unless it was abandoned before it began.
+    pub(super) fn begin(&self, attempt: &Attempt) -> Result<()> {
+        let mut state = lock(&self.0.state);
+        attempt.check()?;
+        // A sign-in with only one profile goes on into it.
+        if !state.attempt.0.is_same(&attempt.0) {
+            std::mem::replace(&mut state.attempt, attempt.clone()).cancel();
+        }
+        Ok(())
     }
 
     fn log_in(

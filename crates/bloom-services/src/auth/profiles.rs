@@ -60,7 +60,7 @@ impl Auth {
                 }
                 Err(ServiceError::refused("No profiles are available for this account."))
             }
-            [only] => self.choose_profile(session, only),
+            [only] => self.choose_profile(session, attempt, only),
             _ => {
                 self.set_step(SignInStep::Profile);
                 Ok(SignIn::ChooseProfile)
@@ -80,38 +80,55 @@ impl Auth {
 
     /// Chooses one of [`Auth::profiles`]. A profile without a PIN signs in at once.
     pub fn select_profile(&self, profile_id: &str) -> Result<SignIn> {
-        let session = self.signing_in()?;
-        self.choose_profile(&session, &self.profile(profile_id)?)
+        self.select_profile_as(&Attempt::default(), profile_id)
     }
 
-    fn choose_profile(&self, session: &Arc<Session>, profile: &ProviderProfile) -> Result<SignIn> {
+    /// [`select_profile`](Self::select_profile) that can be abandoned from the moment it is asked
+    /// for.
+    pub fn select_profile_as(&self, attempt: &Attempt, profile_id: &str) -> Result<SignIn> {
+        let session = self.signing_in()?;
+        self.choose_profile(&session, attempt, &self.profile(profile_id)?)
+    }
+
+    fn choose_profile(&self, session: &Arc<Session>, attempt: &Attempt, profile: &ProviderProfile) -> Result<SignIn> {
         if !profile.has_pin {
-            return self.verify(session, profile, &Secret::default());
+            return self.verify(session, attempt, profile, &Secret::default());
         }
-        self.begin_profile(session, &profile.id);
+        self.begin_profile(session, attempt, &profile.id)?;
         self.set_step(SignInStep::Pin);
         Ok(SignIn::EnterPin)
     }
 
     pub fn verify_pin(&self, profile_id: &str, pin: &Secret) -> Result<SignIn> {
+        self.verify_pin_as(&Attempt::default(), profile_id, pin)
+    }
+
+    /// [`verify_pin`](Self::verify_pin) that can be abandoned from the moment it is asked for.
+    pub fn verify_pin_as(&self, attempt: &Attempt, profile_id: &str, pin: &Secret) -> Result<SignIn> {
         let session = self.signing_in()?;
-        self.verify(&session, &self.profile(profile_id)?, pin)
+        self.verify(&session, attempt, &self.profile(profile_id)?, pin)
     }
 
     /// Drops the old profile's token first, so that no request carries it with the new profile.
-    fn begin_profile(&self, session: &Arc<Session>, profile_id: &str) -> Attempt {
-        let attempt = self.begin_attempt();
+    fn begin_profile(&self, session: &Arc<Session>, attempt: &Attempt, profile_id: &str) -> Result<()> {
+        self.begin(attempt)?;
         session.change_identity();
         let mut state = lock(&session.state);
         if !std::mem::take(&mut state.credentials.profile).is_empty() {
             self.0.vault.remove_profile_token(&state.connection);
         }
         state.pending_profile = Some(profile_id.to_owned());
-        attempt
+        Ok(())
     }
 
-    fn verify(&self, session: &Arc<Session>, profile: &ProviderProfile, pin: &Secret) -> Result<SignIn> {
-        let attempt = self.begin_profile(session, &profile.id);
+    fn verify(
+        &self,
+        session: &Arc<Session>,
+        attempt: &Attempt,
+        profile: &ProviderProfile,
+        pin: &Secret,
+    ) -> Result<SignIn> {
+        self.begin_profile(session, attempt, &profile.id)?;
         let authenticator = session.adapter.authenticator();
         let token = match authenticator.create_profile_login_request(&profile.id, pin) {
             None if !profile.has_pin && pin.is_empty() => Secret::default(),
@@ -120,7 +137,7 @@ impl Auth {
             }
             Some(request) => {
                 let body =
-                    self.send_in(session, &attempt, &request.into()).map_err(|error| match error.http_status() {
+                    self.send_in(session, attempt, &request.into()).map_err(|error| match error.http_status() {
                         Some(401) => error.with_message(|_| WRONG_PIN.into()),
                         _ => error.with_message(|detail| format!("Profile verification failed: {detail}")),
                     })?;
@@ -138,8 +155,8 @@ impl Auth {
                 }
             }
         };
-        self.enter_profile(session, &attempt, &profile.id, token)?;
-        self.finish_sign_in(session, &attempt)
+        self.enter_profile(session, attempt, &profile.id, token)?;
+        self.finish_sign_in(session, attempt)
     }
 
     fn enter_profile(&self, session: &Arc<Session>, attempt: &Attempt, profile_id: &str, token: Secret) -> Result<()> {

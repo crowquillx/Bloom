@@ -208,3 +208,48 @@ fn a_new_stream_brings_its_own_credentials_and_keeps_the_later_parts() {
     assert_eq!(rig.playback(), PlaybackState::Idle);
     assert!(!rig.events().iter().any(|event| matches!(event, PlayerEvent::Error { .. })));
 }
+
+#[test]
+fn a_seek_within_the_stream_outlives_the_one_that_was_asked_for() {
+    let mut rig = watching_packaged(30_000, 100_000);
+    rig.at(10.0);
+    rig.emit(BackendEvent::CacheEnd(20.0));
+    rig.act(|player| player.seek(500.0));
+    // Back to what mpv has: it goes there at once, and so does the new stream once it came.
+    assert_eq!(rig.sent(|player| player.seek(45.0)), [json!(["seek", 15.0, "absolute"])]);
+    assert_eq!(rig.server.replans().len(), 1);
+    rig.at(15.0);
+    rig.answer_replan(packaged(498_000, 500_000));
+    let asked = rig.server.replans();
+    assert_eq!((asked.len(), asked[1].operation, asked[1].position_ms), (2, PlaybackReplanOperation::SeekReanchor, 45_000));
+    rig.answer_replan(packaged(43_000, 45_000));
+    rig.emit(BackendEvent::FileLoaded);
+    rig.emit(BackendEvent::FileLoaded);
+    rig.at(2.0);
+    assert_eq!(rig.state().position_seconds, 45.0);
+
+    // A refusal leaves the stream that is there already, so nothing more is asked for.
+    rig.emit(BackendEvent::CacheEnd(10.0));
+    rig.act(|player| player.seek(500.0));
+    assert_eq!(rig.sent(|player| player.seek(50.0)), [json!(["seek", 7.0, "absolute"])]);
+    rig.mpv.take_commands();
+    rig.refuse_replan();
+    assert_eq!((rig.server.replans().len(), rig.mpv.named("seek").len()), (3, 0));
+}
+
+#[test]
+fn a_seek_outlives_a_change_of_tracks() {
+    let mut rig = watching_packaged(30_000, 100_000);
+    rig.at(10.0);
+    rig.emit(BackendEvent::CacheEnd(20.0));
+    rig.act(|player| player.set_subtitle_track(Some(2)));
+    rig.act(|player| player.seek(45.0));
+    // The new stream is a whole file, in which mpv seeks by itself.
+    let mut whole = packaged(0, 40_000);
+    whole.stream.seek_requires_reanchor = false;
+    rig.answer_replan(whole);
+    rig.mpv.take_commands();
+    rig.emit(BackendEvent::FileLoaded);
+    assert_eq!(rig.mpv.named("seek"), [json!(["seek", 45.0, "absolute"])]);
+    assert_eq!(rig.server.replans().len(), 1);
+}

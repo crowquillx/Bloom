@@ -99,6 +99,8 @@ pub struct Live {
     shown: (u64, u64),
     /// The name of the space that Bloom started with or that was last switched to.
     space: String,
+    /// The sign-in that was asked for last.
+    signing: bloom_services::auth::Attempt,
     /// The search that is being typed.
     typing: Generation,
     post: Post,
@@ -164,7 +166,7 @@ impl Live {
         post.send(crate::screens::settings::tell_unsaved);
         let updates = updates::start(config, transport(), &post);
         let requests = requests::start(config, &auth, transport(), &post);
-        Self { world, looks, trimmer, updates, known_update: u64::MAX, reader: Reader { auth, library, playback, workspace, merged, requests, stored: stored::Stored::open(config) }, discovery, badges, shown: (u64::MAX, u64::MAX), space: String::new(), typing: Generation::default(), post, inbox, workers: Executor::new("bloom-read", 8), tickets: HashMap::new(), asked: 0, engine: None, written: 0, writing: HashMap::new(), visit: 0 }
+        Self { world, looks, trimmer, updates, known_update: u64::MAX, reader: Reader { auth, library, playback, workspace, merged, requests, stored: stored::Stored::open(config) }, discovery, badges, shown: (u64::MAX, u64::MAX), space: String::new(), signing: Default::default(), typing: Generation::default(), post, inbox, workers: Executor::new("bloom-read", 8), tickets: HashMap::new(), asked: 0, engine: None, written: 0, writing: HashMap::new(), visit: 0 }
     }
 
     fn is_busy(&self) -> bool { self.post.busy.load(Ordering::Acquire) > 0 }

@@ -59,6 +59,7 @@ video embedded in Bloom's window.
 | Seeks before mpv opened a file wait for it, and only for that | done, real mpv | `phase.rs`: `Loading`, `replan.rs`: `Then` |
 | Pausing while mpv waits for data | done | `events.rs`: `pause_changed`, `starved_changed` |
 | Seek in a server stream: inside what is there, or a new stream | done, unverified: no live server | `replan.rs` |
+| A seek while a new stream is on its way applies to that one too (new) | done, unverified as above | `replan.rs`, `tests/streams.rs` |
 | New stream for a track the current one lacks; refused picks go back to what plays | done, unverified as above | `replan.rs`, `tracks.rs` |
 | Chapters: list, current one, next, previous, jump | done | `segments.rs` |
 | Intro, recap and credits: skip button, automatic skip once per range | done | `segments.rs` |
@@ -219,7 +220,7 @@ Rust tests are under `controller/tests/`, unless a path is given.
 | Theme songs, screensaver timing, countdown, quitting (new, C++ had none) | done | `../../{theme_song/tests,screensaver,up_next}.rs`, `endings.rs` |
 | Whole player with a real mpv (new) | done | `../../../tests/real_mpv.rs` |
 
-188 tests pass, and 3 with a real mpv. Without this variable those 3 say so and do nothing:
+191 tests pass, and 3 with a real mpv. Without this variable those 3 say so and do nothing:
 
 ```sh
 BLOOM_TEST_MPV="$(nix build --no-link --print-out-paths nixpkgs#mpv)/bin/mpv" \
