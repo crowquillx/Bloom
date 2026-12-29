@@ -632,7 +632,7 @@ fn a_search_that_failed_leaves_the_keyboard_and_can_be_tried_again() {
     rig.press(&[Key::Left]);
     assert!(rig.one_focus().starts_with("key-"));
     rig.press(&[Key::Right]);
-    if rig.one_focus() != "page-retry" { rig.put_focus("page-retry"); }
+    assert_eq!(rig.one_focus(), "page-retry");
     rig.servers.recover();
     rig.press(&[Key::Enter]);
     rig.one_focus();

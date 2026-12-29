@@ -39,6 +39,7 @@ C++ reference: `src/ui/ImageCacheStore.*`, `src/ui/ImageCacheProvider.*` and the
 | Decoded images in memory | changed: 192 MiB of images at their requested size, least recently used go first. C++ kept 50 MB of originals and scaled again for every card. `bloom` turns this off and keeps the same amount itself, ready to draw | `src/memory.rs`, `live/pictures.rs` in `bloom` |
 | Visible requests before prefetches, and prefetches on at most half of the downloads (new) | done | `Priority`, `ImageTicket::set_priority` |
 | Playback drops decoded images once, and with `performance_mode_enabled` the disk cache too | done; the UI has to report playback and drop its textures | `src/playback.rs` |
+| A picture that failed because the server was away is asked for again while it is on screen, after 5 s and then ever longer pauses up to 5 min (new) | done | `live/pictures.rs` in `bloom` |
 | Scene graph and GPU resource release (`GpuMemoryTrimmer`) | done in `bloom`: `live/pictures.rs` | |
 
 ## Formats

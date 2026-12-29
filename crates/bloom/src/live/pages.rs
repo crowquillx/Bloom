@@ -17,7 +17,7 @@ use bloom_config::sidebar::{SidebarSettings, with_new_libraries};
 use bloom_models::provider::ProviderCapability;
 use bloom_models::{LibraryKind, LibrarySort, LibraryView, MediaItem, MediaRow, SortOrder};
 use bloom_profiles::{CombinedLibrary, SourceState};
-use bloom_services::library::{HomeRequest, ItemQuery, Library, TitleMatches};
+use bloom_services::library::{HomeRequest, ItemPage, ItemQuery, Library, TitleMatches};
 use bloom_services::ServiceError;
 use rune::Tx;
 use std::sync::mpsc::channel;
@@ -30,6 +30,8 @@ pub const PAGE: usize = 100;
 const PEOPLE: i32 = 20;
 /// Collections read at a time.
 const COLLECTIONS: i32 = 500;
+/// Where a list ends that a server never ends.
+const MOST: usize = 10_000;
 const WALLPAPERS: i32 = 60;
 /// Seconds before a list goes on after the server failed.
 const PATIENCE: f64 = 10.0;
@@ -419,6 +421,7 @@ pub fn around(s: &mut Bloom) {
                     let more = read.has_more && !read.items.is_empty();
                     wide |= read.server_wide;
                     all.extend(read.items);
+                    let more = more && all.len() < MOST;
                     let shown = all.clone();
                     answer.send(move |s, _| { let list = shown.iter().map(|one| s.library.put_collection(one)).collect(); if let Some(grid) = grid_of(s, page) { (grid.collections, grid.server_wide) = (list, wide); } });
                     if !more { return; }
@@ -688,6 +691,18 @@ pub fn after(s: &mut Bloom, at: Id<Title>) {
 
 // Collections and people
 
+/// Reads a list to its end, or to [`MOST`]. `read` gets where the next page starts, and its cursor.
+fn every_page(mut read: impl FnMut(i32, &str) -> Result<ItemPage>) -> Result<Vec<MediaItem>> {
+    let (mut items, mut cursor) = (Vec::new(), String::new());
+    loop {
+        let page = read(items.len() as i32, &cursor)?;
+        let done = !page.has_more || page.items.is_empty();
+        cursor = page.next_cursor;
+        items.extend(page.items);
+        if done || items.len() >= MOST { return Ok(items); }
+    }
+}
+
 fn collection(s: &mut Bloom, at: Id<Collection>) {
     let Some(collection) = s.library.collections.get(at) else { return };
     let (page, id, connection, kind) = (Page::Collection(at), at.id(), at.connection(), collection.kind);
@@ -696,13 +711,7 @@ fn collection(s: &mut Bloom, at: Id<Collection>) {
     if collection.items.is_empty() { s.reading.insert(page, Reading::Busy); }
     s.ask(format!("{page:?}"), move |reader| {
         let library = reader.library.of(Some(connection))?;
-        let (mut items, mut cursor) = (Vec::new(), String::new());
-        loop {
-            let read = library.collection_items(id, kind, LibrarySort::LibraryOrder, items.len() as i32, &cursor, 200)?;
-            let done = !read.has_more || read.items.is_empty() || items.len() > 2000;
-            (cursor, _) = (read.next_cursor, items.extend(read.items));
-            if done { return Ok(items); }
-        }
+        every_page(|from, cursor| library.collection_items(id, kind, LibrarySort::LibraryOrder, from, cursor, 200))
     }, move |s, tx, result| {
         s.reading.remove(&page);
         let items = match result { Ok(items) => items, Err(error) if s.library.collections.get(at).is_some_and(|known| known.items.is_empty()) => return s.failed(page, &error, tx), Err(_) => return };
@@ -719,17 +728,7 @@ fn person(s: &mut Bloom, at: Id<Person>) {
         let library = match reader.library.of(Some(at.connection())) { Ok(library) => library, Err(error) => return answer.send(move |s, tx| s.failed(page, &error, tx)) };
         thread::scope(|scope| {
             scope.spawn(|| if let Ok(person) = library.person(id) { answer.send(move |s, _| { s.library.put_person(&person); }); });
-            let read = || -> Result<Vec<MediaItem>> {
-                let (mut items, mut cursor) = (Vec::new(), String::new());
-                loop {
-                    let read = library.person_items(id, items.len() as i32, &cursor, 100)?;
-                    let done = !read.has_more || read.items.is_empty();
-                    cursor = read.next_cursor;
-                    items.extend(read.items);
-                    if done { return Ok(items); }
-                }
-            };
-            match read() {
+            match every_page(|from, cursor| library.person_items(id, from, cursor, 100)) {
                 Ok(items) => answer.send(move |s, _| { s.reading.remove(&page); let titles = s.library.put_all(&items); if let Some(person) = s.library.people.get_mut(at) { person.titles = titles; } }),
                 Err(error) => answer.send(move |s, tx| s.failed(page, &error, tx)),
             }
@@ -877,4 +876,23 @@ pub fn forget(s: &mut Bloom, tx: &mut Tx) {
     if let Some(live) = &mut s.live { live.forget_questions(); }
     s.visit = Visit::default();
     s.enter_page(tx);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn page(count: usize, has_more: bool) -> ItemPage { ItemPage { items: vec![MediaItem::default(); count], has_more, next_cursor: "next".into(), ..ItemPage::default() } }
+
+    #[test]
+    fn a_list_is_read_to_its_end() {
+        let mut asked = Vec::new();
+        let items = every_page(|from, cursor| { asked.push((from, cursor.to_owned())); Ok(page(100, from < 200)) }).unwrap();
+        assert_eq!((items.len(), asked), (300, vec![(0, String::new()), (100, "next".into()), (200, "next".into())]));
+    }
+
+    #[test]
+    fn a_list_without_an_end_is_cut() {
+        assert_eq!(every_page(|_, _| Ok(page(100, true))).unwrap().len(), MOST);
+    }
 }

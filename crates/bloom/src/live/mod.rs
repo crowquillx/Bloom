@@ -190,7 +190,10 @@ pub fn poll(s: &mut Bloom, tx: &mut Tx) -> bool {
     if answered && s.arriving && s.on_page() && !matches!(s.reading.get(&s.page), Some(Reading::Busy)) && s.has_content() { s.enter_page(tx); }
     let told = account::shown(s);
     if told { crate::screens::spaces::follow(s, tx); }
-    account::poll(s, tx) | told | engine::poll(s, tx) | pictures::poll() | answered
+    let drawn = pictures::poll();
+    let retry = pictures::next_try();
+    if let Some(wait) = retry { tx.wake_at(s.clock + wait.as_secs_f64()); }
+    account::poll(s, tx) | told | engine::poll(s, tx) | drawn | retry.is_some_and(|wait| wait.is_zero()) | answered
 }
 
 impl Bloom {
