@@ -4,11 +4,6 @@ Bloom is a Rust workspace (`Cargo.toml`, `crates/`). Nix flakes are its
 supported development, build, test, and release interface on Linux. The flake
 lock pins the toolchain and system libraries, and `Cargo.lock` pins the crates.
 
-The Qt program this one replaces still builds as `nix build .#bloom-qt`, with
-its tests in `.#bloom-qt-tests`, its QML lint in `.#bloom-qt-qml-lint` and its
-CMake environment in `nix develop .#qt`. CI and `nix flake check` leave them
-out. They go away with the C++ source.
-
 ## Requirements
 
 - Nix 2.18 or newer with flakes enabled.

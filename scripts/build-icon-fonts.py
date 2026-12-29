@@ -13,7 +13,7 @@ from fontTools.ttLib import TTFont
 from fontTools.varLib.instancer import instantiateVariableFont
 
 ROOT = Path(__file__).resolve().parent.parent
-SOURCE = ROOT / "src/resources/fonts/MaterialSymbolsOutlined.ttf"
+SOURCE = ROOT / "packaging/fonts/MaterialSymbolsOutlined.ttf"
 TARGET = ROOT / "crates/bloom/assets/fonts"
 icons = (ROOT / "crates/bloom/src/icons.rs").read_text()
 codepoints = {int(code, 16) for code in re.findall(r"\\u\{([0-9a-f]+)\}", icons)}

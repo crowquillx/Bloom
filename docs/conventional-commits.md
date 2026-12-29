@@ -53,7 +53,7 @@ feat(player): add Windows overlay sync
 fix(ui): keep focus after navigation wrap
 docs(contrib): document conventional commit process
 ci(build): pin Docker image to avoid drift
-chore: tidy QML imports
+chore: tidy imports
 BREAKING CHANGE: drop support for embedded Linux libmpv
 ```
 

@@ -13,7 +13,7 @@ The responsive layout system replaces the previous `dpiScale` approach with a co
 
 ## Core Component: ResponsiveLayoutManager
 
-The [`ResponsiveLayoutManager`](../src/ui/ResponsiveLayoutManager.h) class is the single source of truth for all responsive layout calculations. It is registered with `ServiceLocator` and exposed to QML via `WindowManager`.
+The `ResponsiveLayoutManager` class is the single source of truth for all responsive layout calculations. It is registered with `ServiceLocator` and exposed to QML via `WindowManager`.
 
 ### Key Properties
 
@@ -294,103 +294,14 @@ Enable verbose logging to see layout calculations:
 ResponsiveLayoutManager: Layout updated - viewport: 1280 x 720 DPR: 3 baseScale: 0.566 manualOverride: 1 finalLayoutScale: 0.566 gridColumns: 7 aspectRatio: 1.78
 ```
 
-## Visual Regression Testing
+## Pictures of a page
 
-The responsive layout system includes automated visual regression testing to catch UI regressions across different screen sizes.
-
-### Running Tests Locally
-
-1. Configure and build the quarantine targets (the `nix flake check` run builds
-   inside the Nix store and does not create a local `build-quarantine`
-   directory, so it must be configured explicitly first):
-   ```bash
-   nix develop --command bash -c '
-     cmake -S . -B build-quarantine -G Ninja -DBUILD_TESTING=ON
-     cmake --build build-quarantine --target VisualRegressionTest
-   '
-   ```
-
-2. Run the visual regression tests:
-   ```bash
-   nix develop --command bash -c '
-     QT_QPA_PLATFORM=offscreen ctest --test-dir build-quarantine \
-       --output-on-failure --tests-regex "^VisualRegressionTest$"
-   '
-   ```
-
-### Test Mode
-
-The application supports a `--test-mode` flag for visual regression testing:
-
-```bash
-nix run . -- --test-mode --test-resolution 1920x1080
-```
-
-Options:
-- `--test-mode` - Enable test mode (loads fixture data, bypasses network)
-- `--test-fixture <path>` - Path to fixture JSON (default: tests/fixtures/test_library.json)
-- `--test-resolution <WxH>` - Viewport resolution (default: 1920x1080)
-
-### Test Fixtures
-
-Test fixtures are located in [`tests/fixtures/`](../tests/fixtures/):
-
-- **`test_library.json`** - Comprehensive test data including movies, series, episodes, and playback info
-- **`test_images/placeholder.svg`** - Deterministic placeholder image for all test media
-
-See [`tests/fixtures/README.md`](../tests/fixtures/README.md) for fixture documentation.
-
-### Golden Screenshots
-
-Golden screenshots are stored in `tests/golden/` and are generated automatically on first test run. To update golden screenshots:
-
-1. Delete the existing golden files:
-   ```bash
-   rm tests/golden/*.png
-   ```
-
-2. Configure (if `build-quarantine` does not already exist) and run the tests again:
-   ```bash
-   nix develop --command bash -c '
-     cmake -S . -B build-quarantine -G Ninja -DBUILD_TESTING=ON
-     cmake --build build-quarantine --target VisualRegressionTest
-     QT_QPA_PLATFORM=offscreen ctest --test-dir build-quarantine \
-       --output-on-failure --tests-regex "^VisualRegressionTest$"
-   '
-   ```
-
-3. New golden screenshots will be created
-
-### CI Integration
-
-Visual regression tests run automatically in CI on every pull request. On failure, diff images are uploaded as artifacts for review.
-
-The CI workflow:
-1. Builds the project using the approved build wrapper
-2. Runs `VisualRegressionTest` at all supported resolutions
-3. Uploads `tests/diffs/` as artifacts if tests fail
-4. Fails the build if visual regressions are detected
-
-### Test Coverage
-
-| Screen | 720p | 1080p | 1440p | 4K |
-|--------|------|-------|-------|-----|
-| Home   | ✓    | ✓     | ✓     | ✓   |
-| Library| ✓    | ✓     | ✓     | ✓   |
-| Details| ✓    | ✓     | ✓     | ✓   |
-
-### Test Architecture
-
-The visual regression testing infrastructure consists of:
-
-- **[`TestModeController`](../src/test/TestModeController.h)** - Manages test mode state and fixture loading
-- **[`MockAuthenticationService`](../src/test/MockAuthenticationService.h)** - Mock authentication for isolated testing
-- **[`MockLibraryService`](../src/test/MockLibraryService.h)** - Mock library data from fixtures
-- **[`VisualRegressionTest`](../tests/VisualRegressionTest.cpp)** - Qt Test framework for screenshot capture and comparison
+`bloom --snap out.png --scene home-tv --size 1920x1080 --settle` draws a scene without a display, at
+any size. The scenes are in `crates/bloom/src/main.rs`.
 
 ## LibraryScreen Responsive Grid
 
-[`LibraryScreen.qml`](../src/ui/LibraryScreen.qml) uses the responsive grid system to lay out poster cards.
+`LibraryScreen.qml` uses the responsive grid system to lay out poster cards.
 
 ### Grid columns and cell sizing
 
@@ -432,7 +343,7 @@ Button padding and the back-button width scale with `Theme.layoutScale`, keeping
 
 ## Detail pages: hero and shelves
 
-[`MovieDetailsView.qml`](../src/ui/MovieDetailsView.qml), [`SeriesDetailsView.qml`](../src/ui/SeriesDetailsView.qml) and [`SeriesSeasonEpisodeView.qml`](../src/ui/SeriesSeasonEpisodeView.qml) are hero pages (`docs/style-guide.md`). Each is one scrolling column over a full-bleed `StageBackdrop`, laid out like Home:
+`MovieDetailsView.qml`, `SeriesDetailsView.qml` and `SeriesSeasonEpisodeView.qml` are hero pages (`docs/style-guide.md`). Each is one scrolling column over a full-bleed `StageBackdrop`, laid out like Home:
 
 - **Stage**: `mode: "hero"` with the item's (or series') backdrop. A poster fallback is low resolution, so it uses `mode: "ambient"` instead. `dim` rises to 0.72 as the page scrolls past the hero.
 - **Hero**: a `DetailHero` block at `Theme.pageMarginX`, anchored to the foot of a hero area that is 60% of the page height. The copy keeps a fixed reading measure of 1040 design units (`Theme.heroCopyMaxWidth`), so ultrawide screens do not stretch it. When Read More expands the synopsis, the hero area grows so the copy never slides under `Theme.navBarReservedHeight`. Quality badges (4K, Dolby Vision, HDR10) are `MetadataChip`s in the hero; the poster is not shown.

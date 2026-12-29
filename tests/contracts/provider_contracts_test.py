@@ -190,23 +190,20 @@ class ProviderContractValidationTest(unittest.TestCase):
         )
 
         repository = CONTRACT_DIR.parent.parent
-        audited_sources = (
-            repository / "src/providers/jellyfin/JellyfinCatalogProvider.h",
-            repository / "src/providers/jellyfin/JellyfinPlaybackProvider.cpp",
-            repository / "src/network/PlaybackService.cpp",
-            repository / "src/network/SessionService.cpp",
-        )
+        audited_sources = sorted((repository / "crates/bloom-jellyfin/src").rglob("*.rs"))
+        self.assertTrue(audited_sources)
         production_text = "\n".join(
             source.read_text(encoding="utf-8") for source in audited_sources
         )
+        # `{}` or `{name}` is where format! puts an id.
         for excluded_route in (
-            "/Users/%1/Items",
-            "/Episode/%1/IntroSkipperSegments",
-            "/Sessions/%1/Logout",
-            "/Items/Filters\"",
+            r"/Users/\{\w*\}/Items",
+            r"/IntroSkipperSegments",
+            r"/Sessions/\{\w*\}/Logout",
+            r'/Items/Filters"',
         ):
             with self.subTest(excluded_route=excluded_route):
-                self.assertNotIn(excluded_route, production_text)
+                self.assertNotRegex(production_text, excluded_route)
         self.assertNotIn("EventName", production_text)
 
         jellyfin_paths = " ".join(
@@ -496,9 +493,10 @@ class ProviderContractValidationTest(unittest.TestCase):
 
     def test_silo_source_has_no_frozen_api_calls(self):
         root = CONTRACT_DIR.parents[1]
-        for path in (root / "src/providers/silo").glob("*"):
-            if path.is_file():
-                self.assertNotIn("api/v1", path.read_text(), path.name)
+        sources = list((root / "crates/bloom-silo/src").rglob("*.rs"))
+        self.assertTrue(sources)
+        for path in sources:
+            self.assertNotIn("api/v1", path.read_text(encoding="utf-8"), path.name)
 
 
     def test_transport_converts_network_failure_to_response(self):

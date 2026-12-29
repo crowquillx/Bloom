@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="src/resources/images/app/logo_trans.svg" width="100" height="100" />
+  <img src="crates/bloom/assets/images/logo_trans.svg" width="100" height="100" />
   <h1>Bloom</h1>
 </div>
 

@@ -5,18 +5,6 @@ build-windows/
 install-windows/
 Bloom-Windows/
 
-# CMake files
-CMakeFiles/
-CMakeCache.txt
-cmake_install.cmake
-Makefile
-
-# Qt autogen
-*_autogen/
-*.qrc.depends
-*_qmltyperegistrations.cpp
-
-
 # Nix
 result
 result-*

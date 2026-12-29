@@ -14,8 +14,6 @@ PowerShell script.
 3.  **7-Zip**, with `7z` on `PATH`, to unpack the libmpv that `build.ps1` fetches.
 4.  **Git**, to fetch the UI toolkit.
 
-Qt and CMake are no longer needed.
-
 ## Building using build.ps1
 
 1.  Open PowerShell in the repository folder.

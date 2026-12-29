@@ -20,7 +20,6 @@ on Linux on 27 December 2026; everything else says what was not.
 | `checks.dependency-pins`, `automation-lint`, `metadata`, `release-manifest` | done; Rust is pinned too | `flake.nix` | ran |
 | Development shell | changed: Cargo, clippy, rust-analyzer, mold | `flake.nix` | ran |
 | Analysis shell | dropped: the sanitizers and coverage use the pinned toolchain from rustup, since the tools do not fit nixpkgs' rustc | `scripts/run-*.sh` | |
-| The Qt package | done, as `bloom-qt`, `bloom-qt-tests`, `bloom-qt-qml-lint` and `nix develop .#qt`; not in `checks` | `nix/qt-*.nix`, `nix/qml-lint.nix` | ran: package, tests and lint build and pass |
 | Apps `package-linux`, `package-flatpak`, `verify-artifacts` | done | `flake.nix` | evaluated only; they need containers |
 
 ## Linux packages
@@ -98,28 +97,9 @@ mpv v0.42.0-269-gafd386480:
 The tests against a running mpv (`real_mpv.rs`, `real_libmpv.rs`) are for Linux,
 so nothing drives the Windows child window yet.
 
-## To remove with the C++ source
+## Removed with the C++ source
 
-- `CMakeLists.txt`, `cmake/`, `src/`, `config/`, `third_party/monocypher/`
-- `tests/*.cpp`, `tests/*.h`, `tests/CMakeLists.txt`, `tests/captures/`,
-  `tests/diffs/`, `tests/golden/`, `tests/support/`,
-  `tests/contracts/canonical_boundary_test.py` (it reads C++ and QML)
-- `nix/qt-package.nix`, `nix/qt-source.nix`, `nix/qt-tests.nix`,
-  `nix/qml-lint.nix`, and in `flake.nix` the `bloom-qt*` packages, the `qt`
-  shell and the `.qt` and `.gtest` lines of `release-manifest`
-- `scripts/run-clang-tidy.sh`; `qt` and `gtest` in `packaging/dependencies.json`
-
-First:
-
-- Point `implementationEvidence` in `tests/contracts/provider-contracts.json` at
-  the Rust files. The contract test fails on a missing file, so
-  `nix/source.nix` hands it `src/` until then.
-- Move `src/resources/fonts/MaterialSymbolsOutlined.ttf`, which
-  `scripts/build-icon-fonts.py` reads.
-- `AGENTS.md` names the C++ classes, and several pages in `docs/`, such as
-  `seek-previews.md` and `dolby-vision.md`, still describe CMake and CTest.
-
-`tests/fixtures/`, `tests/contracts/`, `tests/scripts/` and
-`tests/MpvFelVerificationTest.py` stay: the Rust checks use them.
-`installer.nsi` keeps its list of Qt files, to clean up after an upgrade from
-the Qt version.
+The C++ program, its tests, CMake files, Nix packages, analysis settings and golden pictures are
+gone; commit `5bbf6c6` is the last one that has them. `packaging/fonts/` holds the full Material
+Symbols font that `scripts/build-icon-fonts.py` cuts down. `installer.nsi` keeps its list of Qt
+files, to clean up after an upgrade from the Qt version.

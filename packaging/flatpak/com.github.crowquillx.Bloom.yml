@@ -69,7 +69,7 @@ modules:
             sha256: c295a2ba8a06434d4bdc5c2208f8a825285210d71d91d572329b2c51fd0d4d03
       # FFmpeg 9.0 is the first release with the `dovi_split` BSF that mpv
       # needs to split the Profile 7 EL. Installed under /app with its own
-      # sonames, so it does not replace the runtime FFmpeg used by Qt.
+      # sonames, so it does not replace the runtime's FFmpeg.
       - name: zimg
         config-opts:
           - --disable-static

@@ -1,6 +1,6 @@
 # Design rules for the rewrite
 
-The C++ app defines what Bloom can do. It does not define how the rewrite looks: pixel parity is not
+The former C++ app defines what Bloom can do. It does not define how the rewrite looks: pixel parity is not
 a goal, and visual improvements are wanted. Every feature must still be reachable in both layouts.
 
 ## Both layouts

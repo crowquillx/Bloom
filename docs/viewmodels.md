@@ -21,7 +21,7 @@ Guidance for standardizing ViewModels with shared loading/error state and consis
 
 ## QML usage
 - Bind spinners/toasts to `isLoading`/`hasError`/`errorMessage` without custom glue per ViewModel.
-- After model reloads that affect focusable delegates, use `Qt.callLater` to restore focus per `docs/developer_notes.md`.
+- After model reloads that affect focusable delegates, restore focus once the new items exist.
 - Retry pattern (with shared `StateMessage.qml`):
 ```qml
 Column {

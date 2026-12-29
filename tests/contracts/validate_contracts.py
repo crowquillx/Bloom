@@ -383,10 +383,10 @@ def _validate_native_silo(data, snapshot):
     start = schemas["PlaybackStartBody"]
     _require(len(start["required"]) == 10 and start["properties"]["file_id"]["type"] == "string", "Silo v3 start schema drifted")
     _require("cursor" in schemas["CatalogQuery"]["properties"] and "offset" not in schemas["CatalogQuery"]["properties"], "Silo query must use cursors")
-    for adapter in ("src/providers/silo", "crates/bloom-silo/src"):
-        for path in (Path(__file__).resolve().parents[2] / adapter).rglob("*"):
-            if path.is_file():
-                _require("api/v1" not in path.read_text(), f"native v1 request remains in {path.name}")
+    sources = list((Path(__file__).resolve().parents[2] / "crates/bloom-silo/src").rglob("*.rs"))
+    _require(bool(sources), "the Silo adapter's source is missing")
+    for path in sources:
+        _require("api/v1" not in path.read_text(encoding="utf-8"), f"native v1 request remains in {path.name}")
 
 
 def validate_contract_data(data: dict[str, Any]):

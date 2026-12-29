@@ -1,9 +1,8 @@
 # Bloom Style Guide
 
 How Bloom screens look and behave, and how to build a new one that fits. The
-tokens live in `src/ui/Theme.qml` ([theme.md](theme.md)), the scaling math in
-[responsive.md](responsive.md), and QML and focus conventions in
-[developer_notes.md](developer_notes.md). This page covers how those pieces fit
+tokens live in `crates/bloom/src/theme.rs` and `metrics.rs` ([theme.md](theme.md)) and the
+scaling math in [responsive.md](responsive.md). This page covers how those pieces fit
 together.
 
 ## Principles

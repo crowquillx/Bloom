@@ -88,8 +88,8 @@ record the failing stage and status code, without URLs or credentials.
 
 ## Build and validation
 
-CMake builds and installs `bloom-seek-preview` next to Bloom. Both executables
-use the same libmpv runtime. All release packaging paths run the helper's
+The helper is Bloom itself, started as `bloom --seek-preview-helper`, so both use
+the same libmpv. All release packaging paths run the helper's
 `--self-test`, which decodes a synthetic frame through the HDR filter chain.
 Portable and Flatpak FFmpeg builds enable libzimg for the `zscale` filter.
 Those packaging paths also build mpv without Lua, which removes the `ytdl`
@@ -97,58 +97,7 @@ option; the helper treats its absence as expected and only fails on other
 option errors. The `seek-preview-no-scripting` Nix check runs the self-test
 against a scripting-free libmpv so this stays covered.
 Builds without libmpv have no local fallback.
-The existing embedded Linux trickplay opt-in still applies.
-Linux builds with `BLOOM_BUNDLE_LIBMPV=ON` give both executables a runtime
-search path to the installed `lib/bloom` directory. Installation copies the
-versioned libmpv file and its symbolic links.
 
-`LocalSeekPreviewTest` runs the real helper against generated local video and
-an authenticated HTTP range server. It covers a timeline longer than 100 seconds,
-centre-first order, the settle delay, suspension, pacing, the failure backoff,
-image changes across the timeline, source replacement, cache cleanup, decoder
-failure, a stalled server, and header validation. It also checks the helper
-under an installed UTF-8 locale, cache retention after a frame failure, and
-cache reuse across a stream URL refresh. A small synthetic HDR fixture checks
-that tone mapping changes the output and preserves neutral colour.
-An application subprocess checks that a pending helper can release its cache
-after Qt destroys the global thread pool and leaves no session directory in
-the parent-owned cache root. Final cache removal runs directly
-when the thread pool is no longer available during application shutdown.
-`PlayerControllerAutoplayContextTest` checks automatic fallback, that nothing is
-generated until the filmstrip asks, server priority, multipart offsets, and
-terminal-state response rejection. It checks that both settings gate their
-source and that playback health suspends generation. It also checks that
-autoplay keeps the descriptor, source, session and track metadata needed to
-start local previews. A 121-second H.264 fixture with
-B-frames and 15-second keyframe gaps checks out-of-order preview generation
-and image content across the timeline.
-
-CTest runs `LocalSeekPreviewTest` without other tests at the same time. Retry
-and cache tests use the normal ten-second helper deadline, including startup.
-The cache test's wait covers startup and frame deadlines for all three failures.
-The stalled-stream test keeps its short deadline to check timeout handling.
-The settle-delay test sends timer events directly to check that a new request
-restarts the delay and that an event from the old timer does not start a batch.
-This removes the need to check state within a short wall-clock interval.
-Separate Nix builds can still compete for CPU time. To limit that load, run
-`nix flake check --max-jobs 1 --cores 4 --print-build-logs`.
-
-The H.264 fixture was generated with FFmpeg 8.1:
-
-```sh
-ffmpeg -f lavfi -i "nullsrc=s=64x36:r=2:d=121,geq=lum='40+T':cb=128:cr=128" \
-  -c:v libx264 -preset veryslow -qp 18 -g 30 -keyint_min 30 -sc_threshold 0 \
-  -bf 3 -pix_fmt yuv420p tests/fixtures/seek-preview-h264.mkv
-```
-
-The HDR fixture was generated with FFmpeg 9.0.1:
-
-```sh
-ffmpeg -f lavfi -i 'color=gray:size=32x18:rate=1' -t 11 -c:v ffv1 \
-  -pix_fmt yuv420p10le -color_primaries bt2020 -color_trc smpte2084 \
-  -colorspace bt2020nc tests/fixtures/seek-preview-hdr.mkv
-```
-
-Manual checks must cover real Jellyfin and Silo stream authorization, concurrent
-range reads, expired URLs, remote 4K playback load, HDR and Dolby Vision colour,
-and Windows overlay visibility and geometry. See [manual validation](manual-validation.md).
+`crates/bloom-mpv/tests/player/seek_preview.rs` runs the helper: always a stand-in, and the real one
+when `BLOOM_LIBMPV` names a libmpv, as in `nix flake check`. The player's side is tested in
+`crates/bloom-player`. The videos are described in `tests/fixtures/README.md`.

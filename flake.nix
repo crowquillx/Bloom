@@ -28,11 +28,6 @@
           inherit (mpvStack) mpv;
           Bloom = bloom;
           default = bloom;
-          # The Qt program this one replaces, with its tests and QML lint. Not
-          # part of `checks`; goes away with the C++ source.
-          bloom-qt = pkgs.callPackage ./nix/qt-package.nix { inherit (mpvStack) mpv; };
-          bloom-qt-tests = pkgs.callPackage ./nix/qt-tests.nix { inherit (mpvStack) mpv; };
-          bloom-qt-qml-lint = pkgs.callPackage ./nix/qml-lint.nix { inherit (mpvStack) mpv; };
         }
       );
 
@@ -228,7 +223,6 @@
                   .schema == 1 and
                   (.rust.version | type == "string") and
                   (.rust.linux_sha256 | length == 64) and
-                  (.qt.version | type == "string") and
                   (.mpv.version | type == "string") and
                   (.mpv.source_revision | length == 40) and
                   (.mpv.windows_sdk_sha256 | length == 64) and
@@ -236,9 +230,7 @@
                   (.dolby_vision_fel.mpv_merge_commit | length == 40) and
                   (.portable.image | startswith("docker://")) and
                   (.flatpak.sdk_commit | length == 64) and
-                  (.flatpak.platform_commit | length == 64) and
-                  (.gtest.version | type == "string") and
-                  (.gtest.commit | length == 40)
+                  (.flatpak.platform_commit | length == 64)
                 ' ${./packaging/dependencies.json} >/dev/null
                 touch "$out"
               '';
@@ -296,18 +288,6 @@
           default = pkgs.mkShell {
             name = "bloom";
             inherit packages env shellHook;
-          };
-          # For the Qt program until the C++ source is removed: CMake and Ninja
-          # with the environment nix/qt-package.nix builds in.
-          qt = pkgs.mkShell {
-            name = "bloom-qt";
-            inputsFrom = [ self.packages.${system}.bloom-qt ];
-            packages = [
-              pkgs.ccache
-              pkgs.clang-tools
-              pkgs.gdb
-            ];
-            BLOOM_QT_SHELL = "1"; # scripts/run-clang-tidy.sh
           };
         }
       );

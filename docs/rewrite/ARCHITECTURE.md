@@ -1,8 +1,9 @@
 # Bloom in Rust: architecture and porting rules
 
-Bloom is being rewritten from C++/Qt/QML to Rust with [Rune](https://github.com/anomalyco/rune).
-The C++ in `src/` and its tests in `tests/` stay untouched as the reference until every row in
-`docs/rewrite/parity/` is done and verified. The behaviour docs in `docs/` still define the product.
+Bloom was rewritten from C++/Qt/QML to Rust with [Rune](https://github.com/anomalyco/rune).
+The C++ source was removed in December 2026. Paths such as `src/player/` and `tests/*.cpp` here, in
+the parity lists and in comments mean that source: commit `5bbf6c6` is the last one that has it.
+The behaviour docs in `docs/` still define the product.
 
 ## Why Rune, not Blood
 
