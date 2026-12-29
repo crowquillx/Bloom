@@ -40,7 +40,7 @@ pub fn space_menu(s: &mut Bloom, tx: &mut Tx) {
             .detail(space.sources.as_str()).icon(icons::GROUP).checked(s.space == at)
     });
     let items = spaces.chain([
-        Item::new("Manage spaces", |s: &mut Bloom, tx: &mut Tx| { s.settings.section = crate::screens::settings::Section::Spaces; s.open(Page::Settings, tx); }).icon(icons::SETTINGS),
+        Item::new("Manage spaces", |s: &mut Bloom, tx: &mut Tx| { s.settings.section = crate::screens::settings::Section::Spaces; s.visit_section(Page::Settings, tx); }).icon(icons::SETTINGS),
         Item::new("Add a server or account", |s: &mut Bloom, tx: &mut Tx| crate::screens::onboarding::add_server(s, tx)).icon(icons::ADD),
         Item::new("Sign out…", sign_out).icon(icons::LOGOUT),
     ]).chain(s.is_desktop().then(|| Item::new("Restart or shut down…", power_menu).icon(icons::POWER))).collect();
@@ -74,9 +74,9 @@ pub fn power_menu(s: &mut Bloom, tx: &mut Tx) {
 
 /// With more than one library of a kind, its tab asks which one.
 pub fn choose_library(s: &mut Bloom, page: Page, tx: &mut Tx) {
-    let kind = match page { Page::Movies => Kind::Movie, Page::Series => Kind::Series, _ => return s.open(page, tx) };
+    let kind = match page { Page::Movies => Kind::Movie, Page::Series => Kind::Series, _ => return s.visit_section(page, tx) };
     let views: Vec<&View> = s.library.views.iter().filter(|view| view.kind == kind).collect();
-    if views.len() < 2 { return s.open(page, tx); }
+    if views.len() < 2 { return s.visit_section(page, tx); }
     // A library is counted when it is first opened.
     let titles = |n: usize| match n { 0 => String::new(), 1 => "1 title".to_owned(), n => format!("{n} titles") };
     let icon = if kind == Kind::Movie { icons::MOVIE } else { icons::TV_SHOWS };
@@ -93,10 +93,10 @@ pub fn choose_library(s: &mut Bloom, page: Page, tx: &mut Tx) {
             let (page, source) = if s.workspace.merged { (Page::Combined(id), s.sources.get(connection).cloned().unwrap_or_default()) } else { (page, String::new()) };
             let total = own.iter().map(|view| view.total).collect::<Vec<_>>();
             let detail = [source, if total.contains(&0) { String::new() } else { titles(total.iter().sum()) }].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" · ");
-            if own.len() > 1 { items.push(Item::new(all, move |s: &mut Bloom, tx: &mut Tx| s.open(page, tx)).detail(detail).icon(icon).checked(current == page)); }
+            if own.len() > 1 { items.push(Item::new(all, move |s: &mut Bloom, tx: &mut Tx| s.visit_section(page, tx)).detail(detail).icon(icon).checked(current == page)); }
         }
         let detail = match s.sources.get(connection) { Some(source) if view.total == 0 => source.clone(), Some(source) => format!("{source} · {}", titles(view.total)), None => titles(view.total) };
-        items.push(Item::new(view.name.as_str(), move |s: &mut Bloom, tx: &mut Tx| s.open(Page::Library(id), tx)).detail(detail).icon(icon).checked(current == Page::Library(id)));
+        items.push(Item::new(view.name.as_str(), move |s: &mut Bloom, tx: &mut Tx| s.visit_section(Page::Library(id), tx)).detail(detail).icon(icon).checked(current == Page::Library(id)));
     }
     if !s.is_desktop() && libraries::can_arrange(s) {
         let (opener, views): (_, Vec<Id<View>>) = (opener.clone(), views.iter().map(|view| view.id).collect());

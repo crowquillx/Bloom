@@ -746,7 +746,7 @@ fn person(s: &mut Bloom, at: Id<Person>) {
 pub fn search(s: &mut Bloom, term: String) {
     let Some(live) = &s.live else { return demo::search(s, &term) };
     let token = live.typing.begin();
-    if term.is_empty() { s.search.found = Default::default(); s.reading.remove(&Page::Search); return; }
+    if term.is_empty() { s.forget("search"); s.search.found = Default::default(); s.reading.remove(&Page::Search); return; }
     s.reading.insert(Page::Search, Reading::Busy);
     let merged = s.workspace.merged;
     s.ask_for("search", move |reader, answer| {

@@ -323,14 +323,21 @@ pub fn view(app: &Bloom, u: &Ui, page: Page) -> El {
     let list = page::card_grid(u, "grid-scroll", items.len(), |app, u, at, width| match app.grid.found.items.get(at).copied().flatten() {
         Some(title) => {
             // It is from the last time, so the server is asked about it as well.
-            if app.grid.combined.is_none() && !app.grid.asked.contains(&(at / crate::live::pages::PAGE)) { app.grid.missing.set(Some(at)); }
+            if app.grid.combined.is_none() && !app.grid.asked.contains(&(at / crate::live::pages::PAGE)) { want(&app.grid, at); }
             title_card(app, u, key(at), title, false, Some(width))
         }
-        None => { app.grid.missing.set(Some(at)); empty_card(u, at, width) }
+        None => { want(&app.grid, at); empty_card(u, at, width) }
     });
     let mut body = el().w_full().h_full().child(list);
     if has_rail(app) { body = body.child(rail_view(app, u)); }
     page::plain(u, art(super::title_of(app, &app.focused).or_else(|| items.iter().copied().flatten().next())), header, body)
+}
+
+/// Asks for the title at `at`. What is due only becomes known while the page is drawn, after which
+/// nothing else may happen that has it read.
+fn want(grid: &Grid, at: usize) {
+    let on_its_way = if grid.combined.is_some() { grid.reading_on } else { grid.asked.contains(&(at / crate::live::pages::PAGE)) };
+    if grid.missing.replace(Some(at)).is_none() && !on_its_way { crate::live::WAKE.notify(); }
 }
 
 /// A place whose title is still on its way. It takes focus, so the arrows never stop.

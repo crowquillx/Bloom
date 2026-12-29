@@ -16,7 +16,8 @@ pub fn set(s: &mut Bloom, views: Vec<View>) {
     let gone: Vec<Id<View>> = s.library.views.iter().map(|old| old.id).filter(|old| !views.iter().any(|new| new.id == *old)).collect();
     s.library.views = views;
     let there = |page: Page| !matches!(page, Page::Library(id) | Page::Combined(id) if gone.contains(&id));
-    if !there(s.page) { s.page = Page::Home; }
+    // Home takes focus once what is being read is there.
+    if !there(s.page) { (s.page, s.arriving) = (Page::Home, true); s.back.clear(); }
     s.back.retain(|left| there(left.page));
     s.reading.retain(|page, _| there(*page));
     s.stale.retain(|page| there(*page));
@@ -47,7 +48,7 @@ fn shift(s: &mut Bloom, id: Id<View>, up: bool) {
 /// What can be done with one library.
 pub fn library_menu(s: &Bloom, id: Id<View>, at: At, opener: &str) -> Option<Menu> {
     let view = s.library.view(id)?;
-    let mut items = vec![Item::new("Open", move |s: &mut Bloom, tx: &mut Tx| s.open(Page::Library(id), tx)).icon(icons::PLAY_ARROW)];
+    let mut items = vec![Item::new("Open", move |s: &mut Bloom, tx: &mut Tx| s.visit_section(Page::Library(id), tx)).icon(icons::PLAY_ARROW)];
     for (label, icon, up) in [("Move up", icons::ARROW_UP, true), ("Move down", icons::ARROW_DOWN, false)] {
         if !can_arrange(s) || neighbours(s, id, up).is_none() { continue; }
         let (at, opener) = (at.clone(), opener.to_owned());
@@ -113,7 +114,7 @@ mod tests {
         // The server lost the one that is open.
         let left = s.library.views[1..].to_vec();
         set(&mut s, left);
-        assert!(s.page == Page::Home && s.back.len() == 2);
+        assert!(s.page == Page::Home && s.arriving && s.back.is_empty());
         s.workspace.merged = true;
         s.library.views = bloom(&[("a", Kind::Movie), ("b", Kind::Movie)]).library.views.clone();
         shift(&mut s, id("a"), false);

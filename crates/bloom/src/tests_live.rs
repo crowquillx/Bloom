@@ -661,3 +661,36 @@ fn home_asks_again_whether_titles_can_be_requested() {
     rig.quiet();
     assert!(rig.servers.asked(STATUS).len() > before);
 }
+
+#[test]
+fn an_answer_for_a_page_that_was_left_does_not_move_focus() {
+    let mut rig = start("alice");
+    rig.press(&[Key::Down, Key::Down]);
+    let card = rig.one_focus();
+    assert!(!card.starts_with("hero-") && !card.starts_with("nav-"), "{card}");
+    let held = rig.servers.hold("GET /Items? ParentId=films& StartIndex=0&");
+    rig.go(films());
+    rig.press(&[Key::Escape]);
+    assert_eq!((rig.rt.state.page, rig.one_focus()), (Page::Home, card.clone()));
+    held.release();
+    rig.quiet();
+    assert_eq!(rig.one_focus(), card);
+}
+
+#[test]
+fn a_backend_that_went_away_leaves_no_way_back_to_discover() {
+    let mut rig = start("alice");
+    let browse = Page::Browse(Id::new("", "genres"), Id::new("", "mystery"));
+    let title = Page::Title(rig.title("show-0"));
+    for page in [Page::Discover, browse, title] { rig.go(page); }
+    rig.rt.update(live::requests::changed);
+    rig.quiet();
+    rig.press(&[Key::Escape]);
+    assert_eq!(rig.rt.state.page, Page::Home);
+    rig.one_focus();
+    for page in [Page::Discover, browse] { rig.go(page); }
+    rig.rt.update(live::requests::changed);
+    rig.quiet();
+    assert!(rig.rt.state.page == Page::Home && rig.rt.state.back.is_empty());
+    rig.one_focus();
+}

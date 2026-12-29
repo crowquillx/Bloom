@@ -968,3 +968,39 @@ fn the_artwork_behind_a_page_follows_once_the_focus_rests() {
     for _ in 0..10 { rt.frame(0.05); }
     assert!(behind(&rt));
 }
+
+#[test]
+fn the_hero_turns_without_taking_focus_away() {
+    let mut rt = start("home-tv", TV);
+    let (first, mut seen) = (rt.state.hero, std::collections::BTreeSet::new());
+    for _ in 0..80 {
+        rt.frame(0.5);
+        rt.settle_all();
+        rt.frame(1.0 / 60.0);
+        assert_eq!(focus(&mut rt), "hero-play", "on {:?}", rt.state.hero);
+        seen.insert(format!("{:?}", rt.state.hero));
+    }
+    assert!(seen.len() > 2, "the hero turned from {first:?} on");
+}
+
+#[test]
+fn only_home_stays_behind_the_pages_of_the_bar() {
+    let mut rt = start("home-tv", TV);
+    for page in [app::Page::Movies, app::Page::Series, app::Page::Search, app::Page::Upcoming] { rt.update(|s, tx| s.visit_section(page, tx)); }
+    settle(&mut rt);
+    press(&mut rt, &[Key::Escape]);
+    assert_eq!((rt.state.page, focus(&mut rt).is_empty()), (app::Page::Home, false));
+    rt.update(|s, tx| { s.visit_section(app::Page::Movies, tx); s.visit_section(app::Page::Home, tx); });
+    assert!(rt.state.page == app::Page::Home && rt.state.back.is_empty());
+}
+
+#[test]
+fn categories_can_be_browsed_when_there_are_no_titles() {
+    for size in [TV, DESK] {
+        let mut rt = start(if size == TV { "discover-tv" } else { "discover-desk" }, size);
+        rt.update(|s, tx| { for shelf in &mut s.library.discover { shelf.items.clear(); } s.spot = None; s.enter_page(tx); });
+        settle(&mut rt);
+        let key = focus(&mut rt);
+        assert!(key.starts_with("brand-") && rt.find(&key).is_some(), "{key} is not on the page");
+    }
+}

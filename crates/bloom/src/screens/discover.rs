@@ -92,9 +92,11 @@ fn shown(app: &Bloom) -> impl Iterator<Item = &Discovery> { app.library.discover
 fn page<'a>(app: &'a Bloom, u: &'a Ui) -> Option<Staged<'a>> {
     let shelves = &app.library.discover;
     let first = shelves.iter().find_map(|shelf| shelf.items.first().copied());
-    let title = app.library.titles.get(app.spot.or(first)?)?;
+    // A server may have categories and no titles.
+    let title = app.spot.or(first).and_then(|at| app.library.titles.get(at));
+    shown(app).next()?;
     Some(Staged {
-        id: title.id.tag(), art: title.backdrop.as_ref(), hero_rows: Vec::new(),
+        id: title.map_or("discover", |title| title.id.tag()), art: title.and_then(|title| title.backdrop.as_ref()), hero_rows: Vec::new(),
         sections: shown(app).map(|shelf| section(app, u, shelf)).collect(),
         hero: Box::new(move || spotlight(u, title, page::brief_h(&u.m))), brief: Box::new(move |height| spotlight(u, title, height)),
     })
@@ -102,8 +104,9 @@ fn page<'a>(app: &'a Bloom, u: &'a Ui) -> Option<Staged<'a>> {
 
 pub fn rows(app: &Bloom, u: &Ui) -> Vec<Row> { shown(app).flat_map(|shelf| section(app, u, shelf).rows).collect() }
 
-/// TV: what the focused card is.
-fn spotlight(u: &Ui, t: &Title, height: f32) -> El {
+/// TV: what the focused card is, or the page itself when there are no titles.
+fn spotlight(u: &Ui, t: Option<&Title>, height: f32) -> El {
+    let Some(t) = t else { return page::hero_frame(u, "discover-spot", height, col().child(u.hero("Discover")).child(u.prose("Pick a category to see what you can request.").color(u.c.text.alpha(0.86)).max_lines(2)), None) };
     let status = t.offer.as_ref().map(|offer| offer.status.as_str()).filter(|status| !status.is_empty());
     let kind = if t.kind == Kind::Movie { "Movie" } else { "Series" };
     let copy = col().child(u.eyebrow("Discover")).child(u.hero(t.name.as_str()))

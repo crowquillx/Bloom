@@ -77,14 +77,19 @@ pub fn start(config: &Config, auth: &Auth, transport: HttpTransport, post: &supe
 pub fn viewer_changed(s: &Bloom) { if let Some(Live { reader, .. }) = &s.live { reader.requests.viewer_changed(); } }
 
 /// Another backend, or none: what the last one showed goes.
-fn changed(s: &mut Bloom, tx: &mut Tx) {
+pub(crate) fn changed(s: &mut Bloom, tx: &mut Tx) {
     let Some(live) = &s.live else { return };
     s.offers = live.reader.requests.availability();
     (s.library.discover, s.search.found.offers, s.spot) = (Vec::new(), Vec::new(), None);
     if s.request.is_some() { crate::screens::request::close(s, tx); }
-    if !matches!(s.page, Page::Discover | Page::Browse(..)) { if s.page == Page::Search { crate::screens::search::run(s); } return; }
-    let home = s.offers.backend.is_none();
-    s.page = if home { Page::Home } else { Page::Discover };
+    let gone = s.offers.backend.is_none();
+    let here = matches!(s.page, Page::Discover | Page::Browse(..));
+    // Back must not lead to what the last one showed: its categories are gone, and its rows are read anew.
+    s.back.retain(|left| match left.page { Page::Browse(..) => false, Page::Discover => !gone && !here, _ => true });
+    s.stale.insert(Page::Discover);
+    if !here { if s.page == Page::Search { crate::screens::search::run(s); } return; }
+    if gone { s.back.clear(); }
+    s.page = if gone { Page::Home } else { Page::Discover };
     s.load(s.page, tx);
     s.enter_page(tx);
 }
@@ -231,15 +236,22 @@ pub fn browse(s: &mut Bloom, on: bool) {
     if !on { s.browse = Browse { series: s.browse.series, sort: s.browse.sort, paging: Paging::start(), ..Browse::default() }; s.reading.insert(page, Reading::Busy); }
     let Some(from) = s.browse.paging.begin() else { return };
     let sort = s.browse.sort;
-    ask(s, "browse", move |requests| requests.browse(kind, &id, if series { RequestMediaType::Tv } else { RequestMediaType::Movie }, sort, from), move |s, tx, result| {
-        if s.page != page { return; }
-        let row: DiscoverRow = match result { Ok(row) => row, Err(reason) => { s.browse.paging.failed(); if !on { s.failed_with(page, &reason, tx); } return } };
-        s.reading.remove(&page);
-        let new = s.visit.library.put_offers(&row.items, &s.visit.browse.items);
-        let again = s.browse.paging.read(new.len(), &row);
-        s.browse.items.extend(new);
-        if again { browse(s, true); }
-    });
+    ask(s, "browse", move |requests| requests.browse(kind, &id, if series { RequestMediaType::Tv } else { RequestMediaType::Movie }, sort, from), move |s, tx, result| browsed(s, tx, page, on, result));
+}
+
+/// The titles of a category's page, also when something was opened from it meanwhile.
+fn browse_of(s: &mut Bloom, page: Page) -> Option<&mut Browse> { if s.page == page { Some(&mut s.browse) } else { s.back.iter_mut().rev().find(|left| left.page == page).map(|left| &mut left.browse) } }
+
+fn browsed(s: &mut Bloom, tx: &mut Tx, page: Page, on: bool, result: Result<DiscoverRow, String>) {
+    let Some(browse) = browse_of(s, page) else { return };
+    let row = match result { Ok(row) => row, Err(reason) => { browse.paging.failed(); if !on { s.failed_with(page, &reason, tx); } return } };
+    let shown = browse.items.clone();
+    s.reading.remove(&page);
+    let new = s.library.put_offers(&row.items, &shown);
+    let Some(browse) = browse_of(s, page) else { return };
+    // The next page is read when this one is on screen.
+    if browse.paging.read(new.len(), &row) { browse.near.set(true); WAKE.notify(); }
+    browse.items.extend(new);
 }
 
 /// Titles to ask for that match a search, or are like one the library has.
@@ -412,6 +424,28 @@ mod tests {
     use bloom_requests::{QualityProfile, RootFolder, SeerrOptions, SeerrServer, SiloOptions};
 
     fn item(tmdb: i64) -> DiscoveryItem { DiscoveryItem { name: format!("Title {tmdb}"), ..DiscoveryItem::new(RequestBackend::Silo, RequestMediaType::Tv, tmdb) } }
+
+    #[test]
+    fn titles_that_come_after_the_page_was_left_wait_for_the_way_back() {
+        let mut rt = crate::tests::start("home-tv", crate::tests::TV);
+        let page = Page::Browse(Id::new("", "genres"), Id::new("", "mystery"));
+        let left = |s: &mut Bloom| {
+            let mut left = crate::app::Left::page(page, "");
+            left.browse.paging = Paging::start();
+            left.browse.paging.begin();
+            s.back = vec![left];
+            s.reading.insert(page, Reading::Busy);
+        };
+        rt.update(|s, tx| {
+            left(s);
+            browsed(s, tx, page, false, Ok(DiscoverRow { page: 1, has_more: true, items: vec![item(1), item(2)], ..DiscoverRow::default() }));
+            s.restore();
+            assert_eq!((s.browse.items.len(), s.reading.contains_key(&page), s.browse.paging.begin()), (2, false, Some(2)));
+            left(s);
+            browsed(s, tx, page, false, Err("No.".into()));
+            assert_eq!(s.reading.get(&page), Some(&Reading::Failed("No.".into())), "it says why, and can be asked again");
+        });
+    }
 
     #[test]
     fn a_title_is_kept_once_and_each_request_for_it_has_a_card() {

@@ -307,7 +307,8 @@ fn hero(app: &Bloom, u: &Ui, t: &Title) -> El {
     let at = t.id;
     let started = t.progress > 0.0;
     let watch = |key: &'static str| move |s: &mut Bloom, on: bool, _: &mut Tx| s.on_focus(key, on);
-    let mut actions = row().center_y().gap(m.control_gap).pt(m.space_s)
+    // Named, as the lines above it differ from title to title and focus stays while the hero turns.
+    let mut actions = row().key("hero-actions").center_y().gap(m.control_gap).pt(m.space_s)
         .child(Button::new("hero-play", if started { "Resume" } else { "Play" }).icon(icons::PLAY_ARROW).primary().hero().build(u, move |s: &mut Bloom, tx: &mut Tx| s.play(at, tx)).on_focus_change(watch("hero-play")))
         .child(Button::new("hero-details", "Details").icon(icons::INFO).hero().build(u, move |s: &mut Bloom, tx: &mut Tx| s.open_title(at, tx)).on_focus_change(watch("hero-details")))
         .children(can_list(app, t).then(|| Button::icon_only("hero-list", if t.in_watchlist { icons::BOOKMARK } else { icons::BOOKMARK_BORDER }, if t.in_watchlist { "Remove from watchlist" } else { "Add to watchlist" }).hero().filled(t.in_watchlist)

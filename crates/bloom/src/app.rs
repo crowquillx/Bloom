@@ -345,9 +345,19 @@ impl Bloom {
         self.enter_page(tx);
     }
 
+    /// Goes to a page of the bar. Only Home stays behind it, so Back leads there however many
+    /// others were visited in between.
+    pub fn visit_section(&mut self, page: Page, tx: &mut Tx) {
+        self.open(page, tx);
+        let keep = self.page != Page::Home && self.back.first().is_some_and(|left| left.page == Page::Home);
+        self.back.truncate(usize::from(keep));
+    }
+
     /// The last page left, as it was; says what had focus there.
     pub fn restore(&mut self) -> Option<String> {
         let left = self.back.pop()?;
+        // The page that was on its way is left, so its answer must not move the focus of this one.
+        self.arriving = false;
         (self.page, self.grid, self.season, self.browse, self.expanded, self.titles.order) = (left.page, left.grid, left.season, left.browse, left.expanded, left.order);
         Some(left.focused)
     }
@@ -748,8 +758,8 @@ impl Bloom {
                 true
             }
             Key::Command('q') => { tx.quit(); true }
-            Key::Command('f' | 'k') if self.onboarding.is_none() => { self.open(Page::Search, tx); true }
-            Key::Command(',') if self.onboarding.is_none() => { self.open(Page::Settings, tx); true }
+            Key::Command('f' | 'k') if self.onboarding.is_none() => { self.visit_section(Page::Search, tx); true }
+            Key::Command(',') if self.onboarding.is_none() => { self.visit_section(Page::Settings, tx); true }
             _ => false,
         }
     }

@@ -32,7 +32,7 @@ fn destinations(app: &Bloom) -> impl Iterator<Item = &'static Destination> {
 
 pub fn nav_key(page: Page) -> String { format!("nav-{page:?}") }
 
-fn go(page: Page) -> impl Fn(&mut Bloom, &mut Tx) + 'static { move |s, tx| s.open(page, tx) }
+fn go(page: Page) -> impl Fn(&mut Bloom, &mut Tx) + 'static { move |s, tx| s.visit_section(page, tx) }
 
 fn brand(u: &Ui) -> El {
     let size = u.m.icon_nav * 1.15;
@@ -47,7 +47,7 @@ const UPDATE: &str = "nav-update";
 /// A new version waits. The notice about it shows only once.
 fn has_update(app: &Bloom) -> bool { app.update.as_ref().is_some_and(|update| update.found().is_some()) }
 
-fn open_updates(s: &mut Bloom, tx: &mut Tx) { s.settings.section = crate::screens::settings::Section::About; s.open(Page::Settings, tx); }
+fn open_updates(s: &mut Bloom, tx: &mut Tx) { s.settings.section = crate::screens::settings::Section::About; s.visit_section(Page::Settings, tx); }
 
 /// Every focusable entry of the bar or sidebar, in order.
 pub fn bar_keys(app: &Bloom) -> Vec<String> {
@@ -115,7 +115,7 @@ pub fn sidebar(u: &Ui, app: &Bloom) -> El {
             .child(nav_icon(u, glyph, on))
             .child(u.strong(label).color(if on { c.text } else { c.text_2 }));
         if on { e = e.fill(c.selected); }
-        u.ring(e.focusable(true), m.radius_control).press_on_return().cursor(rune::Cursor::Pointer).on_press_tx(move |s: &mut Bloom, tx: &mut Tx| if s.workspace.merged { session::choose_library(s, page, tx) } else { s.open(page, tx) })
+        u.ring(e.focusable(true), m.radius_control).press_on_return().cursor(rune::Cursor::Pointer).on_press_tx(move |s: &mut Bloom, tx: &mut Tx| if s.workspace.merged { session::choose_library(s, page, tx) } else { s.visit_section(page, tx) })
     };
     let mut list = col().w_full().gap(2.0);
     for d in destinations(app) { list = list.child(entry(d.page, d.icon, d.label)); }

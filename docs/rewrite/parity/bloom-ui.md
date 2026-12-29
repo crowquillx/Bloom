@@ -14,6 +14,7 @@ Nothing here was tried on Windows, with a real controller, on a TV, or against a
 | Old screen | Feature | Where | Tried |
 |---|---|---|---|
 | `Main` | Navigation, Back, focus return, full screen, key map, M between page and bar | `app.rs`, `nav.rs`, `input.rs` | T S R |
+| | Only Home stays behind a page of the bar, so Back leads there however many were visited | `Bloom::visit_section` in `app.rs` | T |
 | | Power menu, quit question, restart, restart and shut down the computer | `screens/session.rs` | T; the power commands were not run |
 | | Sign-out question, expired session, space-switch notices | `live/account.rs` | S |
 | | Another account closes every page, menu and question, and stops playback | `live/pages.rs`, `Visit` in `app.rs` | T |
@@ -35,6 +36,7 @@ Nothing here was tried on Windows, with a real controller, on a TV, or against a
 | `SearchScreen` | Movies, shows, people, titles to request, suggestions, on-screen keyboard | `screens/search.rs` | T S R |
 | `UpcomingScreen` | Agenda, presets, refresh notice | `screens/upcoming.rs` | T R |
 | `DiscoverScreen`, `BrowseScreen` | Requests, rows, brands, categories, paging | `screens/discover.rs` | T, S with a stand-in Seerr; rows on R |
+| | Categories without any titles, titles that come after the page was left, a backend that goes away | `screens/discover.rs`, `live/requests.rs` | T |
 | `MediaRequestDialog` | Server, profile, folder, seasons, follow, watchlist, withdraw | `screens/request.rs` | T, S with a stand-in Seerr; no request was sent to a real server |
 | `UpNextScreen`, `AfterMovieScreen` | Countdown, still watching, shuffle, caught up, rating, because you watched | `screens/after.rs` | T S |
 | `ScreensaverOverlay` | Library backdrops, bouncing logo, black | `screens/saver.rs`, drawn through `ui/stretch.rs` | T; the live start by idling was not waited for |
