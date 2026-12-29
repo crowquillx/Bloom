@@ -93,10 +93,14 @@ The crate does no I/O and has no threads, clock or global state. It depends on `
   and had a fixed sentence on object metadata; the caller has or can add those.
 - Unknown evidence is `None` instead of a second `...Observable` flag.
 
+## Changed on purpose
+
+- The next episode's version: a folder decides only when a single version lies in it. Else the name,
+  the signature and the preference choose among them. C++ took the first one listed, also when the
+  server hides its paths.
+
 ## C++ behaviour kept on purpose
 
-- Sources without a path share one "folder", so the first of them counts as the counterpart of
-  the previous version, ahead of name and signature.
 - Dolby Vision profiles are also guessed from file names: ` p720` reads as profile 7.
 - The language in the settings matches whole tags: `eng` does not find `en-US`. Server preferences do
   match across regions.

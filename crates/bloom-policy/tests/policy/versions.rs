@@ -61,15 +61,22 @@ fn selects_versions_by_forced_id_and_affinity() {
 }
 
 #[test]
-fn sources_without_paths_share_a_folder() {
-    // The C++ resolves an empty path against the working directory, so these all match.
-    let hd = source("hd", "1080p", "", vec![video("SDR")]);
-    let uhd = source("uhd", "4K", "", vec![video("HDR10")]);
-    let previous = VersionAffinity::of(&uhd);
-    assert_eq!(
-        id(select_version(&[&hd, &uhd], None, Some(&previous), HIGHEST)),
-        "hd"
-    );
+fn a_folder_that_every_version_shares_does_not_decide() {
+    // The C++ took the first one here.
+    for folder in ["", "/media/show/season 1/"] {
+        let path = |file: &str| if folder.is_empty() { String::new() } else { format!("{folder}{file}") };
+        let hd = source("hd", "1080p", &path("1.mkv"), vec![video("SDR")]);
+        let uhd = source("uhd", "4K", &path("2.mkv"), vec![video("HDR10")]);
+        let mut previous = VersionAffinity::of(&uhd);
+        let select = |previous: &VersionAffinity, preference| {
+            id(select_version(&[&hd, &uhd], None, Some(previous), preference)).to_owned()
+        };
+        assert_eq!(select(&previous, HIGHEST), "uhd");
+        previous.name = "Episode 1".into();
+        assert_eq!(select(&previous, HIGHEST), "uhd", "by what the files are");
+        previous.signature.clear();
+        assert_eq!(select(&previous, HIGHEST), "uhd", "by the preference");
+    }
 }
 
 #[test]

@@ -52,16 +52,28 @@ pub fn select_version<'a>(
         let previous = previous?;
         let folder = key(&previous.folder);
         let name = key(&previous.name);
-        let by_folder = (!folder.is_empty())
-            .then(|| find(&|source| parent_folder(source) == folder))
-            .flatten();
+        let neighbours: Vec<_> = sources
+            .iter()
+            .copied()
+            .filter(|source| !folder.is_empty() && parent_folder(source) == folder)
+            .collect();
+        // All versions may lie in one folder, which then tells nothing about them.
+        let among = if neighbours.is_empty() { sources } else { &neighbours[..] };
+        let find = |matches: &dyn Fn(&MediaSource) -> bool| {
+            among.iter().copied().find(|source| matches(source))
+        };
         let by_name = || find(&|source| !name.is_empty() && key(&source.name) == name);
         let by_signature = || {
             find(&|source| {
                 !previous.signature.is_empty() && signature(source) == previous.signature
             })
         };
-        by_folder.or_else(by_name).or_else(by_signature)
+        match neighbours[..] {
+            [only] => Some(only),
+            _ => by_name()
+                .or_else(by_signature)
+                .or_else(|| preferred_version(&neighbours, preference)),
+        }
     };
     forced
         .or_else(counterpart)
@@ -164,8 +176,8 @@ fn pixels(source: &MediaSource) -> i64 {
     })
 }
 
-/// The folder of the file, cleaned and in lowercase. A path without a folder gives `.`, so
-/// sources whose server hides paths all share one folder.
+/// The folder of the file, cleaned and in lowercase. Empty without one, as when the server hides
+/// its paths.
 fn parent_folder(source: &MediaSource) -> String {
     // Only Windows takes a backslash for a separator.
     let path = if cfg!(windows) {
@@ -188,8 +200,6 @@ fn parent_folder(source: &MediaSource) -> String {
     let folder = parts.join("/");
     let folder = if path.starts_with('/') {
         format!("/{folder}")
-    } else if folder.is_empty() {
-        ".".into()
     } else {
         folder
     };
