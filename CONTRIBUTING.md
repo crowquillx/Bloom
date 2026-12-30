@@ -13,7 +13,9 @@ on screen:
   ```
 
 - **An icon alone is not a name.** `Button::icon_only(key, glyph, label)` takes one; it is also the
-  tooltip on a desk and the caption below the focused button on a TV.
+  tooltip on a desk. A TV has no tooltips: the buttons of a title's hero show the name below the
+  focused one (`icon` in `crates/bloom/src/screens/title/hero.rs`). Elsewhere choose an icon that
+  explains itself, or use a button with words.
 - **States are said, not only coloured**: `.checked(on)`, `.disabled(true)`, or words in the label.
 - **Focus is never lost or trapped.** On a TV exactly one element has it at all times, also after
   loading, after a dialog closes and after an item is removed. Give a new page its rows in

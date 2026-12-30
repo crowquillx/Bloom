@@ -44,8 +44,7 @@ The binary links only glibc and `libgcc_s`. It opens everything else with
 | `libfontconfig.so.1` | system fonts |
 
 It also starts `mpv`, and `pactl` if there is one. Gamepads are read from
-`/dev/input` without a library, and the keyring is reached over D-Bus, so SDL
-and libsecret are no longer needed.
+`/dev/input` without a library, and the keyring is reached over D-Bus.
 
 Bloom looks for libmpv in `../lib/bloom/libmpv.so.2` next to its own directory,
 then by name. The Nix package links the pinned libmpv there, puts the pinned
@@ -150,12 +149,13 @@ Sunday and on demand through the `Deep analysis` workflow:
 Both scripts need `rustup` and run outside Nix: nixpkgs' rustc comes without the
 sanitizer runtimes, and its LLVM cannot read the coverage profiles its programs
 write. They install the toolchain pinned in `packaging/dependencies.json`. The
-address job covers the crates that own
-processes, foreign code, files and untrusted input. Tests that leak on purpose
-are listed in `scripts/sanitizer-leaks.txt`. The thread job covers
-`bloom-rt` and `bloom-mpv` with an instrumented standard library.
+address job covers the crates that own processes, foreign code, files and
+untrusted input. Tests that leak on purpose are listed in
+`scripts/sanitizer-leaks.txt`. The thread job covers `bloom-rt` and `bloom-mpv`
+with an instrumented standard library.
 
-Coverage runs the tests of every crate with `cargo llvm-cov` and writes Cobertura XML, HTML, a JSON summary, and text to
+Coverage runs the tests of every crate with `cargo llvm-cov` and writes
+Cobertura XML, HTML, a JSON summary, and text to
 `build-analysis/coverage-report/`. Scheduled runs publish the totals in the
 GitHub Actions run summary and keep the full report for 90 days. Coverage is a
 trend signal, not a merge gate.
@@ -262,12 +262,12 @@ environment. Versions, URLs, hashes, and the container digest live in
 Portable builds compile the pinned post-FEL mpv, libplacebo, and FFmpeg stack.
 They enable FFmpeg's libzimg support for HDR seek preview conversion. Seek
 previews come from a second Bloom process (`bloom --seek-preview-helper`).
-Packaging runs its `--self-test` against the deployed libraries, and so does
-Flatpak and Windows packaging. See [seek previews](seek-previews.md) for cache
-and process ownership.
-They bundle the required Wayland client libraries and Vulkan loader while
-retaining host GPU drivers.
-Packaging checks the deployed executable and
+Portable, Flatpak and Windows packaging all run its `--self-test` against the
+deployed libraries. See [seek previews](seek-previews.md) for cache and process
+ownership.
+
+Portable builds bundle the required Wayland client libraries and Vulkan loader
+and use the host's GPU drivers. Packaging checks the deployed executable and
 libraries, and fails if the FEL capabilities are absent. See
 [Dolby Vision dependencies](dolby-vision.md#dependency-audit-and-pins).
 
@@ -288,8 +288,8 @@ single-file Flatpak bundle. The canonical manifest in `packaging/flatpak/`
 builds the pinned mpv, FFmpeg, libplacebo, and libass dependencies under `/app`,
 then Bloom with the pinned Rust toolchain. Flatpak builds have no network, so
 the script first vendors the crates from `Cargo.lock`. It checks FEL support
-before creating the bundle. Bloom itself no longer needs Qt; the KDE runtime
-stays because the mpv stack is known to build against it.
+before creating the bundle. Bloom itself does not use Qt or KDE: their
+runtime was chosen because the mpv stack is known to build against it.
 
 The Flatpak supports network access, Secret Service, Wayland/X11, audio, GPU
 rendering, and gamepad devices. Gamepads use `--device=input`, which needs

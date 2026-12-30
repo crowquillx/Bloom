@@ -32,7 +32,7 @@ If the change introduces behavior that requires a special release or breaking ch
 - `test`: Adds or updates tests.
 - `build`: Builds, dependency updates, or tooling changes.
 - `ci`: Continuous integration configurations and scripts.
-- `chore`: Routine maintenance that does not touch src/test code.
+- `chore`: Routine maintenance that does not touch code or tests.
 - `revert`: Reverts a previous commit (subject should include the reverted commit hash).
 - `release`: Changes to release tooling or version metadata.
 
@@ -49,17 +49,22 @@ Use scopes that describe the area being changed, for example `player`, `docs`, `
 ## Examples
 
 ```
-feat(player): add Windows overlay sync
-fix(ui): keep focus after navigation wrap
+feat(player): show chapters on the seek bar
+fix(ui): keep focus while pages change
 docs(contrib): document conventional commit process
 ci(build): pin Docker image to avoid drift
-chore: tidy imports
-BREAKING CHANGE: drop support for embedded Linux libmpv
+chore: remove the C++/Qt app
 ```
 
-## Verification
+With a breaking change:
 
-Linting hooks (e.g., `commitlint`) run automatically inside our release tooling. If you need to enforce the spec locally, install `@commitlint/config-conventional` and a git hook so that commits are validated before pushing.
+```
+feat(config): rename the playback settings
+
+BREAKING CHANGE: settings files of older versions are not read any more.
+```
+
+Nothing checks the format automatically, so look at your messages before you push.
 
 ## Why this matters
 

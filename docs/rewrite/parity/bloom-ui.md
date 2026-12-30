@@ -51,7 +51,7 @@ Nothing here was tried on Windows, with a real controller, on a TV, or against a
 | `ActiveSessionsScreen` | Devices, sign out one or the others | `screens/account.rs` | T S |
 | `SettingsScreen` | Every section; subtitle preview, mpv profiles, bindings, controllers, logs | `screens/settings.rs` | T S |
 | | Settings that cannot be saved: told once, and a notice on the page while it lasts | `screens/settings.rs` | T |
-| `EmbeddedPlaybackOverlay` | Timeline, previews, chapters, tracks, delays, subtitle search and timing, speed, volume, sleep timer, skip offers, statistics | `screens/player.rs`, `live/engine.rs` | T S, embedded on Linux and through mpv's own window |
+| `EmbeddedPlaybackOverlay` | Timeline, previews, chapters, tracks, delays, subtitle search and timing, volume, sleep timer, skip offers, statistics | `screens/player.rs`, `live/engine.rs` | T S, embedded on Linux and through mpv's own window |
 | `PosterBadgeOverlay` | The Silo profile's badges | `ui/card.rs` | T R |
 
 ## New
@@ -83,3 +83,21 @@ Nothing here was tried on Windows, with a real controller, on a TV, or against a
 - `ui.hero_banner.library_ids` is honoured, but only `app.json` can set it, as before.
 - Subtitles drawn by embedded mpv sit under the dark gradient of the controls while these are up.
 - Binding Escape to Select and Enter to Back at the same time does not swap them everywhere.
+
+Found while the docs were rewritten, by reading the code:
+
+- The Volume Up and Volume Down keys of a keyboard or remote do nothing, though they are default
+  bindings: `input.rs` does not translate them from the window's keys.
+- Clicks and the wheel do not count as activity for the screensaver, the sleep timer and
+  "Still watching?". Pointer movement, keys and controllers do.
+- Back in the TV navigation bar leaves the page (on Home it opens Power) instead of returning to the
+  page's content.
+- The desktop player has no list of chapters, only Previous and Next.
+- Saving taste picks does not read Watch Tonight again (`live/writes.rs`).
+- Jellyfin's watch history is sorted within each read only, so "Look further back" can show newer
+  titles below older ones; one library that fails, fails the page (`live/pages.rs`).
+- Extras show only when both of Jellyfin's reads for them succeeded.
+- A failed further page of the taste picker ends the list without a way to try again.
+- The backdrops of a title page still change with only the navigation's or the system's reduced
+  motion on.
+- Badges chosen by a Silo profile have text below the 18 px minimum at 1080p (`ui/card.rs`).

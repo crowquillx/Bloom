@@ -67,9 +67,9 @@ Install:
   folder such as `C:\Apps` goes to `C:\Apps\Bloom`. A folder that already
   contains `Bloom.exe` is upgraded in place.
 - Before copying, removes the previous version's payload, so files a newer
-  version dropped, such as the Qt libraries of 0.8 and older, do not linger. `package-windows.ps1` stages
-  `bloom-install-manifest.txt`, which lists every packaged file and then every
-  packaged directory deepest-first. The installer deletes exactly those files
+  version dropped, such as the Qt libraries of 0.8 and older, do not linger.
+  `package-windows.ps1` stages `bloom-install-manifest.txt`, which lists every
+  packaged file and then every packaged directory deepest-first. The installer deletes exactly those files
   and removes a directory only once it is empty, so other files in a shared
   folder survive. An install made before the manifest existed is cleaned with
   a fixed list (`Bloom.exe`, DLLs, `qml\`, `share\`, the Qt plugin folders)

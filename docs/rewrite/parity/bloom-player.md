@@ -201,7 +201,7 @@ Rust tests are under `controller/tests/`, unless a path is given.
 | Track picks, carry, writes, defaults, languages, track numbers | done | `tracks.rs` |
 | `serverStreamReplansKeepTheSourceTimeline`, `inPlaceReloadKeepsHeadersPlaylistAndOrigins` | done | `streams.rs` |
 | Subtitle files, delay and appearance | done | `subtitles.rs`, `playing.rs`, `tracks.rs` |
-| Audio plan, devices, fallbacks, diagnostics | done | `sound.rs` |
+| Audio plan, devices, fallbacks | done; the log lines about the plan are missing | `sound.rs` |
 | Before the first picture, rebuffering, parts, failing streams (new) | done | `interruptions.rs` |
 | Skipping, switches, previews, heartbeat, session loss, recovery, retry, neighbours | done | `playing.rs` |
 | Still watching and sleep timer | done | `sleeping.rs` |

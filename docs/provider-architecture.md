@@ -1,148 +1,163 @@
-# Provider and connection architecture
+# Providers and connections
 
-Bloom is migrating from one implicit Jellyfin session to provider-neutral, connection-scoped services. The current implementation keeps the existing QML-facing authentication, library, and playback APIs stable while the boundaries are introduced incrementally under issue #75.
+Bloom speaks to two kinds of server, Jellyfin and Silo. Everything that differs between them is in
+one crate each, behind a common trait. The rest of Bloom works with canonical models and with
+connections. [Provider compatibility](provider-compatibility.md) says which server operations are
+used and which versions they are checked against.
 
-Native Silo is implemented behind the provider adapter boundary and is released as first-class support. Optional capabilities outside the pinned native contract stay unavailable. See [provider compatibility](provider-compatibility.md).
+## Who does what
 
-The native Silo path is selected only after version-neutral `GET /health` and `GET /ready` probes, followed by `GET /api/v2/system/info` with `api_major: 2`. A compatibility connection remains a separate MediaBrowser/Jellyfin surface and never silently upgrades to native.
+| Crate | Part |
+| --- | --- |
+| `bloom-models` | The trait `ProviderAdapter` and the types around it (`crates/bloom-models/src/provider/`) |
+| `bloom-jellyfin`, `bloom-silo` | Build requests and read answers. No I/O, no state of a session. |
+| `bloom-services` | Sign-in, sessions, sending, caching, and what follows from an answer |
+
+`ProviderAdapter` bundles an authenticator, a request factory, a catalog provider and a playback
+provider, and the functions that map wire JSON to canonical models.
+
+Rules:
+
+- **Wire JSON stays in the provider crates and in the request handling of `bloom-services`.** No
+  screen knows a server's field names.
+- `bloom-services` names a provider crate only to construct it
+  (`crates/bloom-services/src/providers.rs`) and for a few of Jellyfin's own request builders. A
+  detail it needs, such as "did the server refuse this time zone", is a method of the adapter.
+- Only the request factory writes authorization headers.
+- A `ProviderCatalogOperation` says what is read and carries exactly the values that needs. A
+  provider refuses one it does not have with `UnsupportedOperation`. In logs an operation appears by
+  `name()`, as its `Debug` output holds titles and search terms.
+- Each operation has a `ProviderCatalogRetrySafety`. Only reads are repeated
+  ([HTTP](services.md#http)).
+- `ProviderCapability` says what Bloom's code can do with that kind of server. What this server and
+  this profile allow comes from the server's own documents and is asked at run time. A failed read
+  of such a document is tried again after 5 minutes.
+
+### Adding an operation
+
+1. Add it to `ProviderCatalogOperation` or to `PlaybackProvider`.
+2. Build the request and read the answer in both provider crates, or refuse it.
+3. Add a `ProviderCapability` if screens have to know beforehand.
+4. Add the blocking method to `Library` or `Playback` in `bloom-services`.
+5. Check Jellyfin requests against its pinned contract
+   (`crates/bloom-jellyfin/tests/jellyfin/contract.rs`) and Silo's against its own
+   (`crates/bloom-silo/tests/contract.rs`).
 
 ## Server connections
 
-`ServerConnection` (`src/providers/ServerConnection.*`) is the persisted identity for one server/account/profile combination:
-
-- `connectionId`: Bloom-generated stable namespace for server-owned IDs and preferences
-- `providerKind`: `jellyfin` or `silo`
-- `protocolMode`: `native` or `compatibility`
-- `baseUrl`: normalized server URL without a trailing slash
-- `serverId` / `serverName`: provider-reported server identity when available
-- `accountId` / `profileId`: provider identities for the selected account and profile
-- `username` / `displayName`: non-secret session metadata
-- `capabilities`: provider-advertised feature flags
-- `credentialReference`: opaque reference used by `CredentialStore`
-
-No access, refresh, profile, PIN, API, or signed URL token may be serialized in a connection.
-
-Config schema version 28 stores connections under `settings.connections`:
+A `ServerConnection` is one server, one account and one profile on it. The settings keep them under
+`settings.connections`, with the ID of the active one:
 
 ```json
 {
-  "settings": {
-    "connections": {
-      "version": 1,
-      "active": "8ecb86b8-8cec-4c69-929f-ac4cbb0e76a1",
-      "items": [
-        {
-          "id": "8ecb86b8-8cec-4c69-929f-ac4cbb0e76a1",
-          "provider": "jellyfin",
-          "protocol_mode": "native",
-          "base_url": "https://media.example.test",
-          "server_id": "",
-          "server_name": "",
-          "account_id": "user-id",
-          "profile_id": "user-id",
-          "username": "alice",
-          "display_name": "Alice",
-          "capabilities": {},
-          "credential_reference": "connection:8ecb86b8-8cec-4c69-929f-ac4cbb0e76a1"
-        }
-      ]
-    }
-  }
+  "id": "8ecb86b8-8cec-4c69-929f-ac4cbb0e76a1",
+  "provider": "jellyfin",
+  "protocol_mode": "native",
+  "base_url": "https://media.example.test",
+  "server_id": "",
+  "server_name": "",
+  "account_id": "user-id",
+  "profile_id": "user-id",
+  "username": "alice",
+  "display_name": "Alice",
+  "capabilities": {},
+  "credential_reference": "connection:8ecb86b8-8cec-4c69-929f-ac4cbb0e76a1"
 }
 ```
 
-`ConfigManager` provides connection persistence and active-connection access. `ConfigManager::removeConnection` drops metadata only; `WorkspaceController::removeConnection` deletes the connection's credentials first, and keeps its `connection_state` scope so signing the same account in again restores preferences. Its Jellyfin session methods remain temporary compatibility façades while existing callers move to provider-neutral services.
+**No token, password, PIN or signed address is ever part of a connection.**
 
-## Bloom profiles
+The `id` is Bloom's own. Everything a server names, from titles to preferences, is used together
+with it, as two servers may use the same names. Signing in to the same account again finds the same
+connection.
 
-Bloom profiles (`src/profiles/*`, documented in [`profiles.md`](profiles.md)) are Bloom-owned groups of connections ("spaces" in the UI), not provider household profiles. A membership references a `connectionId` only. The same physical server may appear multiple times via distinct connections (different accounts/users); memberships are never keyed by `serverId` or `baseUrl`. Within one Bloom profile, at most one membership per `connectionId` so `MediaRef{connectionId,itemId}` remains unambiguous. Membership identity lives in request/source context (`BloomProfileRequestContext`), not in `MediaRef` or caches. Config v30 persists `settings.bloom_profiles`; migration seeds one default `single` profile from the active (or sole) connection without changing `settings.connections.active`.
+Several connections are grouped into [spaces](profiles.md).
 
-`AuthenticationService` keeps one live, refreshable session. `WorkspaceController` switches it between saved connections (`activateConnection`) without deleting credentials, and routes merged items to their owning connection before details, playback, or writes. `ConnectionSessionPool` holds read-only tokens for the other members of a merged profile so `MergedCatalogService` and artwork providers can build per-connection requests (`requestContextForConnection`, `createRequestForConnection`). A rejected member token never expires the live session. See [profiles](profiles.md).
+### Preferences of a connection
 
-## Credential storage and migration
+Settings that mention a server's libraries or series are under
+`settings.connection_state.scopes.<connection ID>`. They stay when the account is removed. What was
+set while no server was active waits under `_pending` and goes to the next one that becomes active;
+what that one already has wins.
 
-`CredentialStore` (`src/security/CredentialStore.*`) centralizes credential key generation over the platform `ISecretStore` implementation.
+## Credentials
 
-- Service: `Bloom/Connections`
-- Account: `<credentialReference>/<access-token|refresh-token|profile-token>`
+Tokens are in the system's credential store, under the service `Bloom/Connections` and the account
+`<credential_reference>/<access-token|refresh-token|profile-token>`. Neither name tells the server
+or user. See [security](SECURITY.md).
 
-The account key contains no server URL, username, remote item ID, or secret. Access, refresh, and profile tokens are separate entries so providers can rotate them independently.
+`crates/bloom-services/src/auth/vault.rs` writes them in order on a thread of its own. A write that
+fails is tried again with the next one. A Jellyfin sign-in from before there were connections is
+moved here; the old entry goes only when the new one has been read back.
 
-Config v27 migration creates a connection from a valid `settings.jellyfin` record but temporarily retains that record as rollback metadata. At session restoration:
+## Sessions
 
-1. Bloom reads a provider-neutral access-token entry from `CredentialStore`.
-2. If absent, `CredentialStore` reads the legacy `Bloom/Jellyfin` key for the old `serverUrl|username|deviceId` account.
-3. `CredentialStore` may consume a legacy plaintext token from the old config only as a one-time migration fallback when neither secure entry exists; it writes the token to secure storage and reads it back.
-4. Only after verification does Bloom delete the old keychain entry and remove `settings.jellyfin`.
+`Auth` in `crates/bloom-services/src/auth/` owns the connections and a session for each that is in
+use. One of them is the live session, which screens call the account.
 
-If a write, verification, or deletion fails, the old config/keychain entry remains as rollback material and restoration continues with the legacy token when possible. Current credentials are never stored in `app.json`: access, refresh, and profile tokens are retained only by `CredentialStore`, and the plaintext fallback is removed after a verified secure-store copy. Logout removes provider-neutral credentials and any remaining legacy Jellyfin entry using the restored username, fixing cleanup after a restored session.
+- `LibraryService::of` and `PlaybackService::of` give access to a connection by its ID, `active` to
+  the live one. The handle belongs to that session. When the session ends or its profile changes,
+  the handle answers `ServiceError::SessionChanged` and never speaks for somebody else. A renewed
+  token does not end a handle.
+- What a session learned from the server, such as cursors and capability documents, goes with it.
 
-Provider-neutral credential keys do not include the rotating device ID. Device rotation first resolves any pending legacy entry and aborts if the credential cannot be preserved.
+### Renewal
 
-## Connection-scoped state
+A sign-in that the server refuses is renewed once, and all who wait share the result. Renewals have
+a transport of their own, so a switch of the account cannot cut one off: the server may already have
+retired the old token. New tokens are saved in any case.
 
-Config v29 stores server-owned preferences under `settings.connection_state.scopes.<connectionId>`. MPV library/series assignments and per-library startup-buffering overrides migrate from their former global maps into the active connection scope, or the sole saved connection when signed out. Ambiguous legacy state and new settings written before first activation are retained under `_pending` and adopted by the next activated connection; test-only values use `_local` only when no `ConfigManager` participates.
+Only an answer of 400, 401 or 403 is a refusal. A server that is down, or a captive portal that
+answers in its place, ends nothing and signs nobody out.
 
-`track_preferences.json` schema v4 groups season/movie preferences by connection scope and applies the same pending-activation rule. Library SQLite caches and series/movie detail caches use SHA-256 connection-scope directory keys, while static in-memory cache keys include the connection ID. The library memory tier is bounded by an LRU entry/size policy, so switching connections can retain a small reusable snapshot without unbounded growth or cross-connection reuse. `LibraryViewModel` starts a new request generation, reopens its cache, and clears displayed account state when the active connection changes. Logout cancels transport operations and clears library validation, remote-session, and detail-view state without deleting another connection's persisted preferences.
+If the live session is refused for good, Bloom asks to sign in again: at once, or after playback if
+the request came from the player.
 
-## Canonical model boundary
+At the start, only a 401 deletes the saved sign-in. After anything else it stays, and the sign-in
+page says what went wrong and can try again.
 
-Bloom-owned media contracts live in `src/models/MediaModels.*` and are documented in [`canonical-models.md`](canonical-models.md). `MediaRef` always combines connection and remote item identity; canonical times use milliseconds; `ArtworkRef` cache identities contain no credentials; and `PlaybackDescriptor` carries a finalized provider-neutral stream request. Temporary `QVariantMap` projections use Bloom-defined camelCase fields.
+## Signing in
 
-Provider conversion belongs inside provider adapters. `JellyfinModelMapper` is the Jellyfin DTO boundary and owns item-list envelopes, filter facets, ancestor identity, chapter extraction, tick-to-millisecond conversion, playback sources, streams, trickplay metadata, Intro Skipper segments, and remote sessions. Shared catalog, playback, and session projections expose camelCase fields and milliseconds only while stable QML-facing façade names remain available.
+`crates/bloom-services/src/auth/sign_in.rs`:
 
-In Rust, `ProviderCatalogOperation` says what is read and carries exactly the values that read needs; `ProviderCatalogContext` says who asks, with the validators of an answer still held. A provider answers with typed rows, metadata and wire items, or refuses an operation its server lacks with `UnsupportedOperation`. Logs name an operation by `name()`, never by its `Debug`, which holds titles and search terms. Provider details that services need, such as whether a server refused a time zone's name, are methods of `ProviderAdapter`; `bloom-services` names a provider crate only to construct it and for Jellyfin's own request builders.
+1. An address without a scheme is tried with HTTPS. HTTP follows only when HTTPS gets no HTTP answer
+   at all. **A scheme that was typed is never weakened.**
+2. Silo is recognised by its health, readiness and system information. Everything else is taken for
+   Jellyfin. Silo's Jellyfin-compatible listener is a Jellyfin server to Bloom and does not turn
+   into a native one.
+3. Bloom asks what the server offers: password, a code, or Jellyfin's Quick Connect. Without an
+   answer the password form is shown.
+4. After the sign-in, a server with profiles asks for one, and for its PIN if it has one.
 
-## Local-network discovery
+The connection is saved only when all of this is done. Leaving in between keeps nothing.
 
-The login screen lists servers found on the local network (`Bloom::ServerDiscovery`, QML `ServerDiscovery`; see [server discovery](server-discovery.md)). It is not a session service: it runs only while the address form is visible, holds no credentials, and hands the chosen address to the login screen, which continues as if it had been typed. Provider rules stay in the providers: `SiloLanDiscovery` reads the `_silo._tcp` TXT record, `JellyfinLanDiscovery` the UDP 7359 reply, and `ProviderServerValidator` confirms each candidate through the adapter's `ProviderRoute::ServerIdentity` read and `mapServerIdentity` (Silo `getServerIdentity`, Jellyfin `GetPublicSystemInfo`), then labels Silo servers through `ProviderRoute::ServerBranding` and `mapServerBrandingName` (`getBranding`). The reads carry no credentials and follow no redirect. A saved connection keeps the single address that was chosen; failover between a server's addresses (`getServerConnections`) is a follow-up.
+A sign-in with a code is watched by `crates/bloom-services/src/auth/device_sign_in.rs`. The secret
+part of the code is only in memory, and a code that is given up is withdrawn where the server can.
+The rules are in [Sign in with a code](provider-compatibility.md#sign-in-with-a-code) and [Jellyfin
+Quick Connect](provider-compatibility.md#jellyfin-quick-connect).
 
-## Request, authentication, and transport boundaries
+While the address is asked for, servers on the local network are listed ([server
+discovery](server-discovery.md)). Choosing one is the same as typing its address.
 
-`SiloProviderAdapter` exposes `SiloAuthenticator`, `SiloRequestFactory`, `SiloCatalogProvider`, `SiloArtworkProvider`, and `SiloPlaybackProvider` for the native `/api/v2` surface. `SiloAuthenticator` owns login, refresh, `/account/me`, and profile-PIN request/response wire contracts; the adapter's route mapping and model mapper supply provider discovery, caller logout, auth-session list/revoke, and profile listing. Access, refresh, and profile tokens are supplied from `CredentialStore` and never from QML or connection metadata.
+Signing out asks the server to end the session, without waiting for it, and deletes the credentials.
 
-`IProviderAdapter` bundles the provider implementation consumed by stable application façades. `JellyfinProviderAdapter` exposes the Jellyfin authenticator, request factory, catalog, artwork, and playback providers while identifying its provider/protocol mode; login, restore, browse, artwork, playback, and remote-session traffic therefore share one selected provider boundary without changing QML APIs.
+### Devices
 
-`IProviderRequestFactory` owns provider-specific URL and authorization-header construction. `JellyfinRequestFactory` is the only production source of the `MediaBrowser` header; it sends the same hostname-based device name as Silo's `X-Silo-Device-Name`, percent-encoded for the header (see [provider compatibility](provider-compatibility.md)). `SiloRequestFactory` emits bearer authorization plus `X-Silo-Client`, `X-Silo-Client-Version`, `X-Silo-Device-Id`, `X-Silo-Device-Name`, `X-Silo-Device-Platform`, and selected `X-Profile-Id`/`X-Profile-Token` headers on same-origin native requests. Both factories redact token-bearing query parameters before URLs reach logs.
+The devices page lists sign-ins on Silo, and devices on Jellyfin. Jellyfin lets only administrators
+remove other devices, so Bloom offers it only to them. Its own device is ended by signing out.
 
-`IProviderAuthenticator` owns provider login payloads, response parsing, and validation routes. `JellyfinAuthenticator` implements the existing AuthenticateByName flow while `SiloAuthenticator` validates access/refresh pairs, account identity, profile tokens, and typed error envelopes. Silo profile-PIN success requires `valid: true` and a non-empty `profile_token`; `expires_at` is optional because current native servers can issue tokens scoped to the access-token session without a separate expiry field. `AuthenticationService` remains the stable QML-facing session façade.
+## Silo's rules
 
-`ProviderAuthenticationResult::isAdministrator` carries whether the account administers its server. It is absent when the provider does not say. `JellyfinAuthenticator` reads it from `Policy.IsAdministrator` at login and session validation. `AuthenticationService::accountIsAdministrator()` keeps the latest value for the live session and clears it on sign-out or restore. `SessionService` turns it into the provider-neutral `canRevokeOtherSessions` capability for the Active Sessions screen. It is false only for a Jellyfin account reported as a non-administrator, because Jellyfin's `DELETE /Devices` requires an administrator. The screen then hides the per-row Revoke and Revoke All controls, explains the restriction, and points to Sign Out for this device. Silo authentication sessions are unaffected. Bloom's own Jellyfin row is never revoked from that screen: deleting its own device would only sign this device out, which Sign Out already does.
+- IDs are opaque text. A title's `content_id` and a file's `file_id` are different things: the first
+  is the title in a `MediaRef`, the second a version to play.
+- Signed addresses are opaque and expire. Read the owner again; never edit an address.
+- Do not conclude from a version number what a server can do. Ask its capability documents.
+- An operation that wants `If-Match` needs a fresh read first. After a 412, read again and decide
+  anew; do not send the same thing once more.
 
-Sign-in discovery and device sign-in are optional `IProviderAuthenticator` capabilities. `signInMethodsEndpoint`/`parseSignInMethods` report whether the server takes passwords. The `deviceAuthorization*` methods build and parse the capability, start, poll, exchange, and cancel operations. A provider that implements none of them keeps the password form alone. `SiloAuthenticator` implements them for Silo's device login. `JellyfinAuthenticator` implements them for Quick Connect: a `GET` poll (`ProviderAuthenticationRequest::Method::Get`) that reports `Authorized`, followed by a one-shot token exchange whose answer `parseLoginResponse` reads. It has no cancel operation. `AuthenticationService::checkSignInOptions` runs discovery on its own transport, so a session change on the shared transport cannot drop it, and publishes `signInOptions`. Silo is probed first; an address that is not native Silo then gets the Jellyfin Quick Connect read (`quickConnect`). `startDeviceSignIn` activates the Silo or Jellyfin adapter for the discovered address and hands polling to `DeviceSignInSession`, which owns the code, the deadline, the poll timer, and the exchange on a private transport. The session publishes the `deviceSignIn` projection, which never contains the device code; its `method` (`code` or `quickConnect`) picks the login screen's wording. Approved or exchanged tokens enter `handleAuthenticationResult`, the password-login path, under the generation captured at start. Clearing account state cancels the session and withdraws a live code where the provider can. [Provider compatibility](provider-compatibility.md#sign-in-with-a-code) has the wire rules for [Silo](provider-compatibility.md#sign-in-with-a-code) and [Jellyfin Quick Connect](provider-compatibility.md#jellyfin-quick-connect).
+## Tests
 
-The login screen always auto-detects the server protocol adapter: it probes the Silo health, ready, and system-info routes and falls back to Jellyfin. (`AuthenticationService::setProviderSelection` still forces `jellyfin` or `silo` for tests.) This choice is not a Silo authentication-provider identifier. A server address typed without a scheme is tried as `https://` first; Bloom retries it as `http://` only when HTTPS gets no HTTP response at all (refused, TLS handshake failure, timeout). Any HTTP response over HTTPS settles the scheme, and an explicitly typed scheme is never downgraded. The saved connection keeps the scheme that worked. Native `/api/v2/auth/login` therefore omits the optional `provider` field so Silo can use its configured/default authentication provider. Authentication completion publishes server/account identity changes before the `authenticated` transition. `LibraryService` invalidates catalog work when authentication becomes unavailable, but not while entering `authenticated`, because QML may synchronously issue the first Home request from that same notification.
-
-`HttpTransport` owns the shared `QNetworkAccessManager` and centralizes bounded per-attempt deadlines, cancellation, error mapping, redacted request logging, and unauthorized policy. Retry safety is explicit per operation: requests default to never replaying, idempotent reads may retry, and a caller may opt into replay only when it supplies a stable idempotency mechanism. Retry policies express total attempts, use capped exponential backoff with jitter, honor bounded `Retry-After` values, and cover transport failures plus HTTP 408, 429, 500, 502, 503, and 504. Unauthorized recovery remains single-flight but has its own deadline. It reports a `TokenRenewal` outcome: `Renewed` replays the original operation once, because the rejected `401` did not apply it; `Rejected` (the refresh token was refused, or none exists) expires the session; `Unavailable` (no response, server error, or the recovery deadline) fails the request as a temporary network error and keeps the session and its saved credentials. Catalog and remote-session `401` responses expire immediately, while playback reads can defer expiry until playback stops. Canceled work is never retried.
-
-`NetworkError` keeps the compatibility `code` field while separately reporting the Qt network error, HTTP status, provider error code, and a bounded response envelope. Provider adapters should progressively own interpretation of provider-specific error bodies. `SessionService` uses the shared transport instead of a private network manager.
-
-`LibraryService`, `PlaybackService`, and `SessionService` remain stable application façades for catalog/playback/remote-session signals while requests flow through the selected provider adapter, request factory, and transport. Library catalog calls preserve the existing QML methods and legacy signals, while request-aware canonical signals echo caller tokens for view, item, filter, not-modified, and failure outcomes. View models must use those correlated signals whenever one operation owns loading, pagination, refresh, or error state. `SiloCatalogProvider` maps `content_id` catalog identity separately from `file_id` playback/version identity; `SiloArtworkProvider` treats signed URLs as opaque and refetches the owning resource after expiry; `SiloPlaybackProvider` maps protocol 3 decisions into `PlaybackDescriptor` and sequenced reports. QML must not select protocol routes, construct provider headers, or read credentials. Protocol 3 start requires explicit playback capability permission.
-
-## Verification
-
-Connection, credential, request-factory, transport, and provider-boundary tests cover:
-
-- `ConnectionPersistenceTest`: v27 Jellyfin metadata migration/rollback preservation, token exclusion from new `app.json` writes, verified legacy keychain/config copy, failed-copy recovery, multiple connections, Silo URL-scoped identity, and connection isolation.
-- `SiloPlaybackProviderTest`: protocol 3 start, progress, stop, audio replan, capability gates, opaque signed URLs, and trickplay version/expiry checks.
-- `ProviderCatalogTest` and `SiloCatalogServiceTest`: provider-neutral catalog identity, cursor paging, marker/chapter mapping, theme grants, state mutations, and unavailable-capability reporting.
-- `ArtworkRefreshTest`: provider artwork expiry refetch and token-free cache identity.
-- Provider/model and controller tests cover connection-scoped caches, MPV assignments, buffering overrides, track preferences, and provider-aware recovery.
-
-The machine/source-grounded compatibility matrix and pinned revision are maintained in [provider compatibility](provider-compatibility.md). Implemented capability flags describe client code. Server capability documents and per-file availability still gate each operation. A missing live fixture remains an unavailable validation gate.
-
-Use the blessed project checks:
-
-```fish
-./scripts/dev-build.sh
-nix flake check
-nix build
-```
-
-Silo v2 discovery does not infer features from `server_version` or `contract_digest`. The system document has no installation identity. Connections retain their Bloom connection ID and URL scope until an authenticated capability supplies installation identity.
-
-Silo v2 wire rules use opaque string IDs and RFC 9457 problem documents. Profile and authentication session collections use `items`. Catalog pages use `page.next_cursor`, `page.has_more`, and `window_cursor`. `LibraryService` keeps bounded cursors per connection and query. An uncached window uses the documented `seek` parameter. Structured POST queries have a limit of 100. GET sort direction uses a minus prefix; grouped GET filters use one JSON `groups` parameter.
-
-The Silo operations Bloom currently mutates, watched state, favorites, session revocation, and playback, do not declare `If-Match`. Bloom must not invent a validator for them. Conditional capability reads use the server's opaque ETag. Future writes that declare `If-Match` must first read that resource and preserve its ETag; a 412 requires a fresh read and user reconciliation, not an unconditional replay. HTTP 406 and 415 are terminal request-format failures. The shared bounded retry policy handles 408 and 429 only for operations with explicit replay safety.
-
-`AuthenticationService::requestContext()` exposes the effective transient provider context to C++ services. It is not a QML API. Playback request generations use server/account/profile identity so access-token rotation can finish an in-flight request; parsing uses the refreshed credential and preserves the original attempt ID.
+`crates/bloom-services/tests/` tries sign-in, saved sign-ins, connections, devices and the library
+against stand-in servers. The provider crates test their requests and mapping alone. The tests in
+`live.rs` need a real server and are described in [provider
+compatibility](provider-compatibility.md).

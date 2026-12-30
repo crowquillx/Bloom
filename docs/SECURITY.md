@@ -1,117 +1,134 @@
-# Bloom HTPC Client - Security
+# Security
 
-## Credential Storage
+## Credential storage
 
-Bloom uses platform-native secure storage for server-connection access, refresh, and profile tokens:
+Bloom keeps the access, refresh and profile tokens of every server connection in the platform's own
+secure storage:
 
-- **Linux**: `libsecret` (GNOME Keyring / KWallet via Secret Service API)
-- **Windows**: Windows Credential Manager
+- **Linux**: the desktop's Secret Service (GNOME Keyring or KWallet), reached over D-Bus. Bloom
+  needs no libsecret, neither to build nor to run. A locked keyring is unlocked when Bloom needs it,
+  so the desktop may ask for its password.
+- **Windows**: Credential Manager.
 
-Current Bloom writes never persist tokens in `app.json`. The configuration file `~/.config/Bloom/app.json` stores only non-sensitive, provider-neutral connection metadata such as provider, protocol mode, normalized server URL, account/profile IDs, capabilities, display names, and an opaque credential reference. Older installations may retain legacy migration material temporarily until `CredentialStore` verifies a secure copy.
+`app.json` holds only what describes a connection: provider, protocol mode, server address, account
+and profile IDs, names, capabilities and an opaque credential reference. No token of a server
+connection is ever written to it.
 
-## Storage Schema
+Two other secrets **are** in `app.json` as plain text: the MDBList and Seerr API keys. Bloom creates
+the file so that only its owner can read it, but don't publish it.
 
-`CredentialStore` owns the provider-neutral key schema:
+## Storage schema
 
-- **Service**: `"Bloom/Connections"`
-- **Account**: `"<credential_reference>/<credential_kind>"`
-- **Credential kinds**: `access-token`, `refresh-token`, and `profile-token`
+`CredentialStore` (`crates/bloom-config/src/security/credentials.rs`) owns the names; the platform
+code is beside it.
 
-The credential reference is an opaque connection-scoped identifier such as `connection:<uuid>`; it does not contain the server URL, username, remote item ID, or secret.
+- **Service**: `Bloom/Connections`
+- **Account**: `<credential_reference>/<kind>`, with the kinds `access-token`, `refresh-token` and
+  `profile-token`
 
-Legacy Jellyfin releases used service `"Bloom/Jellyfin"` with account `"<server_url>|<username>|<device_id>"`. These entries are read only for migration and cleanup.
+The credential reference, `connection:<connection ID>`, is opaque: no address, no name. On Linux
+entries have the schema `com.github.bloom.Credentials`. On Windows the target is
+`Bloom:<service>:<account>`.
 
-## Migration from Legacy Config
+## Logins of older versions
 
-When upgrading, Bloom creates provider-neutral connection metadata and lets `CredentialStore` migrate any legacy Jellyfin credential during session restoration. Provider-neutral and legacy keychain credentials take precedence. If both secure entries are absent, `CredentialStore` may consume a legacy plaintext token once, write it to the provider-neutral secure-store entry, and read it back for verification; the plaintext value is not retained as current configuration. Bloom removes the old keychain entry and legacy `settings.jellyfin` metadata only after verification. If secure storage is unavailable or verification fails, the old keychain/config material remains recoverable as rollback data and migration is retried later. The connection migration sequence is also summarized in [provider architecture](provider-architecture.md).
+Early Jellyfin versions used the service `Bloom/Jellyfin` with the account
+`<server_url>|<username>|<device_id>`, and before that a token in `app.json`. Bloom moves such a
+login when it restores the session: it writes the new entry, reads it back, and only then removes
+the old one. A keyring entry wins over a token in the file. When the keyring cannot be read or
+written, nothing is deleted and the move is tried again at the next start.
 
-Logout first asks the server to end the session (Silo `POST /api/v2/auth/logout`, which revokes the current authentication session; Jellyfin `POST /Sessions/Logout`). The request is best effort: one attempt with a short deadline, so an unreachable server never delays or blocks the local sign-out. On Silo, a logout refused with `401` (an access token that expired while Bloom was idle) is retried once after refreshing with the captured refresh token; the rotated tokens are never stored. Removing a connection whose tokens are only in the keyring (outside the active space) sends no logout, so its server session stays valid until it expires or is revoked on the server. Logout then removes all provider-neutral credential kinds for the active connection and any matching legacy Jellyfin entry. It does not delete another connection's credentials or metadata.
+The Flatpak of the old app kept its logins in a file of its own inside the sandbox. Bloom does not
+read that file, so Flatpak users of the old app sign in once more.
 
-### Native Silo credential boundaries
+## When a saved sign-in is deleted
 
-Native Silo login, refresh, `/auth/me`, and profile PIN request/response wire contracts are owned by `SiloAuthenticator`; adapter route mapping/model parsing supplies provider discovery, caller logout, auth-session operations, and profile listing. Bearer access/refresh tokens and the optional profile token are stored only through `CredentialStore`; `SiloRequestFactory` adds device/profile headers to same-origin native requests and redacts token-bearing query parameters in logs. Signed media/artwork URLs are opaque fetch locations, not credentials to copy into config or reconstruct.
+Tokens are expensive to lose on a TV, so Bloom deletes them only when it has to:
 
-Sign in with a code ("device sign-in", and Jellyfin Quick Connect) never handles a password on the TV. The device code or Quick Connect secret it polls with lives only in `DeviceSignInSession` memory and is never put in logs, QML, or config. Silo's travels only in request bodies. Jellyfin's status read takes the secret as its `secret` query parameter, which `JellyfinRequestFactory::redactedUrl` redacts in logs, and the one-shot token exchange sends it in the body. It is cleared when the code ends. A live Silo code is withdrawn on the server when the user backs out; Jellyfin has no withdrawal, so Bloom stops polling and the server forgets the request after ten minutes. The short user code and its link are shown on screen and never persisted. Approved tokens are stored through `CredentialStore` exactly like a password login's.
+- The user signs out or removes the account.
+- The server itself refuses them with a `401` that cannot be renewed.
 
-Native and compatibility connections are separate. A Silo compatibility listener uses the MediaBrowser/Jellyfin credential flow and profile suffix limitations; the native listener uses `/api/v1` and must pass health detection. A `401` is handled by the selected provider's refresh-once policy. Only a refused refresh leads to provider-aware session expiry/logout; when the refresh endpoint cannot be reached, Bloom keeps the stored tokens and tries again later. The Rust app deletes a saved sign-in only when the server itself refuses it with a `401` that cannot be renewed, or when the user signs out or removes the account: a `403`, an unreadable answer (a captive portal), or an answer for another account keeps it and shows why. Choosing a server type or backing out of the profiles forgets only a sign-in that was never completed. Bloom never retries native requests by switching to a Jellyfin endpoint.
+Everything else keeps them and shows why: an unreachable server, a `403`, an unreadable answer (a
+captive portal, for example), or an answer for another account. A renewal the server never answered
+is tried again later. Choosing another server type, or backing out of the profiles, forgets only a
+sign-in that was never completed. Switching to another connection or space never deletes anything.
 
-**Requirements**:
-- On Linux, a Secret Service-compatible keyring must be available (GNOME Keyring or KWallet).
-- If the keyring is locked, you may be prompted to unlock it during migration or app startup.
+Credentials are written on a background thread, in order
+(`crates/bloom-services/src/auth/vault.rs`). A change the keyring refuses is tried again with the
+next change and when Bloom quits. If that fails too, the log says so, and the old entry stays until
+you remove it by hand.
+
+## Signing out
+
+Signing out is local first: it removes all credentials of that connection, and a matching
+`Bloom/Jellyfin` entry, and does not wait for the server. Other connections keep theirs.
+
+In the background Bloom also asks the server to end the session (Silo `POST /api/v2/auth/logout`,
+Jellyfin `POST /Sessions/Logout`), with one attempt of 5 seconds. If a Silo access token expired
+while Bloom was idle, it is renewed once for this request only and the new tokens are not stored.
+The logout is skipped when the server already refused the session.
+
+Removing an account that is not loaded sends no logout. Its server session lives until it expires or
+is revoked there.
+
+## Sign in with a code
+
+With a Silo device code or Jellyfin Quick Connect, no password is typed on the TV. The code Bloom
+polls with stays in memory (`crates/bloom-services/src/auth/device_sign_in.rs`) and never reaches
+the log or the settings. Silo's travels only in request bodies. Jellyfin's is a query parameter of
+the status read, which is redacted in logs. The short code and link on the screen are not secrets by
+themselves and are not saved.
+
+Backing out withdraws a live Silo code on the server. Jellyfin has no way to withdraw one: Bloom
+stops polling and the server forgets the request after ten minutes. Approved tokens are stored
+exactly like those of a password sign-in.
+
+## What requests and logs may hold
+
+- Tokens and account headers go only to the connection's own origin. Artwork and stream addresses on
+  another host get none.
+- Silo and Jellyfin requests are logged with their tokens, signatures and secrets redacted
+  (`crates/bloom-silo/src/request.rs`, `crates/bloom-jellyfin/src/request.rs`).
+- Signed media and artwork addresses are opaque. They are not saved in the settings, and cache keys
+  never contain them.
+- Stream addresses and headers never go on a command line, since other users of the computer can
+  read those. External mpv gets them over its private endpoint, the seek preview helper over stdin.
+- Native Silo and its Jellyfin compatibility listener are separate connections. Bloom never retries
+  a refused native request on a Jellyfin route.
 
 ## Troubleshooting
 
-### Linux: Keyring Locked
+### Linux: sign-in is lost at every start
 
-If your keyring is locked, Bloom cannot access stored credentials. You will need to unlock it manually or configure your desktop environment to unlock it at login.
+Bloom has no keyring to store it in, or the keyring stayed locked. The log then has lines that begin
+with `Secret Service:`. A desktop session normally unlocks the keyring at login; a kiosk session
+with automatic login usually does not.
 
-**Symptom**: App logs show "Failed to retrieve secret" or migration fails.
+1. Check that something answers as a Secret Service: `busctl --user status org.freedesktop.secrets`
+2. Install GNOME Keyring or KWallet if nothing does, and start it with the session.
+3. Unlock it. In Seahorse ("Passwords and Keys"), right-click the Login keyring and choose Unlock.
+   For a machine that logs in by itself, the keyring needs an empty password, which leaves its
+   entries readable to anyone with access to the disk.
 
-**Solution**:
-1. Install and run `seahorse` (GNOME Keyring manager):
-   ```bash
-   sudo pacman -S seahorse  # Arch
-   sudo apt install seahorse  # Debian/Ubuntu
-   ```
-2. Open Seahorse → Login keyring → Unlock it.
-3. Optionally, configure your keyring to unlock at login.
+### Silo sign-in or profiles fail
 
-### Native Silo login or profile failures
+- Check that the address is the native listener: `GET /api/v2/system/info` answers with `api_major:
+  2`. A `404` usually means the address belongs to the compatibility listener.
+- A profile with a PIN needs a successful `POST /api/v2/profiles/{id}/verify-pin` before anything
+  can be read as that profile.
+- If the session was revoked, sign in again. Bloom does not fall back to other routes.
+- Never put tokens or signed addresses in a bug report.
 
-- Confirm the URL is the native listener and that `GET /api/v1/health` returns `{"status":"ok"}`. A refusal or `404` on `/api/v1` usually means the native listener is disabled or the connection points at the compatibility port.
-- Native profile selection requires `X-Profile-Id`; a PIN-protected profile additionally requires a successful `/api/v1/profiles/{id}/verify-pin` response before Bloom stores/uses `X-Profile-Token`.
-- Do not paste bearer, refresh, profile, or signed URL values into `app.json` or bug reports. Inspect only redacted request logs and the provider-neutral connection metadata.
-- If refresh fails or the session is revoked, sign out and sign in again for that connection. Bloom does not fall back to compatibility or Jellyfin routes.
+### Looking at or removing stored credentials
 
-### Viewing Stored Credentials
+- **Linux**: in Seahorse, open Passwords, then Login, and search for `Bloom/Connections`.
+- **Windows**: Control Panel > Credential Manager > Windows Credentials, entries that begin with
+  `Bloom:Bloom/Connections:`.
 
-#### Linux (Seahorse)
-1. Open Seahorse (Passwords and Keys).
-2. Navigate to "Passwords" → "Login".
-3. Search for "Bloom/Connections". During migration, an older "Bloom/Jellyfin" entry may also be present.
+"Sign out" in Settings removes the entries of the active connection. Deleting an entry by hand is
+safe: Bloom asks for that sign-in again.
 
-#### Windows (Credential Manager)
-1. Open Control Panel → Credential Manager.
-2. Click "Windows Credentials".
-3. Look for entries starting with `Bloom:Bloom/Connections:`. During migration, an older `Bloom:Bloom/Jellyfin:` entry may also be present.
+## For developers
 
-### Manual Cleanup
-
-To remove stored credentials:
-- **Linux**: Use Seahorse to delete the relevant "Bloom/Connections" entries and any remaining legacy "Bloom/Jellyfin" entry.
-- **Windows**: Remove the corresponding credentials from Credential Manager.
-
-Alternatively, use the "Sign Out" button in Bloom's settings, which deletes all credential kinds for the active connection and any matching legacy Jellyfin entry.
-
-## Privacy & Security
-
-- **No Logging**: Connection access, refresh, and profile tokens are never logged or written to disk outside the secure keychain by current config writes.
-- **Not on a command line**: The Rust app sends stream addresses and HTTP headers to external mpv over its private endpoint, and to the seek preview helper over stdin, because other users of the computer can read command lines.
-- **Encrypted at Rest**: Platform keychains encrypt credentials using OS-level encryption (e.g., user's login password on Linux, Windows Data Protection API on Windows).
-- **Automatic Cleanup**: Signing out deletes the credential from the keychain immediately. When the keyring refuses a change, the Rust app tries it again with the next change and when it quits; after that only the log says that an entry was left behind.
-
-## Developer Notes
-
-### Building with Secure Storage
-
-Secure storage is enabled by default and requires:
-- **Linux**: `libsecret-1-dev` (or `libsecret` on Arch)
-- **Windows**: No additional dependencies (advapi32 is linked automatically)
-
-To build:
-```bash
-nix build
-```
-
-Or locally:
-```bash
-nix flake check
-```
-
-### Disabling Secure Storage (Dev Only)
-
-Not recommended for production. If you need to disable secure storage for testing:
-1. Edit `src/security/SecretStoreFactory.cpp` to return `nullptr`.
-2. Rebuild.
-
-This will cause tokens to **not** be persisted between sessions (you must log in every time).
+Tests use neither the keyring nor the real configuration directory: `CredentialStore` takes any
+implementation of the `SecretStore` trait. There is no switch that stores tokens elsewhere.

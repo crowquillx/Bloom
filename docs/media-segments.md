@@ -1,42 +1,70 @@
-Media Segment Providers
+# Media segments
 
-Overview
-- `PlaybackService::getMediaSegments()` is the provider-neutral playback entry point.
-- The active provider's server segments are loaded before any external lookup.
-- Native Silo markers use `/api/v2/markers/files/{file_id}` for the selected playback version or multipart file, falling back to `/api/v2/markers/items/{content_id}` only when no file identity is available. They remain authoritative for every segment type Silo returns.
-- On Jellyfin, Bloom uses the OpenAPI-listed core `/MediaSegments/{id}` route and maps tick ranges at the provider boundary. It does not probe excluded legacy plugin routes.
-- Only after the server response is normalized does `MediaSegmentProviderService` query configured external providers to fill missing types.
+Segments are the ranges of a file that can be skipped: intro, recap and credits. Bloom also knows
+previews of the next episode, but does nothing with them.
 
-Precedence
-- Native Silo server segments win per segment type.
-- Jellyfin core server segments win per segment type when the Jellyfin provider is active. An empty core response is valid and allows configured external providers to fill missing types.
-- External provider order defaults to TheIntroDB, then IntroDB.
-- `mergeSegmentsByType` keeps every server segment, including several of one type, and adds a later provider's segments only for types no earlier source supplied (all of that provider's ranges of such a type). For example, a server intro plus TheIntroDB intro/credits keeps the server intro and adds only credits.
-- The player first joins overlapping or touching ranges of one type (`PlaybackPolicy::mergeSkipRanges`), so two intros back to back are one skip to the end of both. It then skips the merged range that holds the position (`PlaybackPolicy::skipRangeIndex`), or one starting at most 2 seconds ahead (an intro at the very start of the file); otherwise a skip request, including the `bloom-skip-intro` and `bloom-skip-outro` script messages, does nothing. A second intro never jumps back to the first one's end, nor does a skip from between ranges jump far ahead. Auto-skip applies once to each merged intro or credits range of an item, keyed by type and start, so a later separate intro is skipped on entry too, even when reached by seeking straight from another intro.
-Provider parsing
-- TheIntroDB v4 uses `GET https://api.theintrodb.org/v4/media`. Bloom sends one identity in this order of preference: `tvdb_id`, `tmdb_id`, then `imdb_id`. Reads are anonymous and do not send media-server credentials.
-- Episode lookups load the parent series metadata and use its provider IDs. Episode-level provider IDs identify an episode, so Bloom does not use them as series IDs, including when the series lookup fails.
-- TV requests require both `season` and `episode`; zero is valid for specials. Missing or out-of-range coordinates prevent the request. Movie requests omit TV coordinates and `mapping`; other media types are not queried.
-- Jellyfin `DisplayOrder` maps to canonical `episodeOrder`. The series value takes precedence over an episode value, and Bloom sends it as `mapping`. The API accepts Jellyfin aliases such as `altdvd` and `alttwo`. When no order is available, including from the pinned Silo v2 contract, Bloom omits `mapping` and the API uses TVDB default order. Unknown or unavailable orders return an API error; Bloom then continues to the next configured provider.
-- A known positive item duration is sent as `duration_ms` to select the closest release version. An unknown duration is omitted, so the API selects its most popular version.
-- TheIntroDB segment arrays map `intro` to Intro, `recap` to Recap, `credits` to Outro, and `preview` to Preview. Each segment must contain integer millisecond timestamps or explicit null values. `start_ms: null` means zero; `end_ms: null` uses the item duration if known or the segment is dropped. Version-list and episode-count responses provide no skip segments.
-- IntroDB uses `GET https://api.introdb.app/segments?imdb_id=...&season=...&episode=...`. Reads are anonymous. It maps `intro`, `recap`, and `outro` to Bloom segment types.
-- Invalid external segments are dropped when the end is missing, the end is not after the start, or a timestamp is negative.
+## Where they come from
 
-The v4 request and response contract was checked against the official
-[OpenAPI document](https://theintrodb.org/openapi.yaml) and
-[migration guide](https://theintrodb.org/docs/migration-v4) on 2026-10-18.
-The v2 endpoint is no longer used. Existing provider settings need no migration.
+`Playback::media_segments` in `crates/bloom-services/src/playback/segments.rs` asks the server
+first:
 
-Adding a provider
-- Add request and parser code to `MediaSegmentProviderService`.
-- Normalize all times to `MediaSegmentInfo` milliseconds (`startMs` / `endMs`).
-- Set `source` to a stable lowercase provider id.
-- Add the provider id to `ConfigManager::getMediaSegmentProviderOrder()` defaults only when it is suitable as a default.
-- Add parser and merge tests in `MediaSegmentProviderServiceTest`.
+- **Jellyfin**: `/MediaSegments/{id}`. The routes of older plugins are not asked.
+- **Silo**: `/api/v2/markers/files/{id}` for the file that plays, or `/api/v2/markers/items/{id}`
+  when no file is known. One kind can come several times, such as an intro after a cold open and
+  another midway.
 
-`SiloCatalogServiceTest` checks v4 requests, identity fallback, specials, movie
-parameters, and the series metadata flow for Jellyfin and Silo with a controlled
-network manager. These tests do not prove live timestamp coverage or playback.
+If intro, recap, credits or preview is missing, public databases may fill the gap, unless
+`settings.media_segments.external_providers_enabled` is off. They are asked in the order of
+`settings.media_segments.provider_order`, by default `theintrodb`, then `introdb`, until nothing is
+missing. Only `app.json` has these two settings.
 
-Silo v2 markers retain opaque string file IDs. A file's markers carry one singular `intro`, `credits`, `recap`, and `preview` range plus `marker_segments`, every effective occurrence in source-time order, so a kind can repeat (an intro after a cold open and another midway). When `marker_segments` is not empty, `SiloModelMapper::mediaSegments` maps each occurrence to its own segment (IDs `file:kind`, then `file:kind:1`, ...); an occurrence matching the singular range keeps that range's `source` and `confidence`. Otherwise the singular fields are used. The dedicated marker read remains authoritative for the selected file.
+The server's segments always win for the kinds it has. A database only adds kinds that nobody named
+before, with all its ranges of them. The player gets the server's segments at once and the completed
+list later, because the databases may take a moment.
+
+## The databases
+
+The code is in `crates/bloom-services/src/segments.rs`. Requests are sent once, without any sign-in:
+these services must never see the media server's credentials. A failure is only logged, and the next
+one is asked.
+
+| | TheIntroDB | IntroDB |
+| --- | --- | --- |
+| Address | `https://api.theintrodb.org/v4/media` | `https://api.introdb.app/segments` |
+| Titles | movies and episodes | episodes |
+| Found by | TVDB, else TMDB, else IMDb ID | IMDb ID |
+| Kinds | intro, recap, credits, preview | intro, recap, outro |
+
+- An episode is looked up by its **series'** IDs with its season and episode number. An episode's
+  own IDs would name the wrong thing. TheIntroDB takes 0 for specials, IntroDB does not.
+- TheIntroDB also gets the length, to choose between releases, and the episode order (`mapping`) if
+  the server says one, such as DVD order.
+- A `null` start means the beginning, and a `null` end the end of the title. A range without a
+  usable end after its start is dropped.
+
+TheIntroDB describes its interface in an [OpenAPI document](https://theintrodb.org/openapi.yaml).
+
+## Skipping
+
+The rules are `SkipTracker` in `crates/bloom-policy/src/segments.rs`.
+
+- Ranges of one kind that touch or overlap are one skip, to the end of the last.
+- A skip goes to the end of the range that plays, or of one that starts within 2 seconds. Anywhere
+  else it does nothing. This also holds for the messages `bloom-skip-intro` and `bloom-skip-outro`
+  from mpv's window.
+- "Skip intros automatically" and "Skip credits automatically" act once per range, so going back
+  into an intro plays it. They do nothing while paused. Recaps are never skipped by themselves.
+
+The player offers "Skip intro", "Skip recap" or "Skip credits" for as long as the settings say (6
+seconds by default; 0 turns the offer off). After that the button is there with the controls. Ranges
+are marked on the seek bar.
+
+## Adding a database
+
+1. Add its name, request and parser to `crates/bloom-services/src/segments.rs` and a branch in
+   `ExternalSegments::complete`.
+2. Give every `MediaSegment` its times in milliseconds and the lowercase name as its `source`.
+3. Put it into the default order only if everybody should ask it: `default_document` in
+   `crates/bloom-config/src/config/schema.rs` and `provider_order` in
+   `crates/bloom-config/src/config/settings.rs`.
+4. Add cases to `crates/bloom-services/src/segments/tests.rs`.

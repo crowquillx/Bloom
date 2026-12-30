@@ -1,48 +1,49 @@
 # Updates
 
-## Overview
+`bloom-updates` owns the trust in manifests, the requests to GitHub, the download and check of the
+installer, and the Windows launch. `crates/bloom/src/live/updates.rs` connects it to the app, and
+the controls are in Settings > About & account.
 
-- Bloom supports first-party update checks on all builds.
-- Automatic in-app install is Windows-only and only for registered NSIS
-  installs. Portable Windows and non-Windows builds remain notify-only and
-  expose direct download links.
-- Scoop installs (recommended on Windows) are notify-only. Bloom detects the
-  Scoop layout (`<root>/apps/<app>/<version>/` with Scoop's `install.json` and
-  `manifest.json`), reports `scoop update <app>` as its status text, and
-  hides the installer/ZIP links so users do not create a second, unmanaged
-  copy. `UpdateService.packageManaged` exposes this to QML.
-- `Bloom::Updater` owns manifest trust, update transport, installer download,
-  verification, cleanup, and Windows launch policy.
+## Who can install
+
+Every build can check for updates. Only a Windows copy installed by the NSIS installer can install
+one itself. For the others Bloom only tells about the new version:
+
+- **Windows, portable**: links to the installer, the portable ZIP and the release page.
+- **Windows, Scoop** (the recommended way to install): the status names `scoop update <app>`, and no
+  download is offered, so that nobody ends up with a second, unmanaged copy. Bloom knows the Scoop
+  layout by `<root>/apps/<app>/<version>/` with Scoop's `install.json` and `manifest.json`.
+- **Everything else**: a link to the release page. Manifests list only the Windows files.
+
+`InstallEligibility` (`crates/bloom-updates/src/installer.rs`) says which of these a copy is.
 
 ## Channels
 
-- `stable`: latest non-prerelease tagged release.
-- `dev`: rolling `dev-latest` prerelease built from `main`. It is never marked
-  as GitHub's latest stable release and contains only the newest successful
-  main build's assets.
+- `stable`: the latest tagged release that is not a prerelease.
+- `dev`: the rolling `dev-latest` prerelease built from `main`. It is never marked as GitHub's
+  latest release and holds only the newest successful build.
 
-Automatic startup checks remain opt-in through
-`settings.updates.auto_check_enabled`. Manual checks are always available.
+Bloom checks at startup only when `updates.auto_check_enabled` is on, once per run and at most every
+12 hours; a check that failed counts too. The user can check at any time.
 
-Only one thing happens at a time: a check, a download, or the hand-over to the
-installer. A channel chosen during a check or download is followed when that
-ends, and is saved without a check when the installer has started. Changing the
-channel forgets what the other one offered.
+A startup check that finds something shows a dialog, once for each build whatever the answer. It
+waits until nothing plays and no menu, dialog or other panel is open.
 
-In the Rust version `UpdateState` (`crates/bloom-updates/src/service.rs`) holds
-all of this under one lock as a phase, the build found and the last error; the
-UI turns it into text.
+Only one thing happens at a time: a check, a download, or the hand-over to the installer. A channel
+chosen during a check or download is followed when that ends, and is saved without a check when the
+installer has started. Changing the channel forgets what the other one offered. `UpdateState`
+(`crates/bloom-updates/src/service.rs`) holds all of this under one lock as a phase, the build found
+and the last error; the UI turns it into text.
 
-Within a build's own channel, stable compares versions and dev compares build
-IDs. When the selected channel differs from the build channel, Bloom offers the
-other channel's build only when its base version is not older than the current
-one, so a dev build never downgrades to an older stable release.
+Within a build's own channel, stable compares versions and dev compares build IDs. When the chosen
+channel is not the build's own, Bloom offers that channel's build only when its base version is not
+older, so a dev build never goes back to an older stable release.
 
 ## Signed manifest format
 
-Bloom reads `stable.json` or `dev.json` from the `update-manifests` branch.
-Unsigned and schema-1 manifests are rejected. Schema 2 is an envelope around
-the exact UTF-8 JSON bytes covered by an Ed25519 signature:
+Bloom reads `stable.json` or `dev.json` from the `update-manifests` branch. It rejects unsigned
+manifests and every schema but 2. Schema 2 is an envelope around the exact UTF-8 JSON bytes that an
+Ed25519 signature covers:
 
 ```json
 {
@@ -53,132 +54,107 @@ the exact UTF-8 JSON bytes covered by an Ed25519 signature:
 }
 ```
 
-The decoded payload retains the existing channel/version/build, notes, asset,
-checksum, and rollout fields.
+Signing the encoded bytes avoids any question of how two languages would write the same JSON. The
+payload holds the channel, version, build ID, release tag, date, notes, the installer and portable
+files with their SHA-256, and `rollout`. Bloom refuses a payload with `rollout.enabled` off.
+`rollout.minimum_supported_version` is published but not read.
 
-Published manifests also repeat the payload fields, unsigned, at the top level
-of the envelope. Pre-0.8 clients (0.7.x and older) parse only plain top-level
-JSON and would otherwise never see an update. Current clients ignore every
-top-level field except `schema`, `key_id`, `payload`, and `signature`, so the
-unsigned copy cannot influence them. Drop it once 0.7.x clients no longer need
-a path to a signed-manifest build. Encoding the exact signed payload avoids
-cross-language JSON canonicalization ambiguity. CI signs with the private key
-stored in `BLOOM_UPDATE_MANIFEST_SIGNING_KEY_B64`; only the corresponding
-public key is embedded in Bloom.
+Published manifests repeat the payload's fields, unsigned, at the top level of the envelope. Bloom
+0.7 and older reads only those and would otherwise never see an update. Current versions read only
+`schema`, `key_id`, `payload` and `signature`, so the copy cannot influence them. Drop it once 0.7
+no longer needs a way to a newer build.
 
-The release manifest generator accepts only HTTPS asset URLs under
-`github.com/crowquillx/Bloom/releases/download/`, validates every field, signs
-the compact sorted payload with OpenSSL Ed25519, and atomically replaces the
-output manifest. Contributor and release environments require OpenSSL 3.0 or
-newer because older versions do not support this Ed25519 `pkeyutl -rawin` flow.
+CI signs with the private key in `BLOOM_UPDATE_MANIFEST_SIGNING_KEY_B64`. Bloom holds only the public
+key, in `TRUSTED_KEYS` (`crates/bloom-updates/src/manifest.rs`).
 
-Development build IDs continue to use `YYYYMMDDhhmmss-<short-sha>` so rolling
-builds compare lexicographically. Stable notes come from `RELEASE_NOTES.md`;
-development notes identify the main commit and build metadata.
+`scripts/generate-update-manifest.py` writes the manifest. It accepts only HTTPS asset addresses
+under `github.com/crowquillx/Bloom/releases/download/`, checks every field, signs the compact,
+sorted payload with OpenSSL, and replaces the output file atomically. It needs OpenSSL 3.0 or newer
+for `pkeyutl -rawin` with Ed25519.
+
+Development build IDs are `YYYYMMDDhhmmss-<short-sha>`, so they sort by age. Stable notes come from
+`RELEASE_NOTES.md`; development notes name the commit and the build.
 
 ## Network and storage policy
 
-Manifest fetches:
+Manifest reads:
 
-- allow only HTTPS `raw.githubusercontent.com/crowquillx/Bloom/...` URLs;
-- validate every redirect and allow at most three;
-- have a 15-second total deadline and 10-second transfer timeout;
-- reject envelopes over 1 MiB, decoded payloads over 768 KiB, and truncated
-  `Content-Length` responses.
+- allow only HTTPS addresses under `raw.githubusercontent.com/crowquillx/Bloom/`;
+- check every redirect and follow at most three;
+- end after 15 seconds in all, or 10 seconds without data;
+- reject envelopes over 1 MiB, payloads over 768 KiB, and answers shorter than their
+  `Content-Length`.
 
 Installer downloads:
 
-- start only at the official Bloom GitHub release path;
-- follow at most five redirects to the explicit GitHub release-asset host
-  allowlist;
-- have a 10-minute total deadline and 30-second transfer timeout;
-- reject files over 1 GiB and reject truncated responses;
-- stream into `QSaveFile` while incrementally calculating SHA-256, then commit
-  atomically only after the signed-manifest checksum matches;
-- cancel and remove partial temporary files on every error, timeout,
-  cancellation, or destruction;
-- remove obsolete files from `%LOCALAPPDATA%/Bloom/updates/<channel>/` before a
-  new download.
+- start only at Bloom's own GitHub release path;
+- follow at most five redirects, only to the listed GitHub hosts for release files;
+- end after 10 minutes in all, or 30 seconds without data;
+- reject files over 1 GiB and answers cut short;
+- are hashed while they are written to a partial file, which gets its final name only when the
+  SHA-256 matches the signed manifest;
+- remove the partial file on an error, a timeout, or when Bloom quits;
+- go to `updates\<channel>\` in Bloom's local data directory
+  (`%LOCALAPPDATA%\Bloom\Bloom\updates\<channel>\`), where older downloads are removed first.
 
-The verified installer is never launched from a partial path. Filename
-sanitization and registered-install eligibility checks remain mandatory. On
-Windows, Bloom holds a read handle that denies write and delete sharing from
-Authenticode verification until `ShellExecuteExW` has created the elevated
-process, preventing the verified pathname from being swapped before launch.
+GitHub gets a transport of its own, which never holds a media server's session.
+
+File names from the manifest must be plain names, and the install must still be the registered one.
+Bloom holds the finished file open, denying writes and deletes, from before the Authenticode check
+until `ShellExecuteExW` has started the elevated process, so nobody can swap the file in between.
 
 ## Install handoff
 
-Install eligibility requires the NSIS uninstall key (`DisplayName` `Bloom`,
-`InstallLocation`, `UninstallString`) to match the running executable's
-directory, with `Uninstall.exe` present. The installer writes this key to the
-64-bit registry view (`SetRegView 64`). Installers before 0.8 wrote it to the
-32-bit `WOW6432Node` view, which the 64-bit app did not read, so those installs
-were always notify-only. Bloom now reads both views, and the current installer
-removes the stale 32-bit key.
+Installing needs the uninstall key that the NSIS installer writes (`DisplayName` `Bloom`,
+`InstallLocation`, `UninstallString`) to match the running program's directory, and an
+`Uninstall.exe` there. The installer writes the key to the 64-bit registry view. Installers before
+0.8 wrote it to the 32-bit `WOW6432Node` view, so Bloom reads both, and the current installer removes
+the old one.
 
-The verified installer runs as `/S /RELAUNCH /D=<registered dir>`, and Bloom
-quits right after the elevated process starts, even during playback. The
-installer then:
+Bloom runs the verified installer as `/S /RELAUNCH /D=<registered dir>` and quits as soon as the
+elevated process has started, even during playback. The installer then:
 
-1. waits up to 60 seconds for `Bloom.exe` to become writable, then aborts with
-   exit code 2 before copying anything (silent NSIS would otherwise skip locked
-   files and leave a mixed install);
-2. removes the previous version's files as listed in its
-   `bloom-install-manifest.txt` (only Bloom's own, never the whole folder; see
-   [Windows build](WINDOWS-BUILD.md#installer)), installs, and removes the legacy 32-bit uninstall key;
-3. with `/RELAUNCH`, starts Bloom through `explorer.exe` so the new process
-   runs unelevated as the signed-in user.
+1. waits up to 60 seconds for `Bloom.exe` to become writable, and otherwise stops with exit code 2
+   before it copies anything (a silent NSIS installer would skip locked files and leave a mix of two
+   versions);
+2. removes the previous version's files as listed in its `bloom-install-manifest.txt` (only Bloom's
+   own, never the whole folder; see [Windows build](WINDOWS-BUILD.md#installer)), and installs;
+3. with `/RELAUNCH`, starts Bloom through `explorer.exe`, so that it runs as the signed-in user and
+   not elevated.
+
+If the installer cannot be started, for example because the user refused elevation, Bloom deletes
+the download and keeps running.
 
 ## Authenticode
 
-Windows calls `WinVerifyTrust` before elevation. A present but invalid
-Authenticode signature is rejected. Official Bloom installers are currently
-checksum-and-manifest authenticated but may be unsigned, so unsigned files
-remain eligible by default to preserve the existing release path.
+Bloom calls `WinVerifyTrust` before it asks for elevation. A signature that is present but invalid is
+refused. Bloom's installers are authenticated by the manifest and its checksum and may be unsigned,
+so an unsigned file is accepted by default.
 
-When a Windows code-signing certificate is available, configure
-`BLOOM_UPDATE_AUTHENTICODE_PUBLISHER` to its exact display name. That turns the
-policy into fail-closed publisher verification: the installer must have a
-valid Authenticode signature from that publisher before elevation.
+Once there is a code-signing certificate, build with `BLOOM_UPDATE_AUTHENTICODE_PUBLISHER` set to its
+exact display name. The installer must then carry a valid signature of that publisher, or it is not
+started.
 
 ## Key rotation and recovery
 
-Routine rotation must preserve an authenticated bridge:
+A routine rotation keeps an authenticated bridge:
 
-1. Add the new public key and key ID beside the old key in Bloom.
-2. Release that multi-key build while manifests are still signed by the old
-   key.
-3. After the supported client population has received it, switch CI to the new
-   private key and key ID.
-4. Retain the old public key for the documented support/migration window, then
-   remove it in a later release.
+1. Add the new public key and key ID beside the old one in `TRUSTED_KEYS`.
+2. Release that build while manifests are still signed with the old key.
+3. Once the supported clients have it, switch CI to the new private key and key ID.
+4. Keep the old public key for the support window, then remove it in a later release.
 
-Never overwrite the signing secret and public key in one release. If the
-private key is lost or suspected compromised, stop manifest publication and
-revoke the Actions secret. Existing clients cannot safely learn an unrelated
-replacement key from the compromised channel. Publish a manual recovery build
-through the GitHub releases page, provide independent checksums/provenance, and
-embed the replacement public key there before signed automatic updates resume.
+Never replace the signing secret and the public key in one release. If the private key is lost or
+may be compromised, stop publishing manifests and revoke the Actions secret. Existing clients cannot
+safely learn an unrelated key from the compromised channel. Publish a recovery build on the GitHub
+releases page, with checksums and provenance from another place, and embed the new public key there
+before signed updates start again.
 
-## Validation
+## Tests
 
-Automated tests cover valid and tampered signatures, unknown keys, insecure or
-foreign origins, redirect rejection, timeouts, oversize/truncated responses,
-partial cleanup, obsolete-file cleanup, incremental checksum verification,
-atomic finalization, ignored unsigned legacy fields, Scoop layout detection,
-and cross-channel downgrade suppression. The generator is independently
-checked with OpenSSL, including that its legacy fields match the signed
-payload.
+`cargo test -p bloom-updates` covers signatures, origins, redirects, limits, cleanup, checksums, the
+Scoop layout and the version rules. `tests/scripts/update_manifest_test.py` checks the generator with
+OpenSSL and with Bloom's own reader (`crates/bloom-updates/examples/verify_envelope.rs`).
 
-The registry view, installer wait, and relaunch are Windows-only and need
-manual validation on a registered NSIS install: from an install made by an
-older installer (key under `WOW6432Node`), Bloom offers **Download and
-Install**; after UAC, Bloom exits, every installed file is replaced, and Bloom
-restarts unelevated; only the 64-bit uninstall key remains.
-
-Before enabling strict Authenticode publisher policy, manually validate on a
-registered Windows NSIS installation that a correctly signed installer is
-accepted, a different publisher is rejected, UAC appears only after all
-verification, and the silent installer targets the registered directory.
-Non-Windows builds require no automatic-install validation because they remain
-notify-only.
+The registry, the installer's wait and the relaunch need a real Windows install: see
+[manual validation](manual-validation.md).

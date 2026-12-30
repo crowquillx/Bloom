@@ -1,9 +1,9 @@
 # HDR and refresh rate on Linux
 
 With "Enable HDR" on, Bloom puts the screen into HDR for an HDR film and back afterwards. With
-framerate matching on, it does the same with the refresh rate. This page is about the Rust app
-(`crates/bloom-mpv/src/display/`); only gamescope and old Umbriels need something set up, and the two command settings are only
-for desktops that are not listed or for a different way.
+framerate matching on, it does the same with the refresh rate. The code is in
+`crates/bloom-mpv/src/display/`. Only gamescope and old Umbriels need something set up, and the two
+command settings are only for desktops that are not listed or for a different way.
 
 ## What each desktop gets
 

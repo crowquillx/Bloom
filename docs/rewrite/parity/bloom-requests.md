@@ -3,8 +3,7 @@
 C++ reference: `src/network/MediaRequestService.*` and `src/network/SeerrService.*`; the data that
 `DiscoverScreen.qml` and `MediaRequestDialog.qml` read. Rust paths are under `crates/bloom-requests`.
 Silo's wire format is in `bloom-silo`. This crate reaches the active server only through
-`ActiveConnection`, which **`bloom-services` still has to implement**: until then Silo requests work
-in tests only.
+`ActiveConnection`, which `crates/bloom/src/live/requests.rs` implements.
 
 Methods block and return their result where C++ emitted signals.
 

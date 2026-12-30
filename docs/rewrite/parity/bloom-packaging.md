@@ -47,8 +47,11 @@ on Linux on 27 December 2026; everything else says what was not.
 
 ## CI and releases
 
-None of the workflows ran on GitHub. actionlint accepts them, and the scripts
-they call were run here where the tables above say so.
+`ci.yml` runs on GitHub. Pull requests get the Nix checks and the Windows build.
+The portable Linux, Flatpak and Windows test jobs are skipped there; they passed
+in a run started by hand (52211640667, 2026-12-28), before the C++ source was
+removed. The jobs that publish a release have not run for this app. actionlint
+accepts all workflows.
 
 | Feature | State | Now |
 |---|---|---|

@@ -1,103 +1,73 @@
 # Seek previews
 
-Bloom uses server trickplay images first. If the server has no images, returns
-invalid metadata, or fails to deliver the sheets, `PlayerController` falls back
-to `LocalSeekPreview`. The fallback uses the selected file version's canonical
-`PlaybackDescriptor`. It does not create a second playback session or send
-playback reports.
+The pictures above the seek bar. Bloom uses the server's (trickplay) if there are any. Otherwise it
+makes its own from the video. Settings has a switch for each; both are on, and changes apply from
+the next playback.
 
-Settings > Playback has a toggle for each source (`serverTrickplayEnabled`,
-`localSeekPreviewsEnabled`; see [config](config.md)). With server trickplay
-off, Bloom skips the lookup and treats the item as having no server images, so
-local generation takes over if it is on. Both default to on and apply from the
-next playback.
+`crates/bloom-player/src/controller/previews.rs` chooses between the two. The page asks for a
+picture with `Player::preview_at` and never waits for it.
 
-## Generation
+## From the server
 
-Local generation reads the media a second time, alongside playback. Remote
-mounts that fetch on demand, such as Usenet or debrid FUSE mounts, can turn each
-preview seek into a large upstream fetch and fail playback under that load. The
-fallback is therefore as gentle as the feature allows:
+`crates/bloom-mpv/src/trickplay.rs` turns the server's sheets into one file of raw frames in the
+cache directory. Of several sizes the largest up to 320 pixels wide is used. If the server has none,
+or its data is broken, Bloom makes its own.
 
-- **On demand.** Nothing is read when the fallback is chosen. Only the visible
-  filmstrip requests frames, through `trickplayPreviewUrlAt`. Playback position
-  updates show existing frames but never request new ones.
-- **Settled batches.** Requests start a batch 400 ms after the last new frame
-  is asked for, so continuous scrubbing reads nothing until it pauses. A batch
-  covers only the frames asked for in the last 1.4 seconds, starting at the
-  centre of the strip and working outwards. A new batch replaces the old one;
-  frames that scrolled away are dropped.
-- **Paced.** The helper reads one frame at a time and idles one second between
-  frames, so each seek's server-side read-ahead can wind down.
-- **Yields to playback.** The helper runs only while playback is Playing or
-  Paused and has been for five seconds. Loading, buffering (including
-  `paused-for-cache`), stream recovery, and errors stop it at once; its
-  unfinished frames resume after playback settles.
-- **Backs off.** A failed frame waits 30 seconds before the next read.
+## Made by Bloom
 
-Each image becomes available as soon as it is ready. The existing filmstrip
-updates through `trickplayFrameRevision`. An image that is still being generated
-stays empty; the strip keeps its time label. The first look at a position shows
-empty frames for a moment while they are generated.
+`LocalSeekPreview` in `crates/bloom-mpv/src/seek_preview/client.rs` reads the file that plays a
+second time. It opens no playback session and sends no reports. There is one picture for every 10
+seconds of video.
 
-## Process and cache
+On storage that fetches on demand, such as Usenet or debrid mounts, each preview can cause a large
+read and disturb playback. So it is as gentle as it can be:
 
-`Bloom::SeekPreview` owns the asynchronous helper process and its session cache.
-The `bloom-seek-preview` executable uses the packaged libmpv. It has its own
-decoder, no window, no audio, no subtitles, no user scripts, and no user mpv
-configuration. The helper runs at lower process priority. Software decode uses
-two threads and keyframe seeks avoid decoding a full GOP for each slot. Network readahead is disabled
-and the demuxer cache is limited to 128 KiB.
+- **On demand.** Only pictures somebody looks at are made.
+- **In batches.** Work starts 400 ms after the last new request, so scrubbing reads nothing until it
+  pauses. A batch goes from its centre outwards, and what scrolled away is dropped.
+- **With pauses.** One picture at a time, with a second in between.
+- **After playback.** It runs only once the video has played or been paused for 5 seconds. Loading,
+  buffering and errors stop it.
+- **Giving up.** After a picture that failed it waits 30 seconds. The third failure ends it for this
+  stream.
 
-The media URL and headers pass through standard input, with a 64 KiB limit.
-They do not appear in process arguments or logs. Signed URLs remain opaque.
-The helper validates HTTP header names and rejects line breaks and null bytes
-in header values. TLS certificate verification remains enabled.
+A picture that is not there yet is empty at first. Those that exist stay when something fails.
 
-JPEG images fit within 320 by 180 pixels and use quality 75. HDR sources use an
-SDR tone-mapping filter. Images stay in a private session directory under the
-application cache's `seek-previews` directory. Bloom does not reuse thumbnails
-across playback sessions and does not write stream URLs to disk.
-Stopping playback, replacing the source, changing versions or playlist parts,
-or destroying the controller cancels the helper and removes its images after
-the helper exits. Removal runs on a worker thread. A replacement audio URL
-keeps completed images and restarts any running batch with that
-provider-finalized URL. Clearing the cache updates the filmstrip revision.
+### What it can read
 
-The helper exits if its progress pipe closes. Linux also uses a parent-death
-signal and Windows uses a job with `KILL_ON_JOB_CLOSE`. A crash can leave cache
-files behind. A later startup removes session directories older than a minute
-when their owner lock can be acquired; it does not remove another live
-instance's cache. This cleanup also runs on a worker thread.
+Files the server hands out as they are (direct play), with a known length of at most 24 hours. There
+are no previews for transcodes, nor for Dolby Vision without an HDR10 or HLG picture in it, such as
+profile 5: the software filter cannot convert its colours. Other HDR is tone-mapped. The embedded
+Linux player has previews only with `BLOOM_LINUX_LIBMPV_ENABLE_TRICKPLAY=1`.
 
-The fallback accepts direct-play files with a known duration of at most 24
-hours. Transcodes, unknown durations, and forward-only timelines are excluded.
-Dolby Vision sources without a compatible HDR base layer are also excluded
-because the software preview filter cannot convert their IPT colour space.
-Each image must be at most 1 MiB and the total JPEG data must stay within
-128 MiB. A timeout, frame decode failure, or position that yields no picture
-(for example past the last frame) skips that slot. The rest of the batch resumes
-after the 30-second backoff, with at most three failed attempts for the source.
-Other failures and the cache limit
-stop generation but keep images that are already available. If no image is
-available, local previews are disabled. Playback continues in each case.
-There is a ten-second parent deadline for each image, including process startup.
-The helper has an eight-second frame deadline and a five-second network timeout.
-Cancellation and deadlines do not wait for the child on the UI thread. Logs
-record the failing stage and status code, without URLs or credentials.
+### The helper process
 
-## Build and validation
+The pictures come from a second Bloom process, `bloom --seek-preview-helper`
+(`crates/bloom-mpv/src/seek_preview/helper.rs`), so neither a crash nor a slow file touches
+playback. It has a libmpv of its own without window, sound, subtitles, scripts or the user's mpv
+settings, and runs at low priority. It decodes in software with two threads, jumps to keyframes and
+reads almost nothing ahead.
 
-The helper is Bloom itself, started as `bloom --seek-preview-helper`, so both use
-the same libmpv. All release packaging paths run the helper's
-`--self-test`, which decodes a synthetic frame through the HDR filter chain.
-Portable and Flatpak FFmpeg builds enable libzimg for the `zscale` filter.
-Those packaging paths also build mpv without Lua, which removes the `ytdl`
-option; the helper treats its absence as expected and only fails on other
-option errors. The `seek-preview-no-scripting` Nix check runs the self-test
-against a scripting-free libmpv so this stays covered.
-Builds without libmpv have no local fallback.
+- The address and headers go through standard input, so no process list shows them. Logs have only
+  the stage that failed. TLS certificates are checked.
+- The helper gives up on a frame after 8 seconds, and Bloom on the helper after 10. It ends with
+  Bloom, also if Bloom crashes.
+- Pictures are JPEG files of at most 320 × 180 and 1 MiB, 128 MiB together. Bloom decodes each one
+  before it shows it.
+
+They lie in a private directory of this playback under `seek-previews` in the cache directory, and
+go when another file plays or playback ends. What a crash left behind is removed at a later start,
+unless another Bloom still uses it.
+
+## Building and testing
+
+The helper needs libmpv; without it Bloom makes no previews. The HDR filter needs FFmpeg with
+`zscale` (libzimg). Every package runs `bloom --seek-preview-helper --self-test`, which sends a
+made-up frame through that filter.
+
+The portable and Flatpak builds of mpv have no scripting and so no `ytdl` option. The helper accepts
+that; the `seek-preview-no-scripting` check in `flake.nix` keeps it so.
 
 `crates/bloom-mpv/tests/player/seek_preview.rs` runs the helper: always a stand-in, and the real one
-when `BLOOM_LIBMPV` names a libmpv, as in `nix flake check`. The player's side is tested in
-`crates/bloom-player`. The videos are described in `tests/fixtures/README.md`.
+when `BLOOM_LIBMPV` names a libmpv, as in `nix flake check`. The videos are described in
+`tests/fixtures/README.md`. The player's side is tested in `crates/bloom-player`.

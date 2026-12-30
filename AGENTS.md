@@ -9,9 +9,8 @@ Rust workspace in `crates/`: UI in [Rune](https://github.com/anomalyco/rune), pl
 `docs/rewrite/DESIGN.md` (TV and desktop layouts) before changing it. `docs/rewrite/parity/<crate>.md`
 lists every feature, where it lives and how it was tried: keep it current in the same change.
 
-Bloom was a C++/Qt app until December 2026. Many pages in `docs/` were written for it: the behaviour
-they describe holds, but class, QML and `src/` names in them are from that app. The parity lists say
-which crate owns each area now. The old source is in the git history (`git show 5bbf6c6:src/...`).
+Bloom was a C++/Qt app until December 2026. `docs/` describes the Rust app; the parity lists also name
+the C++ files each feature came from. That source is in the git history (`git show 5bbf6c6:src/...`).
 
 ## Build, test, verify
 
@@ -43,8 +42,8 @@ services → player and profiles → UI. Only `crates/bloom` may depend on Rune.
   `page`). Focus is the ring; selection is a fill or a mark.
 - A new page gets its rows in `Bloom::rows`, a scene in `main.rs` and a UI test for its focus.
 - Screens ask servers only through `crates/bloom/src/live/`, never on the UI thread.
-- Every page sits on artwork, cards are `Card`, and only Home, title pages and the pages after
-  playback carry a hero.
+- Every page sits on artwork, cards are `Card`, and only Home, title pages, the pages after
+  playback and, on a TV, Discover carry a hero.
 
 ## Ownership map
 
@@ -118,22 +117,22 @@ and no video move/clip across show/hide, resize, minimize/restore, maximize, and
 - HDR and refresh rate per Linux desktop → `docs/linux-hdr.md`
 - Server and local seek previews → `docs/seek-previews.md`
 - Audio metadata, output policy, device selection → `docs/audio.md`
-- Service registration and init order → `docs/services.md`
-- Settings and `ConfigManager` properties → `docs/config.md`
+- Services, start and stop order, threads, HTTP rules → `docs/services.md`
+- Settings and the files they live in → `docs/config.md`
 - Server connections, credentials, adapters → `docs/provider-architecture.md`;
   Jellyfin/Silo contract pins → `docs/provider-compatibility.md`
 - Canonical media/artwork/playback models → `docs/canonical-models.md`
 - Finding servers on the local network (mDNS, Jellyfin broadcast) →
   `docs/server-discovery.md`
 - Bloom profiles (spaces), merged reads, routing → `docs/profiles.md`
-- View models and loading/error state → `docs/viewmodels.md`
+- How pages get their data, loading and error state → `docs/page-data.md`
 - Page anatomy, heroes, shelves, cards, adding a screen → `docs/style-guide.md`
 - Theme tokens, navigation bar, shared components → `docs/theme.md`; scaling math and
   ultrawide layout → `docs/responsive.md`
 - Keyboard/controller bindings → `docs/input-bindings.md`
 - Accessibility roles and names → `CONTRIBUTING.md`
 - Home hero → `docs/hero-banner.md`; screensaver → `docs/screensaver.md`
-- Rounded images and the `ImageCacheProvider` path → `docs/images.md`
+- Image cache → `docs/images.md`
 - Silo poster badges (card overlays) → `docs/poster-badges.md`
 - Intro/recap/credits segments → `docs/media-segments.md`
 - Media requests (Seerr, Silo) and Discover → `docs/seerr.md`
