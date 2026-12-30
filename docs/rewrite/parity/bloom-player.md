@@ -61,7 +61,7 @@ video embedded in Bloom's window.
 | Seek in a server stream: inside what is there, or a new stream | done, unverified: no live server | `replan.rs` |
 | A seek, or several steps in a row, while a new stream is on its way applies to that one too (new) | done, unverified as above | `replan.rs`, `tests/streams.rs` |
 | New stream for a track the current one lacks; refused picks go back to what plays | done, unverified as above | `replan.rs`, `tracks.rs` |
-| Chapters: list, current one, next, previous, jump | done | `segments.rs` |
+| Chapters: list, current one, next, previous, jump. Next and previous go through the list on screen, as a stream the server makes has none of its own; mpv is asked only without a list | done | `segments.rs` |
 | Intro, recap and credits: skip button, automatic skip once per range | done | `segments.rs` |
 | Volume 0 to 200, mute, saved 250 ms after the last change | done | `volume.rs` |
 | Audio delay, deband, ASS override, statistics and their pages, keys for mpv | done | `mod.rs`, `../player.rs` |
@@ -86,6 +86,7 @@ video embedded in Bloom's window.
 | Re-timed subtitle loaded again without a gap | done | `subtitles.rs`: `reload_selected_subtitle` |
 | Subtitle delay per season or movie, or per re-timed file | done | `subtitles.rs`: `set_subtitle_delay` |
 | Appearance at start and at once when changed; size steps; settings preview | done | `subtitles.rs`, `../player.rs`: `subtitle_preview` |
+| Subtitles move above the controls while these are up (new) | done with embedded mpv only; not looked at in a real window | `subtitles.rs`: `lift_subtitles` |
 | Searching for, downloading and re-timing subtitles on the server | not here: `bloom-services` and `bloom` | |
 
 ## Sound
@@ -140,7 +141,7 @@ video embedded in Bloom's window.
 
 | Behaviour | Status | Rust |
 |---|---|---|
-| Theme song of a series, fade out, repeat, volume, silence during a video | done, unverified: never heard | `../theme_song.rs` |
+| Theme song of a series, fade out, repeat, volume, silence during a video, following the output device while it plays (new) | done, unverified: never heard | `../theme_song.rs` |
 | Single-use addresses (Silo) downloaded whole, with size and time limits | done here; the limits themselves are the API's to keep | `../theme_song.rs`, `../api.rs` |
 | Screensaver: timeout, input, window, login, playback, settings | done | `../screensaver.rs` |
 | `BLOOM_SCREENSAVER_DEBUG`, `BLOOM_SCREENSAVER_DEBUG_TIMEOUT_MS` | done | `../screensaver.rs` |
@@ -201,7 +202,7 @@ Rust tests are under `controller/tests/`, unless a path is given.
 | Track picks, carry, writes, defaults, languages, track numbers | done | `tracks.rs` |
 | `serverStreamReplansKeepTheSourceTimeline`, `inPlaceReloadKeepsHeadersPlaylistAndOrigins` | done | `streams.rs` |
 | Subtitle files, delay and appearance | done | `subtitles.rs`, `playing.rs`, `tracks.rs` |
-| Audio plan, devices, fallbacks | done; the log lines about the plan are missing | `sound.rs` |
+| Audio plan, devices, fallbacks | done; the plan, the output mpv opened and every fallback are logged | `sound.rs` |
 | Before the first picture, rebuffering, parts, failing streams (new) | done | `interruptions.rs` |
 | Skipping, switches, previews, heartbeat, session loss, recovery, retry, neighbours | done | `playing.rs` |
 | Still watching and sleep timer | done | `sleeping.rs` |

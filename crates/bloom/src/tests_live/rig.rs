@@ -64,6 +64,8 @@ struct State {
     removed: BTreeSet<String>,
     /// The Silo account's only profile has a PIN.
     has_pin: bool,
+    /// The Silo account's lists come in parts, some of which hold nothing that Bloom shows.
+    in_parts: bool,
 }
 
 /// Two accounts of a Jellyfin server, "alice" and "bob", and "erin" on a Silo server.
@@ -106,6 +108,7 @@ impl Servers {
     pub fn fail(&self, of: &str, status: u16) { lock(&self.state).broken.push((words(of), status)); }
     /// Nothing fails any more.
     pub fn ask_for_a_pin(&self) { lock(&self.state).has_pin = true; }
+    pub fn answer_in_parts(&self) { lock(&self.state).in_parts = true; }
     pub fn recover(&self) { lock(&self.state).broken.clear(); }
 
     /// The requests that match all of these words, in order.
@@ -132,6 +135,16 @@ fn item(kind: &str, id: &str, name: &str, more: Value) -> Value {
 
 /// Films of a library: "Film 007" is `films-007`. A library of another account has others.
 fn films(library: &str, count: usize) -> Vec<Value> { (0..count).map(|at| item("Movie", &format!("{library}-{at:03}"), &format!("Film {at:03}"), json!({}))).collect() }
+
+/// What of a library was watched, the newest first. The films and the extras took turns, except
+/// that the last twenty of the films are older than all else.
+fn watched(library: &str) -> Vec<Value> {
+    let (count, offset) = match library { "films" => (70, 0), "extras" => (50, 1), _ => return Vec::new() };
+    (0..count).map(|at| {
+        let minutes = 1000 - (at * 2 + offset);
+        item("Movie", &format!("{library}-{at:03}"), &format!("Film {at:03}"), json!({ "UserData": { "Played": true, "LastPlayedDate": format!("2026-10-30T{:02}:{:02}:00.0000000Z", minutes / 60, minutes % 60) } }))
+    }).collect()
+}
 
 /// The show "Harbor" is `show-0`, with two seasons of three episodes.
 fn shows() -> Vec<Value> { ["Harbor", "Lantern", "Quarry"].iter().enumerate().map(|(at, name)| item("Series", &format!("show-{at}"), name, json!({ "UserData": { "UnplayedItemCount": 6 } }))).collect() }
@@ -182,6 +195,7 @@ fn respond(state: &mut State, request: &Request) -> Reply {
         "/Shows/NextUp" => page(if user == "alice" { vec![episode("show-0", 1, 2)] } else { Vec::new() }),
         "/Items/Latest" => Reply::json(200, Value::from(if ask("parentid") == "shows" { shows() } else { films_of(ask("parentid")).into_iter().take(12).collect() }).to_string()),
         "/Items" if !ask("ids").is_empty() => page(ask("ids").split(',').filter_map(of).collect()),
+        "/Items" if ask("isplayed") == "true" => page(watched(ask("parentid"))),
         "/Items" if ask("parentid").starts_with("show-") => {
             let parent = ask("parentid");
             let (show, wants) = (&parent[..6], ask("includeitemtypes"));
@@ -191,6 +205,7 @@ fn respond(state: &mut State, request: &Request) -> Reply {
         "/Items" if matches!(ask("parentid"), "films" | "extras" | "bobs") && !ask("includeitemtypes").contains("BoxSet") => page(films_of(ask("parentid"))),
         path if path == format!("/Users/u-{user}") || path == "/Users/Me" => Reply::json(200, json!({ "Id": format!("u-{user}"), "Name": user, "Policy": {} }).to_string()),
         path if path.strip_prefix("/Items/").is_some_and(|id| of(id).is_some()) => Reply::json(200, of(&path[7..]).unwrap_or_default().to_string()),
+        "/Items/films-000/SpecialFeatures" => Reply::json(200, json!([item("Video", "scene", "A scene", json!({ "ExtraType": "Scene" }))]).to_string()),
         path if path.ends_with("/Seasons") => page(known.iter().filter(|item| item["Type"] == "Season" && item["SeriesId"] == path[7..13]).cloned().collect()),
         path if path.ends_with("/Episodes") => page(known.iter().filter(|item| item["Type"] == "Episode" && item["SeriesId"] == path[7..13] && (ask("seasonid").is_empty() || item["SeasonId"] == ask("seasonid"))).cloned().collect()),
         path if path.ends_with("/Images/Primary") => Reply::json(404, ""),
@@ -207,7 +222,18 @@ fn silo(state: &mut State, request: &Request, path: &str) -> Reply {
         return Reply::json(204, "");
     }
     let shelf = |all: bool| { let items: Vec<Value> = (0..if all { 30 } else { 20 }).map(|at| film(&format!("crime-{at:02}"))).collect(); json!({ "id": "crime", "section_type": "genre", "title": "Crime", "featured": false, "item_limit": 20, "total_count": 30, "is_custom": false, "customized": false, "items": items }) };
+    let url = Url::parse(&request.url).expect("a valid URL");
+    let cursor = url.query_pairs().find(|(name, _)| name == "cursor").map(|(_, value)| value.into_owned()).unwrap_or_default();
+    let part = |items: Vec<Value>, next: &str| answer(json!({ "items": items, "page": { "has_more": !next.is_empty(), "next_cursor": next } }));
     match path {
+        "/api/v2/history" if state.in_parts => {
+            let seen = |kind: &str, id: &str| { let mut card = film(id); (card["type"], card["watch"]) = (kind.into(), json!({ "media_item_id": id, "watched_at": "2026-10-30T19:00:00.000Z", "duration_seconds": 6000, "completed": true })); card };
+            match cursor.as_str() { "" => part(vec![seen("audiobook", "read")], "b"), "b" => part(vec![seen("movie", "one")], "c"), _ => part(vec![seen("movie", "two")], "") }
+        }
+        "/api/v2/recommendations/taste-seed/items" if state.in_parts => {
+            let picks = |from: usize| (from..from + 6).map(|at| film(&format!("pick-{at}"))).collect();
+            if cursor.is_empty() { part(picks(0), "b") } else { part(picks(6), "") }
+        }
         "/api/v2/auth/login" => answer(json!({ "access_token": "token-erin", "refresh_token": "refresh", "expires_in": 900, "user": { "id": "u-erin", "username": "erin" } })),
         "/api/v2/account/me" => answer(json!({ "id": "u-erin", "username": "erin", "role": "user", "permissions": [], "download_allowed": false })),
         "/api/v2/profiles" => answer(json!({ "items": [{ "id": "p-1", "name": "Erin", "has_pin": state.has_pin, "is_child": false, "is_primary": true }] })),

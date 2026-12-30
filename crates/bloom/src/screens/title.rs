@@ -60,7 +60,8 @@ pub fn poll(s: &mut Bloom, clock: f64, tx: &mut Tx) -> bool {
     look_ahead(s, clock, tx);
     let Page::Title(at) = s.page else { s.titles.cycle = None; return false };
     let count = s.library.details.get(&at).map_or(0, |detail| detail.backdrops.len()) + 1;
-    if count < 2 || !s.config.ui_animations_enabled() { return s.titles.cycle.take().is_some_and(|cycle| cycle.shown > 0); }
+    let moves = !s.calm.get() && s.config.ui_animations_enabled() && !s.sidebar.get().reduce_motion;
+    if count < 2 || !moves { return s.titles.cycle.take().is_some_and(|cycle| cycle.shown > 0); }
     let every = f64::from(s.config.backdrop_rotation_interval().max(1000)) / 1000.0;
     let idle = s.on_page() && s.saver.is_none();
     let cycle = s.titles.cycle.get_or_insert(Cycle { title: at, shown: 0, due: clock + every });

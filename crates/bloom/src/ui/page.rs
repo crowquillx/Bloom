@@ -120,7 +120,7 @@ pub fn busy(u: &Ui, said: &str) -> El {
 pub fn waiting(app: &Bloom, u: &Ui, busy: &str, failed: &str) -> Option<El> {
     let message = match app.reading.get(&app.page)? {
         Reading::Busy => return Some(self::busy(u, busy)),
-        Reading::Failed(reason) => u.state_message(icons::ERROR, failed, reason, Some(Button::new("page-retry", "Try again").build(u, |s: &mut Bloom, tx: &mut Tx| s.load(s.page, tx)))),
+        Reading::Failed(reason) => u.state_message(icons::ERROR, failed, reason, Some(Button::new("page-retry", "Try again").build(u, |s: &mut Bloom, tx: &mut Tx| s.try_again(tx)).on_focus_change(|s: &mut Bloom, on, _| s.on_focus("page-retry", on)))),
     };
     Some(col().w_full().h_full().justify_center().child(message))
 }

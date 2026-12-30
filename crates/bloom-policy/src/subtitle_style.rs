@@ -65,6 +65,14 @@ pub fn preview_properties(
     properties
 }
 
+/// The look with subtitles kept above what covers `percent` of the picture from below.
+pub fn lifted(mut properties: Vec<MpvProperty>, percent: i32) -> Vec<MpvProperty> {
+    for (name, value) in &mut properties {
+        if *name == "sub-pos" && let Ok(place) = value.parse::<f64>() && place > f64::from(100 - percent) { *value = (100 - percent).to_string(); }
+    }
+    properties
+}
+
 /// What a live change must set. Both sides come from Bloom's appearances, never from mpv, so a
 /// property changed with mpv's own keys is left alone until its field changes in Bloom.
 pub fn changed_properties(from: &[MpvProperty], to: &[MpvProperty]) -> Vec<MpvProperty> {

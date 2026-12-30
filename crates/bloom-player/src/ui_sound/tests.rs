@@ -2,6 +2,7 @@ use super::*;
 use bloom_mpv::audio::{AudioOptions, AudioSettings};
 use bloom_rt::Signal;
 use serde_json::Value;
+use std::sync::atomic::AtomicBool;
 
 #[derive(Default)]
 struct Fake { events: Signal<BackendEvent>, running: AtomicBool, started: Mutex<Vec<Launch>>, sent: Mutex<Vec<Vec<Value>>> }
@@ -57,4 +58,17 @@ fn a_missing_mpv_is_not_tried_again() {
     std::thread::sleep(COOLDOWN * 2);
     sounds.play(3);
     assert_eq!(fake.started.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn an_mpv_that_breaks_off_is_started_again_a_few_times() {
+    let (fake, sounds) = sounds();
+    for _ in 0..5 {
+        sounds.play(3);
+        if !fake.is_running() { break; }
+        fake.stop();
+        fake.events.emit(BackendEvent::Error { kind: bloom_mpv::ErrorKind::Playback, message: String::new() });
+        std::thread::sleep(COOLDOWN * 2);
+    }
+    assert_eq!(fake.started.lock().unwrap().len(), MAX_FAILURES as usize);
 }

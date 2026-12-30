@@ -90,6 +90,8 @@ impl Controller {
         self.audio.endpoint = self.audio_output.capabilities().endpoint_id;
         self.audio.reopening = None;
         self.audio.generation += 1;
+        let plan = &self.audio.plan;
+        log::info!(target: "bloom.playback", "Audio plan: {:?} on {}, encoded {:?}, channels {}, exclusive {}", plan.path, plan.device, plan.passthrough_codec, plan.mpv_channels, plan.exclusive_pcm);
         self.update_audio_status();
     }
 
@@ -112,6 +114,7 @@ impl Controller {
         self.audio.reload_timer = None;
         self.audio.reload_must_reopen = false;
         if !self.mpv.is_running() { return; }
+        log::info!(target: "bloom.playback", "Opening the audio output again");
         self.update_audio_plan();
         self.apply_audio_plan();
         self.audio.reopening = Some(self.after(REOPEN_SETTLES, |c| c.audio.reopening = None));
@@ -160,6 +163,9 @@ impl Controller {
         self.audio_output.set_endpoint_held(actual.exclusive_active);
         let may_reopen = self.timers.now() >= self.audio.retry_after;
         let fallback = next_fallback(&self.audio.plan, &actual, self.audio.used, endpoint_available, may_reopen);
+        // Asked every few seconds, so only what is new is worth a line.
+        if self.audio.actual != actual { log::info!(target: "bloom.playback", "Audio output {:?} opened: {actual:?}", self.audio.driver); }
+        if let Some(step) = &fallback { log::warn!(target: "bloom.playback", "The audio output did not open as planned, next: {step:?}"); }
         self.audio.actual = actual;
         self.update_audio_status();
         match fallback {

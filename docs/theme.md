@@ -94,4 +94,4 @@ focus back to what opened them.
 
 `Ui::animate` is false when Settings › Display › Animations is off or the saved "reduce motion" of
 the navigation is on; Rune also gets the system's own reduced-motion setting. Then nothing slides,
-grows or fades, but every change still happens. Do not make information depend on movement.
+grows or fades, but every change still happens. The backdrops of a title page stop taking turns, too. Do not make information depend on movement.

@@ -264,6 +264,15 @@ fn home(app: &Bloom, form: &mut Form<'_>) {
         }) }).enabled(on);
     }
     form.toggle("hero-unwatched", "Library: unwatched only", "", Config::hero_library_unwatched_only, Config::set_hero_library_unwatched_only).enabled(on);
+    let shown = hero_libraries(app);
+    if matches!(c.hero_source(), HeroSource::Library | HeroSource::Mixed) && shown.len() > 1 {
+        let chosen = c.hero_library_ids();
+        let every = !shown.iter().any(|(id, _)| chosen.contains(id));
+        for (id, name) in &shown {
+            let (is_on, this) = (every || chosen.contains(id), id.clone());
+            form.add(format!("hero-library-{id}"), format!("Library: {name}"), "", Control::Toggle { on: is_on, set: Rc::new(move |s, on, tx| feature_library(s, &this, on, tx)) }).enabled(on);
+        }
+    }
 
     form.group("Rows")
         .toggle("merge-next-up", "Merge Continue Watching with Next Up", "Titles in progress join the Next Up row.", Config::merge_continue_watching_with_next_up, Config::set_merge_continue_watching_with_next_up);
@@ -520,6 +529,24 @@ fn input(app: &Bloom, form: &mut Form<'_>) {
                 s.toast("Controls reset", tx);
             }).destructive(), tx);
         });
+}
+
+/// The libraries Home's featured titles may come from: those of the server in use.
+fn hero_libraries(app: &Bloom) -> Vec<(String, String)> {
+    let own = &app.workspace.active_connection_id;
+    app.library.views.iter().filter(|view| own.is_empty() || view.id.connection() == own).map(|view| (view.id.id().to_owned(), view.name.clone())).collect()
+}
+
+/// Empty stands for every library, so that new ones are in. Other servers' libraries stay as they are.
+fn feature_library(s: &mut Bloom, id: &str, on: bool, tx: &mut Tx) {
+    let shown = hero_libraries(s);
+    let saved = s.config.hero_library_ids();
+    let every = !shown.iter().any(|(id, _)| saved.contains(id));
+    let (here, mut others): (Vec<String>, Vec<String>) = saved.into_iter().partition(|id| shown.iter().any(|(known, _)| known == id));
+    let chosen: Vec<String> = shown.iter().map(|(id, _)| id.clone()).filter(|known| if known == id { on } else { every || here.contains(known) }).collect();
+    if chosen.is_empty() { return s.toast("At least one library has to stay", tx); }
+    if chosen.len() < shown.len() { others.extend(chosen); }
+    s.config.set_hero_library_ids(others);
 }
 
 pub fn binding_key(action: Action) -> String { format!("bind-{action}") }

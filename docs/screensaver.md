@@ -23,7 +23,7 @@ After that time without input, if all of this is true:
   what burns in.
 - Bloom does not wait to start the next episode, and the sleep timer is not about to stop.
 
-Input is a key, a controller button, or a pointer that moves by more than a few pixels. A mouse that
+Input is a key, a controller button, a click, the wheel, or a pointer that moves by more than a few pixels. A mouse that
 trembles on a table does not count.
 
 ## While it runs

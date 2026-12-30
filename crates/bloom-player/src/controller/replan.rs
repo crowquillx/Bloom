@@ -104,9 +104,13 @@ impl Controller {
         if needs_stream { play.heads_for(target, true); } else { play.goes_to(target, waits); }
     }
 
+    /// Where playback is, or will be after the seeks that are under way.
+    pub fn bound_for(&self) -> TitlePosition {
+        self.play.as_ref().and_then(|play| play.jump.map(|jump| jump.target).or(play.heading.as_ref().map(|heading| heading.target))).unwrap_or_else(|| self.place())
+    }
+
     pub fn seek_relative(&mut self, seconds: f64) {
-        let place = self.play.as_ref().and_then(|play| play.jump.map(|jump| jump.target).or(play.heading.as_ref().map(|heading| heading.target))).unwrap_or_else(|| self.place());
-        let target = place.moved(seconds);
+        let target = self.bound_for().moved(seconds);
         if self.state() == PlaybackState::Loading { return self.seek(target); }
         if !self.state().is_running() { return; }
         let Some(play) = &mut self.play else { return };

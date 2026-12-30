@@ -3,10 +3,10 @@
 
 use crate::theme_song::mpv_volume;
 use bloom_mpv::audio::AudioOutputService;
-use bloom_mpv::{BackendEvent, Launch, PlayerBackend};
+use bloom_mpv::{BackendEvent, ErrorKind, Launch, PlayerBackend};
 use bloom_rt::Subscription;
 use serde_json::json;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -14,14 +14,15 @@ const SOUND: &[u8] = include_bytes!("../assets/ui.opus");
 const LEVELS: [f64; 5] = [0.0, 0.20, 0.35, 0.55, 0.75];
 /// Keys pressed together make one sound.
 const COOLDOWN: Duration = Duration::from_millis(35);
+/// So often mpv may break off before no more is tried until Bloom starts again.
+const MAX_FAILURES: u32 = 3;
 
 pub struct UiSounds {
     backend: Arc<dyn PlayerBackend>,
     executable: String,
     output: Arc<AudioOutputService>,
     inner: Mutex<Inner>,
-    /// Without a working mpv no more is tried until Bloom starts again.
-    broken: Arc<AtomicBool>,
+    failures: Arc<AtomicU32>,
     _events: Subscription,
 }
 
@@ -31,16 +32,21 @@ struct Inner { file: Option<tempfile::NamedTempFile>, last: Option<Instant>, dev
 impl UiSounds {
     /// `backend` must be one of its own, not the video player's.
     pub fn new(backend: Arc<dyn PlayerBackend>, executable: String, output: Arc<AudioOutputService>) -> Self {
-        let broken = Arc::new(AtomicBool::new(false));
-        let failed = broken.clone();
-        let events = backend.events().subscribe(move |event| if matches!(event, BackendEvent::Error { .. }) { failed.store(true, Ordering::Relaxed); });
-        Self { backend, executable, output, inner: Mutex::default(), broken, _events: events }
+        let failures = Arc::new(AtomicU32::new(0));
+        let failed = failures.clone();
+        let events = backend.events().subscribe(move |event| match event {
+            // Without an mpv that starts there is nothing to wait for.
+            BackendEvent::Error { kind: ErrorKind::Startup, .. } => failed.store(MAX_FAILURES, Ordering::Relaxed),
+            BackendEvent::Error { .. } => { failed.fetch_add(1, Ordering::Relaxed); }
+            _ => {}
+        });
+        Self { backend, executable, output, inner: Mutex::default(), failures, _events: events }
     }
 
     /// `level` is the setting, from 0 (silent) to 4.
     pub fn play(&self, level: usize) {
         let volume = LEVELS[level.min(LEVELS.len() - 1)];
-        if volume <= 0.0 || self.broken.load(Ordering::Relaxed) { return; }
+        if volume <= 0.0 || self.failures.load(Ordering::Relaxed) >= MAX_FAILURES { return; }
         let mut inner = self.inner.lock().unwrap();
         if inner.last.is_some_and(|last| last.elapsed() < COOLDOWN) { return; }
         inner.last = Some(Instant::now());

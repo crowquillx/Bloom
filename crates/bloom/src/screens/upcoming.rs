@@ -43,6 +43,12 @@ fn key(airing: &Airing) -> String { format!("airing-{}", airing.id) }
 
 fn days(app: &Bloom) -> impl Iterator<Item = &Day> { app.library.calendar.iter().filter(|day| !day.airings.is_empty()) }
 
+fn choose(s: &mut Bloom, filter: Filter) {
+    s.upcoming = filter;
+    let connection = s.workspace.active_connection_id.clone();
+    s.upcoming_choices.insert(connection, filter);
+}
+
 pub fn rows(app: &Bloom) -> Vec<Row> {
     let current = Filter::ALL.iter().find(|filter| filter.0 == app.upcoming).map_or("", |filter| filter.1);
     let every = (app.upcoming_filters && app.upcoming != Filter::All && days(app).next().is_none()).then(|| Row::new("upcoming-none", ["upcoming-every".to_owned()]));
@@ -53,7 +59,7 @@ pub fn rows(app: &Bloom) -> Vec<Row> {
 pub fn view(app: &Bloom, u: &Ui) -> El {
     let m = &u.m;
     let filters = row().gap(m.control_gap).children(Filter::ALL.map(|(filter, id, label)| {
-        Button::new(id, label).selected(app.upcoming == filter).build(u, move |s: &mut Bloom, tx: &mut Tx| { s.upcoming = filter; s.load(Page::Upcoming, tx); })
+        Button::new(id, label).selected(app.upcoming == filter).build(u, move |s: &mut Bloom, tx: &mut Tx| { choose(s, filter); s.load(Page::Upcoming, tx); })
             .on_focus_change(move |s: &mut Bloom, on, _| s.on_focus(id, on))
     }));
     let total: usize = days(app).map(|day| day.airings.len()).sum();

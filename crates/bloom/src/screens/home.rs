@@ -15,6 +15,7 @@ use crate::ui::stage::{Stage, backdrop};
 use crate::ui::Ui;
 use bloom_config::Config;
 use bloom_config::config::{HeroPlacement, HeroSource};
+use bloom_config::input::{Action, Device, InputBindings};
 use rune::{El, Tx, col, el, row};
 
 /// The shelves whose cards can be taken away.
@@ -178,6 +179,15 @@ pub fn extras(app: &Bloom, item: Id<Title>, opener: &str) -> Vec<Item> {
 
 pub fn undo_item() -> Item { Item::new("Undo removal", undo).icon(icons::REPLAY) }
 
+/// Where Undo is, by the name of the key or button that was used last.
+fn undo_hint(s: &Bloom) -> String {
+    let device = if s.by_pad { Device::Gamepad } else { Device::Keyboard };
+    match InputBindings::new(s.config.clone()).for_action(device, Action::NavMenu).first() {
+        Some(binding) => format!("{} has Undo.", binding.label()),
+        None => "A title's menu has Undo.".into(),
+    }
+}
+
 /// Takes a card away. A server that drops the show takes all of its cards.
 fn remove(s: &mut Bloom, title: Id<Title>, opener: &str, tx: &mut Tx) {
     let show = s.library.titles[title].series;
@@ -194,7 +204,7 @@ fn remove(s: &mut Bloom, title: Id<Title>, opener: &str, tx: &mut Tx) {
     if can.dismiss { writes::dismissed(s, &removal, true); } else { writes::forget_position(s, title); return s.toast("Removed from Continue Watching", tx); }
     s.removed = Some(removal);
     let from = if whole { "Continue Watching and Next Up" } else if id == NEXT { "Next Up" } else { "Continue Watching" };
-    let said = if s.is_desktop() { format!("Removed from {from}") } else { format!("Removed from {from}. The Menu button has Undo.") };
+    let said = if s.is_desktop() { format!("Removed from {from}") } else { format!("Removed from {from}. {}", undo_hint(s)) };
     s.toast_for(&said, 10.0, tx);
 }
 

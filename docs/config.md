@@ -90,7 +90,6 @@ These have no control in Settings:
 | `logging.qt_rules` | Rules for single log categories, below |
 | `media_segments.provider_order` | Which outside service is asked first: `theintrodb`, `introdb` |
 | `playback.player_backend` | `external-mpv-ipc`, `linux-libmpv-opengl` or `win-libmpv`; see [playback](playback.md) |
-| `ui.hero_banner.library_ids` | Libraries the Home hero draws from; empty means all |
 
 `cache.rounded_image_mode` and `cache.rounded_preprocess_enabled` are still read and kept, but
 nothing uses them.

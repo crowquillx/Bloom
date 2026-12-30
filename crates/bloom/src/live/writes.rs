@@ -170,8 +170,15 @@ pub fn taste_later(s: &mut Bloom) {
     s.ask("taste-later", move |reader| { if let Some(scope) = reader.library.active()?.taste_seed_scope() { config.set_taste_seed_done(&scope, true); } Ok(()) }, |_, _, _| {});
 }
 
+/// Seconds until a server that learned of new favorites has other recommendations for them.
+const LEARNS: f64 = 18.0;
+
 /// A change arrived at the server. Its own rules say what that does to Home.
 pub fn happened(s: &mut Bloom, event: &LibraryEvent, _: &mut Tx) {
+    if matches!(event, LibraryEvent::TasteSeedSubmitted { .. }) {
+        s.old_picks = true;
+        s.picks_due = Some(s.clock + LEARNS);
+    }
     let home = match event {
         LibraryEvent::FavoriteChanged { .. } => s.abilities.favorites_row,
         LibraryEvent::RatingChanged { .. } => false,

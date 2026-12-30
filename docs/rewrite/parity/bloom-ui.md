@@ -72,6 +72,8 @@ Nothing here was tried on Windows, with a real controller, on a TV, or against a
 | Rows per theme in Settings | Sections in a rail; on a TV one section at a time |
 | Press and hold on a card opens its menu | The Menu key or button; right-click on a desk |
 | Drawn with OpenGL | Drawn with Vulkan (Direct3D 12 on Windows); without a driver for it nothing shows |
+| Back in the TV's navigation bar left the page | It returns to the page's content; the next Back leaves |
+| `ui.hero_banner.library_ids` only in `app.json` | Settings › Home has a switch for each library while the source is Library or A mix |
 | Page Up and Page Down did nothing | On a TV they move the focus by a screen, on a desk they scroll |
 | Detail pages cached on disk | Kept in memory while Bloom runs; the page opens with what its card knew and fills in |
 | Rounded images prepared in advance (`cache.rounded_*`) | The renderer rounds them; the settings are kept and ignored |
@@ -80,24 +82,7 @@ Nothing here was tried on Windows, with a real controller, on a TV, or against a
 
 ## Known gaps
 
-- `ui.hero_banner.library_ids` is honoured, but only `app.json` can set it, as before.
-- Subtitles drawn by embedded mpv sit under the dark gradient of the controls while these are up.
-- Binding Escape to Select and Enter to Back at the same time does not swap them everywhere.
-
-Found while the docs were rewritten, by reading the code:
-
-- The Volume Up and Volume Down keys of a keyboard or remote do nothing, though they are default
-  bindings: `input.rs` does not translate them from the window's keys.
-- Clicks and the wheel do not count as activity for the screensaver, the sleep timer and
-  "Still watching?". Pointer movement, keys and controllers do.
-- Back in the TV navigation bar leaves the page (on Home it opens Power) instead of returning to the
-  page's content.
-- The desktop player has no list of chapters, only Previous and Next.
-- Saving taste picks does not read Watch Tonight again (`live/writes.rs`).
-- Jellyfin's watch history is sorted within each read only, so "Look further back" can show newer
-  titles below older ones; one library that fails, fails the page (`live/pages.rs`).
-- Extras show only when both of Jellyfin's reads for them succeeded.
-- A failed further page of the taste picker ends the list without a way to try again.
-- The backdrops of a title page still change with only the navigation's or the system's reduced
-  motion on.
-- Badges chosen by a Silo profile have text below the 18 px minimum at 1080p (`ui/card.rs`).
+- Buttons with only an icon show no name on a TV outside a title's hero: Home's watchlist button, the
+  sort direction of a library and the player's buttons. They have accessible names.
+- Jellyfin's history has a card for every episode; episodes of one series are not put together.
+- A failed check for updates is repeated only after 12 hours.

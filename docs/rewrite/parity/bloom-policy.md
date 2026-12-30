@@ -65,6 +65,7 @@ The crate does no I/O and has no threads, clock or global state. It depends on `
 | Behaviour | Status | Rust |
 |---|---|---|
 | `SubtitleAppearancePolicy`: arguments, live properties, changes, preview | done | `subtitle_style.rs` |
+| Raising subtitles above the controls (new) | done | `subtitle_style.rs`: `lifted` |
 | `NextEpisodeResolver::resolveBestNextEpisode` | done, without `preferredEpisode` (see below) | `episodes.rs`: `next_episode` |
 | `LibrarySearchScope` | done | `search_scope.rs` |
 | `MergedCatalogPolicy`: views, search, Next Up | partial: people cannot be merged, `Person` in `bloom-models` has no `source_label` | `merge.rs` |

@@ -128,8 +128,7 @@ server cannot keep Bloom alive:
 6. Write credentials, up to 2 seconds.
 7. Save the settings.
 
-Without a player, because mpv could not start, `quit` has nothing to do: settings are saved as they
-change, and the credential thread finishes when `Auth` goes.
+Without a player, because nothing was played yet or mpv could not start, steps 3 and 4 are left out.
 
 ## HTTP
 

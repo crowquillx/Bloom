@@ -54,29 +54,38 @@ pub struct Engine {
     /// What embedded mpv draws, on Linux.
     video: Option<Pixels>,
     drawn: u64,
+    /// How far mpv's subtitles are out of the controls' way, in percent of the height.
+    lift: i32,
     pub subtitles: subtitles::Subtitles,
 }
 
 /// What has to be finished before Bloom is gone.
-pub struct Quit { player: Player, themes: ThemeSongPlayer, sounds: Arc<UiSounds>, reader: Reader, looks: SubtitleAppearanceSync, updates: bloom_updates::Updates, config: Config }
+pub struct Quit { players: Option<(Player, ThemeSongPlayer, Arc<UiSounds>)>, reader: Reader, looks: SubtitleAppearanceSync, updates: bloom_updates::Updates, config: Config }
 
 pub static QUIT: Mutex<Option<Quit>> = Mutex::new(None);
+
+/// From here on there is something to finish, whether or not a player ever starts.
+pub fn at_quit(reader: &Reader, looks: SubtitleAppearanceSync, updates: bloom_updates::Updates, config: &Config) {
+    if let Ok(mut quit) = QUIT.lock() { *quit = Some(Quit { players: None, reader: reader.clone(), looks, updates, config: config.clone() }); }
+}
 
 /// Tells the server where playback stopped, puts the display back and saves everything.
 pub fn quit() {
     let Some(quit) = QUIT.lock().ok().and_then(|mut quit| quit.take()) else { return };
     quit.updates.cancel();
     quit.looks.flush_pending_write();
-    quit.themes.stop();
-    quit.sounds.stop();
-    quit.player.shutdown(Duration::from_secs(6));
+    if let Some((player, themes, sounds)) = quit.players {
+        themes.stop();
+        sounds.stop();
+        player.shutdown(Duration::from_secs(6));
+    }
     quit.reader.playback.finish_reports(Duration::from_secs(3));
     quit.reader.auth.flush_credentials(Duration::from_secs(2));
     quit.config.flush();
 }
 
 impl Engine {
-    pub fn start(config: &Config, world: &World, reader: &Reader, post: &Post, looks: SubtitleAppearanceSync, updates: bloom_updates::Updates) -> std::io::Result<Self> {
+    pub fn start(config: &Config, world: &World, reader: &Reader, post: &Post) -> std::io::Result<Self> {
         let timers = (world.timers)();
         let mpv = world.mpv.clone();
         let stopped = post.clone();
@@ -108,8 +117,8 @@ impl Engine {
         let sounds = Arc::new(UiSounds::new(voice_of(options()), executable, audio_output));
         let themes = ThemeSongPlayer::new(server.clone(), voice, config.clone(), timers.clone(), Executor::new("bloom-theme", 2), WAKE.clone());
         let saver = Screensaver::new(config.clone(), timers, WAKE.clone(), ScreensaverDebug::from_env());
-        if let Ok(mut quit) = QUIT.lock() { *quit = Some(Quit { player: player.clone(), themes: themes.clone(), sounds: sounds.clone(), reader: reader.clone(), looks, updates, config: config.clone() }); }
-        Ok(Self { player, themes, sounds, saver, presence: PointerPresence::default(), server, shown: 0, was_active: false, singing: None, asking: None, frames: RefCell::new(Frames::new(post.clone())), video: None, drawn: 0, subtitles: Default::default() })
+        if let Ok(mut quit) = QUIT.lock() && let Some(quit) = &mut *quit { quit.players = Some((player.clone(), themes.clone(), sounds.clone())); }
+        Ok(Self { player, themes, sounds, saver, presence: PointerPresence::default(), server, shown: 0, was_active: false, singing: None, asking: None, frames: RefCell::new(Frames::new(post.clone())), video: None, drawn: 0, lift: 0, subtitles: Default::default() })
     }
 
     /// The seek preview for a position, if there is one by now.
@@ -215,7 +224,7 @@ fn engine<'a>(s: &'a mut Bloom, tx: &mut Tx) -> Option<&'a mut Engine> {
     let config = s.config.clone();
     let live = s.live.as_mut()?;
     if live.engine.is_none() {
-        match Engine::start(&config, &live.world, &live.reader, &live.post, live.looks.clone(), live.updates.clone()) {
+        match Engine::start(&config, &live.world, &live.reader, &live.post) {
             Ok(engine) => live.engine = Some(engine),
             Err(error) => { s.toast(&format!("The player could not start: {error}"), tx); return None; }
         }
@@ -580,6 +589,7 @@ fn show_state(s: &mut Bloom, state: &PlayerState) {
 pub fn poll(s: &mut Bloom, tx: &mut Tx) -> bool {
     let window = s.window.get();
     let playing_page = matches!(s.page, Page::Player);
+    let lift = player::covered(s, &s.ui(window).m);
     let covered = s.menu.is_some();
     let Some(live) = &mut s.live else { return false };
     let signed_in = live.reader.auth.is_authenticated();
@@ -616,6 +626,8 @@ pub fn poll(s: &mut Bloom, tx: &mut Tx) -> bool {
     }
 
     let Some(engine) = s.live.as_mut().and_then(|live| live.engine.as_mut()) else { return changed };
+    let lift = if engine.player.video_output() == VideoOutput::OwnWindow { 0 } else { lift };
+    if std::mem::replace(&mut engine.lift, lift) != lift { engine.player.lift_subtitles(lift); }
     if playing_page && engine.player.video_output() != VideoOutput::OwnWindow {
         engine.player.set_viewport(Viewport { x: 0.0, y: 0.0, width: window.0.into(), height: window.1.into(), scale: tx.scale().into() });
         let drawn = engine.player.with_frames(|frames| (frames.version(), frames.version() != engine.drawn)).unwrap_or_default();

@@ -146,7 +146,8 @@ impl Entry {
         };
         line = u.ring(line.focusable(self.enabled), m.radius_control).press_on_return().on_focus_change(move |s: &mut Bloom, on, _| s.on_focus(&watch, on));
         if !self.enabled { return line.disabled(true).opacity(crate::theme::DISABLED_OPACITY); }
-        line = line.cursor(rune::Cursor::Pointer);
+        // The player's settings, and the keys someone chooses in Settings.
+        line = crate::input::hears_volume_keys(line.cursor(rune::Cursor::Pointer));
         match &self.control {
             Control::Toggle { on, set } => {
                 let (on, set) = (*on, set.clone());

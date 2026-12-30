@@ -575,6 +575,10 @@ fn backdrops_take_turns_only_while_nothing_is_open_and_motion_is_wanted() {
     press(&mut rt, &[Key::Escape]);
     rt.state.config.set_ui_animations_enabled(false);
     for _ in 0..12 { wait(&mut rt, 2); assert_eq!(picture(&rt), first); }
+    // Bloom's own setting is not the only one for it.
+    rt.state.config.set_ui_animations_enabled(true);
+    rt.state.sidebar.set_reduce_motion(true);
+    for _ in 0..12 { wait(&mut rt, 2); assert_eq!(picture(&rt), first); }
 }
 
 #[test]

@@ -6,6 +6,7 @@ use crate::icons;
 use crate::id::Id;
 use crate::library::{Art, Title, pixels};
 use crate::media::Stream;
+use crate::input::hears_volume_keys;
 use crate::live::subtitles;
 use crate::nav::{Dir, Memory, Move, Row};
 use crate::theme::{self, Colors};
@@ -17,7 +18,7 @@ use bloom_config::Config;
 use bloom_config::config::SleepTimer;
 use bloom_config::language::TRACK_LANGUAGES;
 use bloom_models::SubtitleSearchResult;
-use bloom_config::input::{Action, InputBindings, InputContext};
+use bloom_config::input::{Action, InputBindings, InputContext, Key as SavedKey, KeyPress};
 use rune::{Drag, El, Key, KeyEvent, Phase, Pixels, SurfaceFit, Tx, WheelEvent, col, el, row, spacer};
 use std::f32::consts::PI;
 use std::rc::Rc;
@@ -167,6 +168,19 @@ impl Player {
     fn can_hide(&self) -> bool { !self.playing.own_window }
 }
 
+/// How much of the window's height the controls take at the bottom, in percent. Subtitles that mpv
+/// draws have to stay above that.
+pub fn covered(app: &Bloom, m: &crate::metrics::Metrics) -> i32 {
+    let Some(player) = &app.player else { return 0 };
+    if app.page != Page::Player || !player.is_up() || player.playing.own_window || player.playing.error.is_some() { return 0; }
+    // The panel leaves the picture as it is, to judge the subtitles by.
+    if player.overlay.panel && !m.is_desktop() { return 0; }
+    let seeking = player.overlay.seek_only || app.focused == "player-seek" || player.overlay.hover.is_some();
+    let (line, buttons, frames, chapters) = if m.is_desktop() { (84.0, 50.0, 160.0, 0.0) } else { (170.0, 150.0, 290.0, 300.0) };
+    let height = line + if player.overlay.seek_only { 0.0 } else { buttons } + if seeking && player.playing.has_previews() { frames } else { 0.0 } + if app.focused.starts_with("chapter-") { chapters } else { 0.0 };
+    ((m.px(height) / m.window.1 * 100.0).ceil() as i32).clamp(0, 70)
+}
+
 pub fn time(seconds: f64) -> String {
     let total = seconds.max(0.0) as u64;
     let (h, m, s) = (total / 3600, total % 3600 / 60, total % 60);
@@ -275,17 +289,22 @@ pub fn poll(s: &mut Bloom, clock: f64, tx: &mut Tx) -> bool {
     true
 }
 
+/// What a key was given to while something plays.
+pub fn shortcut(s: &mut Bloom, press: KeyPress, held: bool, tx: &mut Tx) -> Option<bool> {
+    if s.page != Page::Player || s.menu.is_some() || s.dialog.is_some() { return None; }
+    let action = InputBindings::new(s.config.clone()).action_for_key(press, InputContext::Playback)?;
+    // Confirm belongs to the control that has the focus.
+    if action == Action::Select { return (!matches!(press.key, SavedKey::Enter | SavedKey::Return)).then(|| { s.send_key(Key::Enter, tx); true }); }
+    // A key that is held switches once.
+    if held && !action.repeats() { return Some(true); }
+    Some(act(s, action, tx))
+}
+
 /// `None` leaves the key to the rest of the app.
 pub fn key(s: &mut Bloom, ev: &KeyEvent, tx: &mut Tx) -> Option<bool> {
     if s.page != Page::Player || s.menu.is_some() || s.dialog.is_some() { return None; }
     if tx.text_focused() { return None; }
-    if let Some(action) = crate::input::from_window(ev).and_then(|press| InputBindings::new(s.config.clone()).action_for_key(press, InputContext::Playback)) {
-        // Confirm belongs to the control that has the focus.
-        if action == Action::Select && ev.key != Key::Enter { tx.send_key(KeyEvent { key: Key::Enter, mods: rune::Mods::default() }); return Some(true); }
-        // A key that is held switches once.
-        if crate::live::controls::held() && !action.repeats() { return Some(true); }
-        if action != Action::Select { return Some(act(s, action, tx)); }
-    }
+    if let Some(done) = crate::input::from_window(ev).and_then(|press| shortcut(s, press, crate::live::controls::held(), tx)) { return Some(done); }
     // The pages of mpv's own statistics. A digit bound to something else did that above.
     if let Key::Text(text) = &ev.key && ev.mods == rune::Mods::default() && let Ok(page @ 0..=9) = text.parse() { send(s, Command::StatsPage(page), tx); return Some(true); }
     let action = match ev.key {
@@ -417,6 +436,19 @@ pub fn tracks(s: &mut Bloom, subtitles: bool, tx: &mut Tx) {
     s.open_menu(Menu { title: title.into(), at: At::Below(opener.into()), items, opener: opener.into() }, tx);
 }
 
+/// The chapters, for a desk. A TV has them in a row with their pictures.
+fn chapter_menu(s: &mut Bloom, tx: &mut Tx) {
+    show(s, false, tx);
+    let Some(p) = s.player.as_ref().map(|player| &player.playing) else { return };
+    let now = p.chapter();
+    let items = p.chapters.iter().enumerate().map(|(at, chapter)| {
+        let start = chapter.start;
+        Item::new(format!("{} · {}", chapter.name, time(start)), move |s: &mut Bloom, tx: &mut Tx| send(s, Command::SeekTo(start), tx)).checked(at == now)
+    }).collect();
+    let opener = "player-chapter-menu".to_owned();
+    s.open_menu(Menu { title: "Chapters".into(), at: At::Below(opener.clone()), items, opener }, tx);
+}
+
 /// Back from the search to the rest of the panel.
 fn close_search(s: &mut Bloom, tx: &mut Tx) {
     if let Some(player) = &mut s.player { player.playing.search.open = false; }
@@ -535,6 +567,7 @@ fn buttons(p: &Playing, desktop: bool) -> Vec<(&'static str, &'static str, &'sta
     all.push(("player-subtitles", icons::SUBTITLES, "Subtitles", |s, tx| tracks(s, true, tx)));
     all.push(("player-audio", icons::AUDIOTRACK, "Audio", |s, tx| tracks(s, false, tx)));
     all.push(("player-more", icons::TUNE, "Playback settings", |s, tx| if s.player.as_ref().is_some_and(|player| player.overlay.panel) { close_panel(s, tx) } else { open_panel(s, tx) }));
+    if desktop && !p.chapters.is_empty() { all.push(("player-chapter-menu", icons::VIEW_LIST, "Chapters", chapter_menu)); }
     if desktop { all.push(("player-full", icons::ASPECT_RATIO, "Full screen", crate::live::controls::toggle_full_screen)); }
     all
 }
@@ -556,10 +589,12 @@ pub fn view(app: &Bloom, u: &Ui) -> El {
         .on_press_tx(|s: &mut Bloom, tx: &mut Tx| toggle(s, tx)).on_double_press_tx(crate::live::controls::toggle_full_screen)
         .on_wheel(|s: &mut Bloom, wheel: WheelEvent, tx: &mut Tx| {
             if !s.is_desktop() || wheel.dy == 0.0 { return false; }
+            crate::live::engine::note_input(s);
             send(s, Command::VolumeBy(if wheel.dy < 0.0 { 5 } else { -5 }), tx);
             true
         });
     let picture = if app.controls.is_open() { picture } else { match crate::live::engine::video(app).or_else(|| pixels(&title.backdrop)) { Some(frame) => picture.pixels_fit(frame, SurfaceFit::Fill), None => picture } };
+    let picture = hears_volume_keys(picture);
     let mut root = el().key("player").w_full().h_full().child(picture)
         .on_pointer_move_local(|s: &mut Bloom, _, tx: &mut Tx| if s.is_desktop() { show(s, false, tx); });
     if !player.is_up() { root = root.cursor(rune::Cursor::Hidden); }
@@ -574,7 +609,7 @@ pub fn view(app: &Bloom, u: &Ui) -> El {
         let lift = if full { m.px(if m.is_desktop() { 128.0 } else { 330.0 }) } else { m.page_x * 0.75 };
         let button = Button::new("player-skip", label).icon(icons::SKIP_NEXT).primary().hero().build(u, |s: &mut Bloom, tx: &mut Tx| { send(s, Command::Skip, tx); settle_focus(s, tx); })
             .on_focus_change(|s: &mut Bloom, on, _| s.on_focus("player-skip", on));
-        root = root.child(button.pin(None, None, Some(m.page_x), Some(lift)));
+        root = root.child(hears_volume_keys(button).pin(None, None, Some(m.page_x), Some(lift)));
     }
     if let Some(reason) = &p.waiting {
         let mut ring = u.icon(icons::REFRESH, m.display, c.text).key("player-wait");
@@ -660,7 +695,7 @@ fn bottom(app: &Bloom, u: &Ui, player: &Player, full: bool) -> El {
                 None => Button::icon_only(key, icon, name),
             };
             let button = if main && !m.is_desktop() { button.primary() } else { button.ghost() };
-            button.height(size).build(u, press).on_focus_change(move |s: &mut Bloom, on, _| s.on_focus(key, on))
+            hears_volume_keys(button.height(size).build(u, press).on_focus_change(move |s: &mut Bloom, on, _| s.on_focus(key, on)))
         };
         let mut right = list.clone();
         let left: Vec<_> = right.drain(..split).collect();
@@ -698,7 +733,7 @@ fn seek_bar(app: &Bloom, u: &Ui, player: &Player) -> El {
         if app.focused == "player-seek" { dot = dot.border(m.ring_w, c.accent); }
         bar = bar.child(dot);
     }
-    bar.on_focus_change(|s: &mut Bloom, on, _| s.on_focus("player-seek", on))
+    hears_volume_keys(bar).on_focus_change(|s: &mut Bloom, on, _| s.on_focus("player-seek", on))
         .on_pointer_move_local(|s: &mut Bloom, at: rune::PointerEvent, tx: &mut Tx| {
             if let Some(player) = &mut s.player { player.overlay.hover = Some((at.x / at.w.max(1.0)).clamp(0.0, 1.0)); }
             show(s, false, tx);
@@ -728,6 +763,8 @@ fn previews(app: &Bloom, u: &Ui, player: &Player) -> El {
         let picture = match &image { Some(image) => picture.pixels_fit(image, SurfaceFit::Fill), None => picture }.border(if main { m.ring_w } else { 1.0 }, if main { c.text } else { c.border });
         let picture = if main { picture.shadow(m.px(8.0), m.px(26.0), c.shadow) } else { picture.opacity(0.55) };
         let shown = (0.0..=p.duration).contains(&at);
+        // A pointer can pick one of the others.
+        let picture = if main || !shown { picture } else { picture.cursor(rune::Cursor::Pointer).on_press_tx(move |s: &mut Bloom, tx: &mut Tx| { send(s, Command::SeekTo(at), tx); show(s, true, tx); }) };
         col().items_center().gap(m.space_s).opacity(if shown { 1.0 } else { 0.0 }).child(picture)
             .child(u.medium(time(at)).color(if main { c.text } else { c.text.alpha(0.0) }))
     };
@@ -755,7 +792,7 @@ fn chapters(app: &Bloom, u: &Ui, p: &Playing) -> El {
         let own = pixels(&chapter.still).cloned().or_else(|| if p.preview_ms > 0 { crate::live::engine::preview(app, chapter.start, p.preview_ms) } else { p.previews.get((chapter.start / STEP) as usize % p.previews.len().max(1)).cloned() });
         if let Some(own) = &own { frame = frame.pixels_fit(own, SurfaceFit::Fill); }
         let frame = u.ring(frame, m.radius_control).focus_ring_for(key.clone(), m.ring_w, m.ring_gap, c.ring);
-        col().key(key).role("button").label(format!("{}, {}", chapter.name, time(chapter.start))).w(width).gap(m.space_s).focusable(true).no_focus_ring().press_on_return().cursor(rune::Cursor::Pointer)
+        hears_volume_keys(col()).key(key).role("button").label(format!("{}, {}", chapter.name, time(chapter.start))).w(width).gap(m.space_s).focusable(true).no_focus_ring().press_on_return().cursor(rune::Cursor::Pointer)
             .child(frame).child(u.small(chapter.name.as_str()).color(if focused || at == now { c.text } else { c.text_2 }).truncate().w_full())
             .child(u.caption(if at == now { "Now playing".to_owned() } else { time(chapter.start) }).color(if at == now { c.accent } else { c.text_3 }))
             .on_focus_change(move |s: &mut Bloom, on, _| s.on_focus(&watch, on))

@@ -134,3 +134,37 @@ fn mpv_hears_the_same_loudness() {
     assert_eq!(mpv_volume(0.35), 70.5);
     assert_eq!(mpv_volume(0.0), 0.0);
 }
+
+#[derive(Default)]
+struct FakeMpv { events: Signal<BackendEvent>, started: Mutex<Vec<Launch>>, sent: Mutex<Vec<Vec<serde_json::Value>>> }
+
+impl PlayerBackend for FakeMpv {
+    fn name(&self) -> &'static str { "fake" }
+    fn events(&self) -> &Signal<BackendEvent> { &self.events }
+    fn start(&self, launch: Launch) { self.started.lock().unwrap().push(launch); }
+    fn append(&self, _: &[String]) {}
+    fn stop(&self) {}
+    fn is_running(&self) -> bool { !self.started.lock().unwrap().is_empty() }
+    fn send(&self, command: Vec<serde_json::Value>) { self.sent.lock().unwrap().push(command); }
+    fn request_audio_diagnostics(&self, _: u64) {}
+    fn refresh_audio_devices(&self) {}
+    fn prepare_runtime(&self, _: &str) {}
+    fn runtime_info(&self) -> bloom_mpv::MpvRuntimeInfo { Default::default() }
+}
+
+#[test]
+fn a_song_moves_to_another_output() {
+    use bloom_mpv::audio::{AudioOptions, AudioSettings};
+    let output = Arc::new(AudioOutputService::new(AudioSettings::default(), AudioOptions::default()));
+    let device = |name: &str| bloom_policy::audio::AudioDevice { name: name.into(), description: name.into() };
+    output.set_devices(vec![device("auto"), device("pipewire/tv"), device("pipewire/desk")]);
+    let mpv = Arc::new(FakeMpv::default());
+    let audio = MpvThemeAudio::new(mpv.clone(), "mpv".into(), output.clone());
+    let choose = |name: &str| output.set_settings(AudioSettings { device: name.into(), ..AudioSettings::default() });
+    choose("pipewire/tv");
+    assert!(mpv.sent.lock().unwrap().is_empty(), "nothing plays yet");
+    audio.play(ThemeSource::Url(Url::parse("http://server.test/theme").unwrap()), 0.35, false);
+    assert!(mpv.started.lock().unwrap()[0].args.contains(&"--audio-device=pipewire/tv".to_owned()));
+    choose("pipewire/desk");
+    assert_eq!(*mpv.sent.lock().unwrap(), [vec![json!("set_property"), json!("audio-device"), json!("pipewire/desk")]]);
+}

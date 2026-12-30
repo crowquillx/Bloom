@@ -33,8 +33,8 @@ Playback:
 | `playback.seekBack`, `playback.seekForward` (10 s) | J, L | LB, RB |
 | `playback.previousChapter`, `playback.nextChapter` | none | LT, RT |
 | `playback.skipSegment` | none | none |
-| `playback.volumeUp` | `+`, `=` | right stick up |
-| `playback.volumeDown` | `-` | right stick down |
+| `playback.volumeUp` | `+`, `=`, Volume Up | right stick up |
+| `playback.volumeDown` | `-`, Volume Down | right stick down |
 | `playback.mute` | none | none |
 | `playback.volumePanel` | V | Back (View) |
 | `playback.audioSelector` | A | Y |
@@ -67,8 +67,15 @@ These cannot be changed. In the player a binding of the same key wins.
 | Page Up, Page Down, Home, End | on a TV they move focus, on a desk they scroll |
 | letters on the Search page | type into the search field, wherever focus is |
 
-A key bound to moving, selecting or going back works everywhere like the original. While text is
-typed a letter stays a letter.
+A key bound to moving, selecting or going back works everywhere like the original, also when two
+trade places, such as Escape to select and Enter to go back. While text is typed a letter stays a
+letter.
+
+In a TV's navigation bar and on the letters beside a library, Back returns to the page first.
+
+The Volume keys of a keyboard or remote only arrive when the desktop does not keep them for itself.
+The window tells them to the focused element alone, so what can have the focus in the player and in
+Settings is wrapped in `hears_volume_keys` (`crates/bloom/src/input.rs`).
 
 In the player:
 

@@ -17,7 +17,7 @@ use crate::ui::{Ui, chrome};
 use bloom_config::Config;
 use bloom_config::sidebar::SidebarSettings;
 use bloom_models::requests::BrowseKind;
-use bloom_config::input::{Action, Binding, Gamepad, GamepadEvent, InputBindings, InputContext};
+use bloom_config::input::{Action, Binding, Gamepad, GamepadEvent, InputBindings, InputContext, KeyPress};
 use rune::{Cx, El, Key, KeyEvent, TextEdit, Tx, el, row};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -117,6 +117,8 @@ pub struct Visit {
     pub home_left: f64,
     /// What the server recommends has to be worked out anew.
     pub old_picks: bool,
+    /// When to do that once more, as a server takes a while to learn from new favorites.
+    pub picks_due: Option<f64>,
     /// Pictures for Home where nothing is featured.
     pub wallpapers: Vec<crate::library::Title>,
     pub removed: Option<home::Removal>,
@@ -128,6 +130,8 @@ pub struct Visit {
     pub upcoming: upcoming::Filter,
     /// The choice the calendar was read for.
     pub calendar_of: &'static str,
+    /// The day it was read on, as it starts with today.
+    pub calendar_day: Option<jiff::civil::Date>,
     pub browse: discover::Browse,
     /// The title Discover describes: the last focused.
     pub spot: Option<Id<Title>>,
@@ -194,6 +198,8 @@ pub struct Bloom {
     pub moved: Option<f64>,
     /// The server can narrow the calendar down.
     pub upcoming_filters: bool,
+    /// What was chosen there, by connection. It outlives a switch, but not Bloom.
+    pub upcoming_choices: HashMap<String, upcoming::Filter>,
     /// Who takes requests, if anyone.
     pub offers: bloom_requests::Availability,
     /// Sources Home could not read when it last said so, and whether each needs a sign-in.
@@ -213,6 +219,15 @@ pub struct Bloom {
     pub gamepad: Option<Gamepad>,
     /// The player's controls, where they need a window of their own.
     pub controls: live::controls::Controls,
+    /// Keys Bloom made itself and that are still to come. They mean what they are, whatever the
+    /// viewer gave them to.
+    pub made_keys: u8,
+    /// The key at hand is one of those.
+    literal: bool,
+    /// The last press came from a controller.
+    pub by_pad: bool,
+    /// The system wants less movement.
+    pub calm: Cell<bool>,
     /// The last key that sounds.
     pressed: Option<(Key, Instant)>,
     /// Since when the screensaver is up.
@@ -238,7 +253,8 @@ impl Bloom {
         let onboarding = (!config.onboarding_completed()).then(|| onboarding::Onboarding { known, ..Default::default() });
         let mut own = Self {
             visit: Visit::default(),
-            live, can: Can::default(), cans: HashMap::new(), workspace: Default::default(), sources: HashMap::new(), badges: Default::default(), account: Default::default(), ignore_confirm_until: 0.0, upcoming_filters: false,
+            live, can: Can::default(), cans: HashMap::new(), workspace: Default::default(), sources: HashMap::new(), badges: Default::default(), account: Default::default(), ignore_confirm_until: 0.0, upcoming_filters: false, upcoming_choices: HashMap::new(),
+            made_keys: 0, literal: false, by_pad: false, calm: Cell::new(false),
             sidebar: Arc::new(SidebarSettings::load(config.paths())), config, settings: settings::State::default(), told_unsaved: false,
             abilities: Abilities { next_up_options: true, favorites_row: true, recommendations: true, watch_tonight: true, poster_badges: true,
                 exclusive_audio: cfg!(windows), display_commands: !bloom_config::power::is_flatpak() },
@@ -367,6 +383,13 @@ impl Bloom {
         self.reading.remove(&page);
         self.stale.remove(&page);
         live::pages::load(self, page);
+    }
+
+    /// Reads the page once more. The button for it goes away, so the focus waits for the answer as it
+    /// does on a page that was just opened.
+    pub fn try_again(&mut self, tx: &mut Tx) {
+        self.load(self.page, tx);
+        self.enter_page(tx);
     }
 
     /// A title's page, or the request dialog for one the library lacks.
@@ -687,7 +710,7 @@ impl Bloom {
 
     /// A controller drives the same handling as the keyboard.
     pub fn pad(&mut self, event: GamepadEvent, tx: &mut Tx) {
-        if matches!(event, GamepadEvent::Triggered { .. }) { live::engine::note_input(self); if saver::dismiss(self, tx) { return; } }
+        if matches!(event, GamepadEvent::Triggered { .. }) { live::engine::note_input(self); if saver::dismiss(self, tx) { return; } self.by_pad = true; }
         match event {
             GamepadEvent::Triggered { action, repeat } => {
                 live::controls::hold(repeat);
@@ -695,12 +718,12 @@ impl Bloom {
                 if self.page == Page::Player && self.menu.is_none() && self.dialog.is_none() && action.context() == InputContext::Playback {
                     if !self.in_front && self.player.as_ref().is_some_and(|player| player.playing.own_window) && !player::works_unseen(action) { return; }
                     // On a control, Confirm belongs to the control.
-                    if action == Action::Select { tx.send_key(KeyEvent { key: Key::Enter, mods: rune::Mods::default() }); } else { player::act(self, action, tx); }
+                    if action == Action::Select { self.send_key(Key::Enter, tx); } else { player::act(self, action, tx); }
                     return;
                 }
                 if let Some(key) = action.navigation_key().and_then(crate::input::to_window) {
                     if repeat { self.pressed = Some((key.clone(), Instant::now())); }
-                    tx.send_key(KeyEvent { key, mods: rune::Mods::default() });
+                    self.send_key(key, tx);
                 }
             }
             GamepadEvent::Captured { action, button } => self.bind(action, Binding::Button(button), tx),
@@ -708,7 +731,44 @@ impl Bloom {
         }
     }
 
+    /// A key as if it had been pressed, whatever it was given to.
+    pub fn send_key(&mut self, key: Key, tx: &mut Tx) {
+        self.made_keys = self.made_keys.saturating_add(1);
+        tx.send_key(KeyEvent { key, mods: rune::Mods::default() });
+    }
+
+    /// Sees every key before the element with the focus does. True when that must not have it.
+    fn preview_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        self.key_sound(ev);
+        self.literal = self.made_keys > 0;
+        self.made_keys = self.made_keys.saturating_sub(1);
+        if !self.literal { self.by_pad = false; }
+        let confirms = ev.key == Key::Enter || ev.key == Key::Text(" ".into());
+        // Holding Confirm presses once.
+        if live::controls::held() && !tx.text_focused() && confirms { return true; }
+        // A control that has focus must not see the key that ends the screensaver.
+        if self.saver.is_some() { return self.key(ev, tx); }
+        if tx.text_focused() { return matches!(ev.key, Key::Up | Key::Down | Key::Escape | Key::Function(_) | Key::Command('q' | 'f' | 'k' | ',')) && self.key(ev, tx); }
+        // Return may have been given to something else than pressing what has the focus.
+        let elsewhere = confirms && !self.literal && (self.page != Page::Player || self.is_covered())
+            && (self.settings.capture.is_some() || crate::input::meant(&self.config, ev).is_some_and(|meant| meant.key != Key::Enter));
+        elsewhere && self.key(ev, tx)
+    }
+
+    /// See [`crate::input::hears_volume_keys`].
+    pub fn volume_key(&mut self, press: KeyPress, repeat: bool, tx: &mut Tx) -> bool {
+        live::engine::note_input(self);
+        if saver::dismiss(self, tx) { return true; }
+        if let Some(action) = self.settings.capture {
+            if self.settings.controller { self.stop_capture(); } else { self.bind(action, Binding::Key(press), tx); }
+            return true;
+        }
+        player::shortcut(self, press, repeat, tx).unwrap_or(false)
+    }
+
     pub fn key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        // Without a focus nobody looked at the key yet.
+        let literal = std::mem::take(&mut self.literal) || std::mem::take(&mut self.made_keys) > 0;
         // Someone is here, so what Home features stays a while longer.
         self.turn = None;
         if matches!(ev.key, Key::Up | Key::Down | Key::Left | Key::Right) { self.pointer.1 = true; }
@@ -725,9 +785,9 @@ impl Bloom {
         if let Some(done) = player::key(self, ev, tx) { return done; }
         // Keys someone gave to moving, selecting or going back. Where they type, a letter stays one.
         let types = tx.text_focused() || matches!(ev.key, Key::Text(_)) && (self.dialog.as_ref().is_some_and(Dialog::is_prompt) || self.page == Page::Search && self.on_page());
-        if !types && let Some(meant) = crate::input::meant(&self.config, ev) {
+        if !types && !literal && let Some(meant) = crate::input::meant(&self.config, ev) {
             // Confirm belongs to whatever has the focus.
-            if meant.key == Key::Enter { tx.send_key(meant); return true; }
+            if meant.key == Key::Enter { self.send_key(Key::Enter, tx); return true; }
             return self.browse(&meant, tx);
         }
         self.browse(ev, tx)
@@ -780,8 +840,15 @@ impl Bloom {
         }
     }
 
+    /// The focus is beside the page, in a TV's bar or a list's letters, and the page can have it.
+    fn is_beside_page(&self) -> bool {
+        if !self.on_page() || matches!(self.page, Page::Player | Page::After) || self.arriving || !self.has_content() { return false; }
+        matches!(keys::Key::read(&self.focused), keys::Key::Letter(_)) || !self.is_desktop() && chrome::bar_keys(self).contains(&self.focused)
+    }
+
     pub fn go_back(&mut self, tx: &mut Tx) -> bool {
         if self.adjusting.take().is_some() { return true; }
+        if self.is_beside_page() { self.enter_page(tx); return true; }
         if self.dialog.is_some() { self.close_dialog(tx); return true; }
         if self.menu.is_some() { self.menu_back(tx); return true; }
         if self.request.is_some() { request::close(self, tx); return true; }
@@ -815,7 +882,8 @@ pub fn view(s: &Bloom, cx: &mut Cx<Bloom>) -> El {
     s.window.set(cx.window_size());
     let u = s.ui(cx.window_size());
     cx.foreground(u.c.text);
-    cx.reduced_motion(!u.animate || cx.system_reduced_motion());
+    s.calm.set(cx.system_reduced_motion());
+    cx.reduced_motion(!u.animate || s.calm.get());
     // A text field keeps every key it is given, but arrows, Back and the app's shortcuts have to leave it.
     let controls = cx.window_key() == Some(live::controls::KEY);
     // Everything is in the other window for now.
@@ -824,13 +892,11 @@ pub fn view(s: &Bloom, cx: &mut Cx<Bloom>) -> El {
     let covered = s.saver.is_some();
     let under = move |e: El| if covered { e.layer_opacity(0.0) } else { e };
     let ground = if covered { theme::BLACK } else if controls { u.c.base.alpha(0.0) } else { u.c.base };
-    let root = row().key("root").w_full().h_full().fill(ground).on_key_preview(|s: &mut Bloom, ev: &KeyEvent, tx: &mut Tx| {
-        s.key_sound(ev);
-        // Holding Confirm presses once.
-        if live::controls::held() && !tx.text_focused() && (ev.key == Key::Enter || ev.key == Key::Text(" ".into())) { return true; }
-        // A control that has focus must not see the key that ends the screensaver.
-        s.saver.is_some() && s.key(ev, tx) || tx.text_focused() && matches!(ev.key, Key::Up | Key::Down | Key::Escape | Key::Function(_) | Key::Command('q' | 'f' | 'k' | ',')) && s.key(ev, tx)
-    }).on_pointer_move_local(|s: &mut Bloom, at: rune::PointerEvent, _: &mut Tx| { s.pointer.0 = (at.x, at.y); live::engine::note_pointer(s, at.x, at.y); });
+    let root = row().key("root").w_full().h_full().fill(ground).on_key_preview(Bloom::preview_key)
+    // The screensaver ends by its own press. A press or a turn of the wheel is a sign of life as well.
+    .on_any_press(|s: &mut Bloom, _, _, _: &mut Tx| { live::engine::note_input(s); })
+    .on_wheel(|s: &mut Bloom, _, tx: &mut Tx| { live::engine::note_input(s); saver::dismiss(s, tx) })
+    .on_pointer_move_local(|s: &mut Bloom, at: rune::PointerEvent, _: &mut Tx| { s.pointer.0 = (at.x, at.y); live::engine::note_pointer(s, at.x, at.y); });
     if let Some(setup) = &s.onboarding { return overlays(s, &u, root.child(under(onboarding::view(s, setup, &u)))); }
     if s.page == Page::After { 
         // The whole window, without the sidebar.

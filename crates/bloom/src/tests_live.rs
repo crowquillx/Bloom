@@ -694,3 +694,167 @@ fn a_backend_that_went_away_leaves_no_way_back_to_discover() {
     assert!(rig.rt.state.page == Page::Home && rig.rt.state.back.is_empty());
     rig.one_focus();
 }
+
+// Lists that go on
+
+fn history(rig: &Rig) -> Vec<&str> { rig.rt.state.history.items.iter().map(|watched| watched.title.id()).collect() }
+
+fn read_on(rig: &mut Rig) { rig.rt.update(|s, _| live::pages::history(s, true)); rig.quiet(); }
+
+#[test]
+fn the_histories_of_several_libraries_make_one_in_order() {
+    let mut rig = start("alice");
+    rig.go(Page::History);
+    rig.quiet();
+    while rig.rt.state.history.more { let before = history(&rig).len(); read_on(&mut rig); assert!(history(&rig).len() > before, "it goes on"); }
+    let expected: Vec<String> = (0..50).flat_map(|at| [format!("films-{at:03}"), format!("extras-{at:03}")]).chain((50..70).map(|at| format!("films-{at:03}"))).collect();
+    assert_eq!(history(&rig), expected, "each once, and none newer than the one before");
+    rig.one_focus();
+}
+
+#[test]
+fn one_librarys_history_that_fails_leaves_the_others() {
+    let mut rig = start("alice");
+    rig.servers.fail("GET /Items? ParentId=extras& IsPlayed=true", 500);
+    rig.go(Page::History);
+    rig.quiet();
+    assert!(!history(&rig).is_empty() && history(&rig).iter().all(|id| id.starts_with("films-")));
+    assert_eq!(rig.rt.state.toast.as_ref().map(|toast| toast.0.as_str()), Some("Couldn't read the history of Extras"));
+    // A part that fails later loses nothing either.
+    let shown = history(&rig).len();
+    rig.servers.fail("GET /Items? ParentId=films& IsPlayed=true", 500);
+    while !rig.rt.state.history.stuck { assert!(rig.rt.state.history.more); read_on(&mut rig); }
+    rig.servers.recover();
+    rig.put_focus("history-more");
+    rig.press(&[Key::Enter]);
+    rig.quiet();
+    while rig.rt.state.history.more { read_on(&mut rig); }
+    assert!(shown <= 70);
+    assert_eq!(history(&rig), (0..70).map(|at| format!("films-{at:03}")).collect::<Vec<_>>());
+    rig.one_focus();
+
+    let mut rig = start("alice");
+    rig.servers.fail("GET /Items? IsPlayed=true", 500);
+    rig.go(Page::History);
+    rig.quiet();
+    assert!(matches!(rig.rt.state.reading.get(&Page::History), Some(crate::ui::page::Reading::Failed(..))), "nothing could be read");
+}
+
+#[test]
+fn a_part_of_the_history_without_titles_is_passed_over() {
+    let mut rig = start("erin");
+    rig.servers.answer_in_parts();
+    rig.go(Page::History);
+    rig.quiet();
+    assert!(history(&rig).starts_with(&["one"]), "{:?}", history(&rig));
+    if rig.rt.state.history.more { read_on(&mut rig); }
+    assert_eq!(history(&rig), ["one", "two"]);
+    rig.one_focus();
+}
+
+#[test]
+fn titles_to_pick_from_can_be_asked_for_again() {
+    let mut rig = start("erin");
+    rig.servers.answer_in_parts();
+    rig.servers.fail("GET /api/v2/recommendations/taste-seed/items cursor=b", 500);
+    rig.go(Page::Taste);
+    rig.quiet();
+    rig.put_focus("taste-5");
+    rig.quiet();
+    assert_eq!(rig.rt.state.taste.items.len(), 6);
+    rig.press(&[Key::Down]);
+    assert_eq!(rig.one_focus(), "taste-more");
+    let asked = rig.servers.asked("taste-seed/items cursor=b").len();
+    rig.quiet();
+    assert_eq!(rig.servers.asked("taste-seed/items cursor=b").len(), asked, "only when somebody wants it");
+    rig.servers.recover();
+    rig.press(&[Key::Enter]);
+    rig.quiet();
+    assert_eq!((rig.rt.state.taste.items.len(), rig.one_focus().as_str()), (12, "taste-6"));
+}
+
+#[test]
+fn new_favorites_ask_for_recommendations_at_once_and_when_the_server_has_learned() {
+    let mut rig = start("erin");
+    let asked = |rig: &Rig| rig.servers.asked("GET /api/v2/recommendations/watch-tonight").len();
+    rig.go(Page::Taste);
+    rig.quiet();
+    for at in 0..3 { rig.put_focus(&format!("taste-{at}")); rig.press(&[Key::Enter]); }
+    let before = asked(&rig);
+    rig.put_focus("taste-done");
+    rig.press(&[Key::Enter]);
+    rig.quiet();
+    let at_once = asked(&rig);
+    assert!(at_once > before);
+    for _ in 0..10 { rig.rt.frame(1.0); }
+    rig.quiet();
+    assert_eq!(asked(&rig), at_once, "it has not learned yet");
+    for _ in 0..10 { rig.rt.frame(1.0); }
+    rig.quiet();
+    assert!(asked(&rig) > at_once);
+    let done = asked(&rig);
+    for _ in 0..30 { rig.rt.frame(1.0); }
+    rig.quiet();
+    assert_eq!(asked(&rig), done, "once is enough");
+}
+
+#[test]
+fn some_extras_are_shown_when_the_rest_cannot_be_read() {
+    let mut rig = start("alice");
+    rig.go(films());
+    rig.quiet();
+    rig.servers.fail("GET /Items/films-000/LocalTrailers", 500);
+    let title = rig.title("films-000");
+    rig.go(Page::Title(title));
+    rig.quiet();
+    assert_eq!(rig.rt.state.library.details[&title].extras.len(), 1);
+}
+
+#[test]
+fn a_new_day_is_another_calendar() {
+    let mut rig = start("alice");
+    rig.go(Page::Upcoming);
+    rig.quiet();
+    let today = rig.rt.state.calendar_day.expect("the day it was read on");
+    rig.rt.update(|s, tx| { s.calendar_day = today.yesterday().ok(); tx.wake_at(s.clock + 0.5); });
+    // Whether the server is asked is up to the service, which keeps a day's answer for a while.
+    rig.until("the calendar to be read again", |s| s.calendar_day.is_some_and(|day| day >= today));
+    rig.quiet();
+    rig.one_focus();
+}
+
+#[test]
+fn trying_a_page_again_takes_the_focus_along() {
+    let mut rig = start("alice");
+    rig.servers.fail("GET /Items? IsPlayed=true", 500);
+    rig.go(Page::History);
+    rig.quiet();
+    for _ in 0..3 {
+        assert_eq!(rig.one_focus(), "page-retry");
+        rig.press(&[Key::Enter]);
+        rig.quiet();
+    }
+    rig.servers.recover();
+    rig.press(&[Key::Enter]);
+    rig.quiet();
+    assert_eq!(rig.one_focus(), "history-0");
+}
+
+#[test]
+fn what_is_done_with_a_mouse_counts_as_being_there() {
+    let mut rig = start("alice");
+    rig.rt.state.config.set_layout_mode(bloom_config::config::LayoutMode::Desktop);
+    rig.go(films());
+    rig.quiet();
+    let idle = |rig: &mut Rig| { rig.rt.update(crate::screens::saver::open); rig.frame(); assert!(rig.rt.state.saver.is_some()); };
+    idle(&mut rig);
+    let page = rig.rt.state.page;
+    rig.rt.wheel_xy(900.0, 500.0, 0.0, -40.0);
+    rig.frame();
+    assert!(rig.rt.state.saver.is_none());
+    idle(&mut rig);
+    rig.rt.pointer_down(900.0, 500.0);
+    rig.rt.pointer_up(900.0, 500.0);
+    rig.frame();
+    assert!(rig.rt.state.saver.is_none() && rig.rt.state.page == page, "a press only ends the screensaver");
+}

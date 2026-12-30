@@ -11,6 +11,9 @@ use super::Controller;
 use super::position::{PartPosition, TitlePosition};
 use crate::state::{PlaybackChapter, PlaybackState};
 
+/// So soon after a chapter began, Back means the one before.
+const JUST_NOW_MS: i64 = 3000;
+
 impl Controller {
     /// Asks for the parts of the active file that can be skipped.
     pub fn request_segments(&mut self) {
@@ -87,7 +90,14 @@ impl Controller {
         if let Some(start) = start { self.seek(TitlePosition::from_ms(start)); }
     }
 
-    pub fn change_chapter(&self, step: i32) {
-        if self.is_watching() { self.mpv.command(&["add", "chapter", &step.to_string()]); }
+    /// Through the chapters the page shows, as a stream the server makes has none of its own. Back
+    /// goes to the start of the chapter first, unless that was just now.
+    pub fn change_chapter(&mut self, step: i32) {
+        if !self.is_watching() { return; }
+        let Some(play) = self.play.as_ref().filter(|play| !play.chapters.is_empty()) else { return self.mpv.command(&["add", "chapter", &step.to_string()]) };
+        let position = self.bound_for().ms();
+        let starts = || play.chapters.iter().map(|chapter| chapter.start_ms);
+        let to = if step > 0 { starts().find(|&start| start > position) } else { Some(starts().take_while(|&start| start + JUST_NOW_MS <= position).last().unwrap_or(0)) };
+        if let Some(start) = to { self.seek(TitlePosition::from_ms(start)); }
     }
 }

@@ -196,6 +196,8 @@ impl Player {
 
     // --- Subtitles ---
 
+    /// Keeps subtitles above controls that cover this much of the picture's height, in percent.
+    pub fn lift_subtitles(&self, percent: i32) { self.post(move |c| c.lift_subtitles(percent)); }
     /// `None` turns them off.
     pub fn set_subtitle_track(&self, index: Option<i32>) { self.post(move |c| c.set_subtitle_track(index)); }
     pub fn cycle_subtitle_track(&self) { self.post(Controller::cycle_subtitle_track); }

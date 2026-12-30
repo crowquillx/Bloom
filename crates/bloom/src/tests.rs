@@ -73,6 +73,24 @@ fn a_page_from_the_bar_takes_focus_and_back_returns_home() {
 }
 
 #[test]
+fn back_beside_a_page_returns_to_it() {
+    let mut rt = start("home-tv", TV);
+    press(&mut rt, &[Key::Up, Key::Right, Key::Escape]);
+    assert!(rt.state.menu.is_none() && focus(&mut rt) == "hero-play");
+    press(&mut rt, &[Key::Escape]);
+    assert!(rt.state.menu.as_ref().is_some_and(|menu| menu.title == "Power"));
+
+    let mut rt = start("library-tv", TV);
+    rt.update(|s, tx| { let one = s.grid.found.items[0]; s.grid.found = screens::grid::Found { items: vec![one; 500], letters: vec![('A', 0), ('Q', 350)] }; s.enter_page(tx); });
+    settle(&mut rt);
+    let letter = |rt: &mut Runtime<Bloom>| focus(rt).starts_with("letter-");
+    for _ in 0..12 { if letter(&mut rt) { break; } press(&mut rt, &[Key::Right]); }
+    assert!(letter(&mut rt), "the letters are at the end of a line");
+    press(&mut rt, &[Key::Escape]);
+    assert!(rt.state.page == app::Page::Series && focus(&mut rt).starts_with("grid-"));
+}
+
+#[test]
 fn desktop_sidebar_is_reached_with_left() {
     let mut rt = start("home-desk", DESK);
     press(&mut rt, &[Key::Left]);
@@ -178,6 +196,8 @@ fn a_title_opens_and_back_returns_to_its_card() {
     assert_eq!(focus(&mut rt), "title-play");
     press(&mut rt, &[Key::Up]);
     assert_eq!(focus(&mut rt), "nav-Home", "the bar still marks where the title was opened from");
+    press(&mut rt, &[Key::Escape]);
+    assert_eq!(focus(&mut rt), "title-play", "Back out of the bar stays on the page");
     press(&mut rt, &[Key::Escape]);
     assert_eq!((rt.state.page, focus(&mut rt)), (app::Page::Home, card));
 }
@@ -319,6 +339,7 @@ fn removing_from_continue_watching_can_be_undone_from_a_menu() {
     };
     pick(&mut rt, "Remove from Continue Watching");
     assert_eq!(cards(&rt), before[1..]);
+    assert!(rt.state.toast.as_ref().is_some_and(|toast| toast.0.ends_with("Menu has Undo.")), "{:?}", rt.state.toast);
     assert!(focus(&mut rt).starts_with("continue~") && focus(&mut rt) != card);
     pick(&mut rt, "Undo removal");
     assert_eq!((cards(&rt), focus(&mut rt)), (before, card));
@@ -381,6 +402,125 @@ fn keys_given_to_moving_and_selecting_work_like_the_usual_ones() {
     assert_eq!(focus(&mut rt), "nav-Series");
     press(&mut rt, &[letter("m")]);
     assert_eq!(focus(&mut rt), second);
+}
+
+#[test]
+fn select_and_back_can_trade_keys() {
+    use bloom_config::input::{Action, Binding, Device, InputBindings, Key as Saved, KeyPress};
+    let mut rt = start("home-tv", TV);
+    let bindings = InputBindings::new(rt.state.config.clone());
+    for (action, key) in [(Action::NavSelect, Saved::Escape), (Action::NavBack, Saved::Enter)] { bindings.set(Device::Keyboard, action, &[Binding::Key(KeyPress::from(key))]); }
+    press(&mut rt, &[Key::Down, Key::Down, Key::Escape]);
+    assert!(matches!(rt.state.page, app::Page::Title(_)), "Escape selects");
+    press(&mut rt, &[Key::Enter]);
+    assert_eq!(rt.state.page, app::Page::Home, "Return goes back, though a button has the focus");
+    // A controller's buttons mean what they always did.
+    rt.update(|s, tx| s.pad(GamepadEvent::Triggered { action: Action::NavSelect, repeat: false }, tx));
+    settle(&mut rt);
+    assert!(matches!(rt.state.page, app::Page::Title(_)));
+    rt.update(|s, tx| s.pad(GamepadEvent::Triggered { action: Action::NavBack, repeat: false }, tx));
+    settle(&mut rt);
+    assert_eq!(rt.state.page, app::Page::Home);
+}
+
+fn volume(rt: &mut Runtime<Bloom>, key: rune::PhysicalKeyCode) {
+    rt.physical_input(rune::PhysicalInput::Key { key, mods: Default::default(), pressed: true, repeat: false, text: None, consumed_mods: Default::default() });
+    settle(rt);
+}
+
+#[test]
+fn a_keyboards_volume_keys_work_wherever_the_focus_is() {
+    use rune::PhysicalKeyCode::{AudioVolumeDown, AudioVolumeUp};
+    for (scene, size) in [("player-tv", TV), ("player-hidden-tv", TV), ("player-panel-tv", TV), ("player-desk", DESK)] {
+        let mut rt = start(scene, size);
+        let level = |rt: &Runtime<Bloom>| rt.state.player.as_ref().unwrap().playing.volume;
+        rt.state.player.as_mut().unwrap().playing.volume = 50;
+        for key in [Key::Down, Key::Up, Key::Up] {
+            let before = level(&rt);
+            volume(&mut rt, AudioVolumeUp);
+            let up = level(&rt);
+            volume(&mut rt, AudioVolumeDown);
+            assert!(up > before && level(&rt) == before, "{scene}, on {}: {before}, {up}", focus(&mut rt));
+            press(&mut rt, &[key]);
+        }
+    }
+}
+
+#[test]
+fn a_volume_key_can_be_given_to_something() {
+    use bloom_config::input::{Action, Device, InputBindings};
+    let mut rt = start("settings-tv", TV);
+    (rt.state.settings.section, rt.state.settings.group) = (screens::settings::Section::Input, Some(bloom_config::input::ActionGroup::Playback));
+    rt.update(|s, tx| s.enter_content(tx));
+    settle(&mut rt);
+    go_down_to(&mut rt, "bind-playback.mute");
+    press(&mut rt, &[Key::Enter, Key::Enter]);
+    assert!(rt.state.settings.capture.is_some());
+    volume(&mut rt, rune::PhysicalKeyCode::AudioVolumeMute);
+    assert!(rt.state.settings.capture.is_none());
+    assert_eq!(InputBindings::new(rt.state.config.clone()).for_action(Device::Keyboard, Action::Mute).len(), 1);
+}
+
+#[test]
+fn a_wheel_only_ends_the_screensaver() {
+    let mut rt = start("library-desk", DESK);
+    rt.update(screens::saver::open);
+    settle(&mut rt);
+    rt.wheel_xy(DESK.0 / 2.0, DESK.1 / 2.0, 0.0, -40.0);
+    settle(&mut rt);
+    assert!(rt.state.saver.is_none());
+}
+
+#[test]
+fn a_desk_has_a_list_of_the_chapters() {
+    let mut rt = start("player-desk", DESK);
+    let starts: Vec<f64> = rt.state.player.as_ref().unwrap().playing.chapters.iter().map(|chapter| chapter.start).collect();
+    rt.click("player-chapter-menu");
+    settle(&mut rt);
+    let menu = rt.state.menu.as_ref().expect("a menu");
+    assert_eq!((menu.title.as_str(), menu.items.len()), ("Chapters", starts.len()));
+    let now = menu.items.iter().position(|item| item.checked).expect("the current one is marked");
+    let to = if now + 1 < starts.len() { press(&mut rt, &[Key::Down]); now + 1 } else { now };
+    press(&mut rt, &[Key::Enter]);
+    assert!((position(&rt) - starts[to]).abs() < 1.0);
+    assert!(rt.state.menu.is_none());
+    assert_eq!(start("player-tv", TV).find("player-chapter-menu"), None, "a TV has its row of pictures");
+}
+
+#[test]
+fn homes_featured_titles_can_come_from_some_libraries() {
+    use bloom_config::config::HeroSource;
+    let mut rt = start("settings-tv", TV);
+    rt.state.settings.section = screens::settings::Section::Home;
+    let toggles = |rt: &Runtime<Bloom>| rt.state.rows().iter().flat_map(|row| row.keys.clone()).filter(|key| key.starts_with("hero-library-")).collect::<Vec<_>>();
+    rt.state.config.set_hero_source(HeroSource::Library);
+    rt.update(|s, tx| s.enter_content(tx));
+    settle(&mut rt);
+    let all = toggles(&rt);
+    assert!(all.len() > 1, "{all:?}");
+    go_down_to(&mut rt, &all[0]);
+    press(&mut rt, &[Key::Enter]);
+    let kept: Vec<String> = all[1..].iter().map(|key| key["hero-library-".len()..].to_owned()).collect();
+    assert_eq!(rt.state.config.hero_library_ids(), kept);
+    press(&mut rt, &[Key::Enter]);
+    assert!(rt.state.config.hero_library_ids().is_empty(), "all of them, and new ones too");
+    for key in &all { rt.update(|s, tx| s.focus(key.clone(), tx)); press(&mut rt, &[Key::Enter]); }
+    assert_eq!(rt.state.config.hero_library_ids().len(), 1, "one has to stay");
+}
+
+#[test]
+fn controls_push_subtitles_up_only_while_they_are_there() {
+    let covered = |scene: &str, size: (f32, f32)| { let rt = start(scene, size); screens::player::covered(&rt.state, &rt.state.ui(size).m) };
+    assert_eq!(covered("player-hidden-tv", TV), 0);
+    assert_eq!(covered("player-panel-tv", TV), 0, "the look is judged by the subtitles where they will be");
+    for (scene, size) in [("player-tv", TV), ("player-seek-tv", TV), ("player-desk", DESK)] {
+        let percent = covered(scene, size);
+        assert!((5..=70).contains(&percent), "{scene}: {percent}");
+        let mut rt = start(scene, size);
+        let line = rt.find("player-seek").expect("the seek bar").1;
+        assert!(line > size.1 * (100 - percent) as f32 / 100.0, "{scene}: subtitles end above the bar at {line}");
+        settle(&mut rt);
+    }
 }
 
 #[test]

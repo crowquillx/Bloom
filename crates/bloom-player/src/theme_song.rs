@@ -259,7 +259,9 @@ pub struct MpvThemeAudio {
     events: Signal<ThemeAudioEvent>,
     /// The downloaded song; mpv reads it while it plays.
     file: Mutex<Option<tempfile::NamedTempFile>>,
-    _backend_events: Subscription,
+    /// The output it plays on.
+    device: Arc<Mutex<String>>,
+    _subscriptions: [Subscription; 2],
 }
 
 impl MpvThemeAudio {
@@ -272,7 +274,18 @@ impl MpvThemeAudio {
             BackendEvent::PlaybackEnded { reason: EndFileReason::Error, .. } | BackendEvent::Error { .. } => sender.emit(ThemeAudioEvent::Stopped),
             _ => {}
         });
-        Self { backend, executable, output, events, file: Mutex::default(), _backend_events: subscription }
+        let device = Arc::new(Mutex::new(String::new()));
+        // Its output changes with the player's. The output holds this, so it must not be held in turn.
+        let (player, known, place) = (backend.clone(), Arc::downgrade(&output), device.clone());
+        let output_events = output.events().subscribe(move |_| {
+            let Some(output) = known.upgrade().filter(|_| player.is_running()) else { return };
+            let now = output.device_resolution().device;
+            let mut device = place.lock().unwrap();
+            if *device == now { return; }
+            player.send(vec![json!("set_property"), json!("audio-device"), json!(now)]);
+            *device = now;
+        });
+        Self { backend, executable, output, events, file: Mutex::default(), device, _subscriptions: [subscription, output_events] }
     }
 }
 
@@ -299,6 +312,8 @@ impl ThemeAudio for MpvThemeAudio {
                 path
             }
         };
+        let device = self.output.device_resolution().device;
+        self.device.lock().unwrap().clone_from(&device);
         let args = vec![
             "--no-config".into(),
             "--no-video".into(),
@@ -307,7 +322,7 @@ impl ThemeAudio for MpvThemeAudio {
             "--idle=no".into(),
             format!("--volume={}", mpv_volume(volume)),
             format!("--loop-file={}", if repeat { "inf" } else { "no" }),
-            format!("--audio-device={}", self.output.device_resolution().device),
+            format!("--audio-device={device}"),
         ];
         self.backend.start(Launch { executable: self.executable.clone(), args, url });
     }

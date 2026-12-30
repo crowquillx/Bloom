@@ -20,6 +20,7 @@ use bloom_profiles::{CombinedLibrary, SourceState};
 use bloom_services::library::{HomeRequest, ItemPage, ItemQuery, Library, TitleMatches};
 use bloom_services::ServiceError;
 use rune::Tx;
+use std::collections::VecDeque;
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
@@ -535,7 +536,11 @@ pub fn title(s: &mut Bloom, at: Id<Title>) {
                 Err(error) => answer.send(move |s, tx| s.failed(page, &error, tx)),
             });
             scope.spawn(|| if let Ok(items) = library.similar(id, 20) { answer.send(move |s, _| { let list = s.library.put_all(&items); s.library.details.entry(at).or_default().similar = list; }); });
-            scope.spawn(|| if let Ok(extras) = library.extras(id) && extras.complete && !extras.items.is_empty() { answer.send(move |s, _| s.library.details.entry(at).or_default().extras = extras.items.iter().map(convert::extra).collect()); });
+            scope.spawn(|| if let Ok(extras) = library.extras(id) && !extras.items.is_empty() { answer.send(move |s, _| {
+                let detail = s.library.details.entry(at).or_default();
+                // A part of them is better than none, but not than what was there.
+                if extras.complete || detail.extras.is_empty() { detail.extras = extras.items.iter().map(convert::extra).collect(); }
+            }); });
             scope.spawn(|| if let Ok(found) = library.collections_of(id) { answer.send(move |s, _| { let list = found.iter().map(|one| s.library.put_collection(one)).collect(); s.library.details.entry(at).or_default().collections = list; }); });
             if !series { scope.spawn(|| if let Ok(chapters) = library.chapters(id) { answer.send(move |s, _| s.library.details.entry(at).or_default().media.chapters = chapters.iter().map(convert::chapter).collect()); }); return; }
             scope.spawn(|| if let Ok(Some(next)) = library.next_airing(id) { answer.send(move |s, _| s.library.details.entry(at).or_default().airs = convert::airs(&next)); });
@@ -779,6 +784,9 @@ pub fn search(s: &mut Bloom, term: String) {
 // The calendar and the account
 
 fn upcoming(s: &mut Bloom) {
+    // The choice from before a switch to another account and back.
+    if s.calendar_day.is_none() && let Some(&chosen) = s.upcoming_choices.get(&s.workspace.active_connection_id) { s.upcoming = chosen; }
+    s.calendar_day = Some(library::today());
     let filter = s.upcoming.id();
     // The days of the same choice stay until the answer comes.
     if s.calendar_of != filter { s.library.calendar.clear(); }
@@ -790,38 +798,92 @@ fn upcoming(s: &mut Bloom) {
     });
 }
 
+/// How many entries of a library's history are read at once, and how many the page gets.
+const HISTORY: i32 = 40;
+
+/// One library's history: what was read of it and is not shown yet, and whether there is more.
+#[derive(Clone, Default)]
+pub struct Source { library: String, read: i32, more: bool, items: VecDeque<MediaItem> }
+
+impl Source {
+    fn refill(&mut self, read: impl Fn(&str, i32) -> Result<ItemPage>) -> Result<()> {
+        while self.items.is_empty() && self.more {
+            let page = read(&self.library, self.read)?;
+            (self.read, self.more) = (self.read + HISTORY, page.has_more);
+            self.items.extend(page.items);
+        }
+        Ok(())
+    }
+}
+
+/// The next entries of several histories, newest first. None is taken before every library was asked
+/// what it has, so a later part never holds anything newer than an earlier one.
+fn merged_history(sources: &mut [Source], read: impl Fn(&str, i32) -> Result<ItemPage>) -> Result<Vec<MediaItem>> {
+    let mut merged = Vec::new();
+    while merged.len() < HISTORY as usize {
+        for source in sources.iter_mut() { source.refill(&read)?; }
+        let when = |source: &Source| source.items.front().map(|item| item.user_state.last_played_at.clone());
+        let Some(newest) = sources.iter_mut().rev().filter(|source| !source.items.is_empty()).max_by_key(|source| when(source)) else { break };
+        merged.extend(newest.items.pop_front());
+    }
+    Ok(merged)
+}
+
+/// A part of the history, and where the next begins.
+struct Watched { items: Vec<MediaItem>, more: bool, cursor: String, read: i32, sources: Vec<Source>, removable: bool, missing: Vec<String> }
+
 /// Adds older entries to the ones already shown, or starts again.
 pub fn history(s: &mut Bloom, more: bool) {
     if s.live.is_none() { return; }
     if !more { s.history = account::History::default(); }
-    let (from, cursor) = (s.history.read, s.history.cursor.clone());
+    let (mut from, mut cursor, mut sources) = (s.history.read, s.history.cursor.clone(), s.history.sources.clone());
     let work = move |reader: &Reader| {
         let library = reader.library.active()?;
         let removable = library.supports(ProviderCapability::WatchHistoryRemoval);
-        // Jellyfin keeps one history for each library.
         if library.history_is_by_library() {
-            let mut all = Vec::new();
-            let mut older = false;
-            for view in reader.workspace.spaces().visible_libraries(library.libraries()?) {
-                let read = library.watch_history(view.library_id(), from, "", 40)?;
-                older |= read.has_more;
-                all.extend(read.items);
+            let read = |id: &str, from: i32| library.watch_history(id, from, "", HISTORY);
+            let mut missing = Vec::new();
+            if !more {
+                let views = reader.workspace.spaces().visible_libraries(library.libraries()?);
+                let begun = bloom_rt::parallel::each(&views, 4, |view| {
+                    let mut source = Source { library: view.library_id().to_owned(), more: true, ..Source::default() };
+                    source.refill(read).map(|()| source)
+                });
+                let mut failure = None;
+                for (view, source) in views.iter().zip(begun) {
+                    match source {
+                        Ok(source) => sources.push(source),
+                        Err(ServiceError::SessionChanged) => return Err(ServiceError::SessionChanged),
+                        Err(error) => { missing.push(view.name.clone()); failure = Some(error); }
+                    }
+                }
+                // One library that fails is no reason to show nothing of the others.
+                if sources.is_empty() && let Some(error) = failure { return Err(error); }
             }
-            all.sort_by(|a, b| b.user_state.last_played_at.cmp(&a.user_state.last_played_at));
-            return Ok((all, older, String::new(), 40, removable));
+            let items = merged_history(&mut sources, read)?;
+            let more = sources.iter().any(|source| source.more || !source.items.is_empty());
+            return Ok(Watched { items, more, cursor, read: from, sources, removable, missing });
         }
-        let read = library.watch_history("", from, &cursor, 60)?;
-        Ok((read.items, read.has_more, read.next_cursor, 60, removable))
+        // A part may hold nothing that Bloom shows.
+        let mut tries = 0;
+        loop {
+            let page = library.watch_history("", from, &cursor, 60)?;
+            tries += 1;
+            (from, cursor) = (from + 60, page.next_cursor);
+            if page.has_more && tries < 5 && !page.items.iter().any(convert::is_shown) { continue; }
+            return Ok(Watched { items: page.items, more: page.has_more, cursor, read: from, sources, removable, missing: Vec::new() });
+        }
     };
-    let show = move |s: &mut Bloom, (items, older, cursor, step, removable): (Vec<MediaItem>, bool, String, i32, bool)| {
-        let new: Vec<account::Watched> = items.iter().filter(|item| convert::is_shown(item)).map(|item| {
+    let show = move |s: &mut Bloom, tx: &mut Tx, read: Watched| {
+        let new: Vec<account::Watched> = read.items.iter().filter(|item| convert::is_shown(item)).map(|item| {
             let title = s.library.put(item);
             account::Watched { title, episode: s.library.titles[title].episode.clone() }
         }).collect();
         s.history.items.extend(new);
-        (s.history.more, s.history.cursor, s.history.read, s.history.removable) = (older, cursor, from + step, removable);
+        (s.history.more, s.history.cursor, s.history.read, s.history.sources, s.history.removable) = (read.more, read.cursor, read.read, read.sources, read.removable);
+        if !read.missing.is_empty() { s.toast(&format!("Couldn't read the history of {}", read.missing.join(", ")), tx); }
     };
-    if !more { return s.read(Page::History, work, move |s, _, read| show(s, read)); }
+    if !more { return s.read(Page::History, work, show); }
     (s.history.reading_on, s.history.stuck) = (true, false);
     // In the page's own slot, so that reading it afresh drops this.
     s.ask("History", work, move |s, tx, result| {
@@ -829,7 +891,7 @@ pub fn history(s: &mut Bloom, more: bool) {
         // From the button to the first of the new ones.
         let (asked, first) = (s.focused == "history-more", s.history.items.len());
         match result {
-            Ok(read) => { show(s, read); if asked { if first < s.history.items.len() { s.focus(Key::History(first).to_string(), tx); } else { s.enter_page(tx); } } }
+            Ok(read) => { show(s, tx, read); if asked { if first < s.history.items.len() { s.focus(Key::History(first).to_string(), tx); } else { s.enter_page(tx); } } }
             Err(ServiceError::SessionChanged) => {}
             Err(error) => { s.history.stuck = true; s.toast(&format!("Couldn't load older ones. {}", error.user_message()), tx); }
         }
@@ -859,15 +921,41 @@ fn taste(s: &mut Bloom) {
 /// Lists that go on where their end comes into view.
 fn go_on(s: &mut Bloom) {
     if s.page == Page::History && s.history.near_end.take() && s.history.more && !s.history.reading_on && !s.history.stuck { history(s, true); }
-    if s.page == Page::Taste && s.taste.near_end.take() && !s.taste.reading_on && let Some(cursor) = s.taste.more.clone() {
-        s.taste.reading_on = true;
-        s.ask("Taste", move |reader| taste_page(reader, cursor), |s, _, result| {
-            s.taste.reading_on = false;
-            // What is there is enough to pick from.
-            let Ok((items, more)) = result else { s.taste.more = None; return };
-            for title in s.library.put_all(&items) { if !s.taste.items.contains(&title) { s.taste.items.push(title); } }
-            s.taste.more = more;
-        });
+    if s.page == Page::Taste && s.taste.near_end.take() && !s.taste.stuck { more_to_pick(s); }
+}
+
+pub fn more_to_pick(s: &mut Bloom) {
+    let Some(cursor) = s.taste.more.clone().filter(|_| !s.taste.reading_on) else { return };
+    s.taste.reading_on = true;
+    s.ask("Taste", move |reader| taste_page(reader, cursor), |s, tx, result| {
+        s.taste.reading_on = false;
+        let (asked, first) = (s.focused == "taste-more", s.taste.items.len());
+        match result {
+            Ok((items, more)) => {
+                for title in s.library.put_all(&items) { if !s.taste.items.contains(&title) { s.taste.items.push(title); } }
+                (s.taste.more, s.taste.stuck) = (more, false);
+                // The button is gone.
+                if asked { if first < s.taste.items.len() { s.focus(account::taste_key(first), tx); } else { s.enter_page(tx); } }
+            }
+            Err(ServiceError::SessionChanged) => {}
+            Err(error) => { s.taste.stuck = true; s.toast(&format!("Couldn't load more. {}", error.user_message()), tx); }
+        }
+    });
+}
+
+/// What has to be read again because time went by.
+pub fn keep_up(s: &mut Bloom, tx: &mut Tx) {
+    if let Some(due) = s.picks_due {
+        if s.clock < due { tx.wake_at(due); } else {
+            (s.picks_due, s.old_picks) = (None, true);
+            if s.page == Page::Home { home(s); } else { s.stale.insert(Page::Home); }
+        }
+    }
+    if s.page == Page::Upcoming && s.live.is_some() && let Some(day) = s.calendar_day {
+        let now = jiff::Zoned::now();
+        // The list starts with today, so a new day is another list.
+        if now.date() != day { if s.focused == "page-retry" { s.try_again(tx); } else { upcoming(s); } }
+        if let Ok(midnight) = now.tomorrow().and_then(|next| next.start_of_day()) { tx.wake_at(s.clock + now.duration_until(&midnight).as_secs_f64().max(0.0) + 1.0); }
     }
 }
 

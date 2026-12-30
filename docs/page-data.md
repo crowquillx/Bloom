@@ -200,7 +200,8 @@ needs the TMDb plugin's option to create unaired episodes. So Bloom first asks w
 airing, and offers the page only then.
 
 Every page and the "next airing" line share one read, kept for 12 minutes. A failed refresh keeps
-the days on screen.
+the days on screen. The page is read again when a new day begins. The choice is remembered for each
+connection until Bloom closes.
 
 ## Watch history
 
@@ -209,7 +210,9 @@ The history is the signed-in account's, one card for each entry, and is not merg
 - **Silo** keeps a real history, read 60 entries at a time. An entry can be removed. That also marks
   the title unwatched and forgets its position, and it cannot be undone, so Bloom asks first.
 - **Jellyfin** knows only when each title was last played. Bloom reads each visible library, 40
-  titles at a time, and sorts each round by date.
+  titles at a time, and merges them by date (`merged_history`): it takes the newest of what each
+  library has next, so a later part never holds anything newer than an earlier one. A library that
+  cannot be read is left out and named in a message; only if all fail does the page.
 
 More is read as the end comes into view. After a failure, or a part without anything to show, **Look
 further back** continues.
@@ -234,7 +237,10 @@ the viewer's own delay for it is set to zero, as it would otherwise be applied t
 A Silo profile without any favorites can pick at least 3 titles it likes, so that Silo's
 recommendations have something to start from. Home invites to it once for each connection and
 profile until it is done or put off. Merged spaces do not ask, as the taste is one profile's. The
-page is also in the settings.
+page is also in the settings. Once the picks are sent, Home's recommendations are read again, and
+once more after 18 seconds, as Silo takes a while to work them out.
+
+The rest of the list is read as its end comes near. After a failure **Load more** asks again.
 
 Titles that are favorites already count towards the 3 and stay picked: unpicking them would not
 remove the favorite.

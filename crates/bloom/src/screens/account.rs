@@ -31,6 +31,8 @@ pub struct History {
     pub items: Vec<Watched>,
     /// The server has older ones, from this place on.
     pub more: bool, pub cursor: String, pub read: i32,
+    /// Where each library's own history goes on, where the server keeps one for each.
+    pub sources: Vec<pages::Source>,
     pub reading_on: bool,
     /// Older ones could not be read, so there is a button to ask again.
     pub stuck: bool,
@@ -59,6 +61,8 @@ pub struct Taste {
     pub items: Vec<Id<Title>>, pub picked: HashSet<Id<Title>>,
     /// Where the server's list goes on.
     pub more: Option<String>, pub reading_on: bool, pub near_end: Cell<bool>,
+    /// The rest could not be read, so there is a button to ask again.
+    pub stuck: bool,
     /// Opened from Settings rather than Home's invitation.
     pub from_settings: bool,
 }
@@ -135,8 +139,12 @@ pub fn history_view(app: &Bloom, u: &Ui) -> El {
         let subtitle = if watched.episode.is_empty() { app.library.titles[watched.title].years.clone() } else { watched.episode.clone() };
         card_with(app, u, history_key(at), watched.title, false, Some(width), Some(subtitle))
     });
-    let body = col().absolute(0.0, 0.0).w_full().h_full().child(el().w_full().grow(1.0).min_h(0.0).child(grid)).children(more.map(|more| row().w_full().justify_center().pt(u.m.space_s).pb(u.m.page_bottom).child(more)));
-    page::plain(u, focused.map(|t| (t.id.tag(), &t.backdrop)), header, body)
+    page::plain(u, focused.map(|t| (t.id.tag(), &t.backdrop)), header, with_more(u, grid, more))
+}
+
+/// A list with a button for the rest of it below.
+fn with_more(u: &Ui, grid: El, more: Option<El>) -> El {
+    col().absolute(0.0, 0.0).w_full().h_full().child(el().w_full().grow(1.0).min_h(0.0).child(grid)).children(more.map(|more| row().w_full().justify_center().pt(u.m.space_s).pb(u.m.page_bottom).child(more)))
 }
 
 // Devices
@@ -208,10 +216,11 @@ pub fn device_view(app: &Bloom, u: &Ui) -> El {
 /// Said when Home's invitation is put off.
 pub const LATER: &str = "You can pick titles later in Settings, under About";
 
-fn taste_key(at: usize) -> String { format!("taste-{at}") }
+pub fn taste_key(at: usize) -> String { format!("taste-{at}") }
 
 pub fn taste_rows(app: &Bloom, u: &Ui) -> Vec<Row> {
     vec![Row::new("taste-tools", ["taste-done", "taste-skip"].map(String::from)), Row::grid("taste", (0..app.taste.items.len()).map(taste_key), u.m.grid_columns)]
+        .into_iter().chain(app.taste.stuck.then(|| Row::new("taste-more-row", ["taste-more".to_owned()]))).collect()
 }
 
 fn taste_done(s: &mut Bloom, tx: &mut Tx) {
@@ -256,5 +265,6 @@ pub fn taste_view(app: &Bloom, u: &Ui) -> El {
         (card.art, card.focused, card.width, card.picked) = (crate::library::pixels(&t.poster), app.focused == key, width, Some(on));
         card.build(u, move |s: &mut Bloom, _| if !liked && !s.taste.picked.remove(&title) && s.taste.picked.len() < MOST_PICKS { s.taste.picked.insert(title); }, move |s: &mut Bloom, on, _| s.on_focus(&key, on), None).checked(on)
     });
-    page::plain(u, None, header, grid)
+    let more = app.taste.stuck.then(|| Button::new("taste-more", "Load more").build(u, |s: &mut Bloom, _: &mut Tx| pages::more_to_pick(s)).on_focus_change(watch("taste-more")));
+    page::plain(u, None, header, with_more(u, grid, more))
 }

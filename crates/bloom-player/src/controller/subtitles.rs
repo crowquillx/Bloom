@@ -48,6 +48,8 @@ pub(crate) struct Subtitles {
     /// The options below the viewer's own look.
     pub appearance_base: Vec<String>,
     pub applied_appearance: Vec<MpvProperty>,
+    /// What covers the picture from below, in percent of its height.
+    pub lift: i32,
 }
 
 #[derive(Clone, Copy)]
@@ -516,9 +518,14 @@ impl Controller {
 
     pub fn apply_subtitle_appearance(&mut self) {
         if !self.mpv.is_running() { return; }
-        let wanted = subtitle_style::mpv_properties(&self.config.subtitle_appearance(), &self.subtitles.appearance_base);
+        let wanted = subtitle_style::lifted(subtitle_style::mpv_properties(&self.config.subtitle_appearance(), &self.subtitles.appearance_base), self.subtitles.lift);
         for (name, value) in subtitle_style::changed_properties(&self.subtitles.applied_appearance, &wanted) { self.mpv.set(name, value); }
         self.subtitles.applied_appearance = wanted;
+    }
+
+    pub fn lift_subtitles(&mut self, percent: i32) {
+        self.subtitles.lift = percent;
+        self.apply_subtitle_appearance();
     }
 
     pub fn adjust_subtitle_size(&mut self, steps: i32) {

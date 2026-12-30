@@ -135,6 +135,12 @@ impl Controller {
         self.subtitles.appearance_base = args.clone();
         self.subtitles.applied_appearance = subtitle_style::mpv_properties(&appearance, &args);
         args.extend(subtitle_style::mpv_arguments(&appearance));
+        // The controls may be up already. That is applied like any other change of the look.
+        if self.subtitles.lift > 0 {
+            let lifted = subtitle_style::lifted(self.subtitles.applied_appearance.clone(), self.subtitles.lift);
+            args.extend(subtitle_style::changed_properties(&self.subtitles.applied_appearance, &lifted).into_iter().map(|(name, value)| format!("--{name}={value}")));
+            self.subtitles.applied_appearance = lifted;
+        }
 
         let reads_ahead = self.uses_remote_mount_buffering();
         if let Some(play) = &mut self.play { play.waits_for_initial_cache = reads_ahead; }

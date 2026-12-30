@@ -110,6 +110,8 @@ real output. Each check takes at most one step (`next_fallback`):
 Steps 2 and 3 show a message. The next playback tries everything again. So does choosing the same
 device again. When mpv's device list changes, exclusive mode gets another chance.
 
+The log has a line for each plan, for what mpv opened when that changes, and for every step above.
+
 Changes to the devices are collected for half a second. The output is opened again if the list
 changed, or if the plan or the system's default device did. A jump in the clock counts as sleep,
 after which nothing is assumed about the outputs. While Bloom holds a device exclusively, the driver

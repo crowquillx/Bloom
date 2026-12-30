@@ -3,7 +3,7 @@ use bloom_models::{
     SubtitleShadow,
 };
 use bloom_policy::subtitle_style::{
-    MpvProperty, changed_properties, mpv_arguments, mpv_properties, preview_properties,
+    MpvProperty, changed_properties, lifted, mpv_arguments, mpv_properties, preview_properties,
 };
 
 fn with(change: impl FnOnce(&mut SubtitleAppearance)) -> SubtitleAppearance {
@@ -210,4 +210,13 @@ fn preview_follows_the_profile() {
         &preview_properties(&with(|a| a.outline = SubtitleOutline::Thin), &[]),
         &[("sub-font-size", "38"), ("sub-border-size", "1.2")],
     );
+}
+
+#[test]
+fn lifting_never_lowers_subtitles() {
+    let place = |own: i32, covered: i32| {
+        let properties = lifted(mpv_properties(&with(|a| a.position_percent = own), &[]), covered);
+        properties.into_iter().find(|(name, _)| *name == "sub-pos").unwrap().1
+    };
+    assert_eq!([place(0, 0), place(0, 25), place(15, 25), place(30, 25)], ["100", "75", "75", "70"]);
 }

@@ -144,7 +144,8 @@ fn badge_glyph(icon: &str) -> Option<&'static str> {
 /// `room` is the widest it may be: long studio and edition names are cut there.
 fn chosen_badge(u: &Ui, badge: &PosterBadge, room: f32) -> El {
     let (c, m) = (&u.c, &u.m);
-    let size = (m.caption * 0.82).round();
+    // On a TV the caption is as small as anything may be.
+    let size = if m.is_desktop() { (m.caption * 0.82).round() } else { m.caption };
     // A mark already names its source.
     let logo = badge.rating_source.zip(badge.score.as_ref()).and_then(|(source, score)| super::score::Score::new(source, score.clone(), number(score)).logo((size * 1.1).round()));
     let text = match &badge.score { Some(score) if logo.is_some() => score, _ => &badge.text };

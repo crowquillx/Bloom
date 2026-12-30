@@ -64,6 +64,7 @@ In a merged space each card follows its own connection's layout.
 `crates/bloom/src/ui/card.rs` draws them. Bloom's own marks come first: badges in the top left stand
 below the source's name, those in the top right below the watched mark, and those at the bottom
 above the progress bar. A badge takes at most half the width of the card; longer text is cut off.
+Its text is smaller than a caption on a desk, and as large as one on a TV.
 
 ## Setting
 

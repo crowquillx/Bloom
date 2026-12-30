@@ -118,7 +118,6 @@ pub struct Live {
     /// Counts the accounts that were on screen, one after the other.
     visit: u64,
     updates: bloom_updates::Updates,
-    looks: SubtitleAppearanceSync,
     trimmer: PlaybackTrimmer,
     /// The version of what is known about updates that is on screen.
     known_update: u64,
@@ -166,7 +165,9 @@ impl Live {
         post.send(crate::screens::settings::tell_unsaved);
         let updates = updates::start(config, transport(), &post);
         let requests = requests::start(config, &auth, transport(), &post);
-        Self { world, looks, trimmer, updates, known_update: u64::MAX, reader: Reader { auth, library, playback, workspace, merged, requests, stored: stored::Stored::open(config) }, discovery, badges, shown: (u64::MAX, u64::MAX), space: String::new(), signing: Default::default(), typing: Generation::default(), post, inbox, workers: Executor::new("bloom-read", 8), tickets: HashMap::new(), asked: 0, engine: None, written: 0, writing: HashMap::new(), visit: 0 }
+        let reader = Reader { auth, library, playback, workspace, merged, requests, stored: stored::Stored::open(config) };
+        engine::at_quit(&reader, looks, updates.clone(), config);
+        Self { world, trimmer, updates, known_update: u64::MAX, reader, discovery, badges, shown: (u64::MAX, u64::MAX), space: String::new(), signing: Default::default(), typing: Generation::default(), post, inbox, workers: Executor::new("bloom-read", 8), tickets: HashMap::new(), asked: 0, engine: None, written: 0, writing: HashMap::new(), visit: 0 }
     }
 
     fn is_busy(&self) -> bool { self.post.busy.load(Ordering::Acquire) > 0 }
@@ -182,6 +183,7 @@ pub fn is_settled(s: &Bloom) -> bool { s.live.as_ref().is_none_or(|live| !live.i
 /// Applies what the workers answered.
 pub fn poll(s: &mut Bloom, tx: &mut Tx) -> bool {
     pages::poll(s);
+    pages::keep_up(s, tx);
     let Some(live) = &s.live else { return crate::demo::poll(s, tx) };
     let jobs: Vec<Job> = live.inbox.try_iter().collect();
     let answered = !jobs.is_empty();

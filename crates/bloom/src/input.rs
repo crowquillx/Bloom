@@ -1,7 +1,8 @@
 //! Between the window's keys and the ones Bloom saves in its key bindings.
 
 use bloom_config::input::{InputBindings, InputContext, Key as Saved, KeyPress, Modifiers};
-use rune::{Key, KeyEvent};
+use crate::app::Bloom;
+use rune::{El, Key, KeyEvent, PhysicalInput, PhysicalKeyCode, Tx};
 
 /// `None` for a lone modifier and for keys that cannot be bound.
 pub fn from_window(ev: &KeyEvent) -> Option<KeyPress> {
@@ -41,6 +42,21 @@ const PAIRS: &[(Key, Saved)] = &[
     (Key::Left, Saved::Left), (Key::Right, Saved::Right), (Key::Up, Saved::Up), (Key::Down, Saved::Down), (Key::Home, Saved::Home), (Key::End, Saved::End),
     (Key::PageUp, Saved::PageUp), (Key::PageDown, Saved::PageDown), (Key::ContextMenu, Saved::Menu),
 ];
+
+/// The window has no key for the volume, only the place on the keyboard, and tells it to nothing but
+/// the element that has the focus. So whatever can have it while these keys mean something needs this.
+pub fn hears_volume_keys(e: El) -> El {
+    e.on_physical_input(|s: &mut Bloom, event: &PhysicalInput, tx: &mut Tx| {
+        let PhysicalInput::Key { key, mods, pressed: true, repeat, .. } = event else { return false };
+        let key = match key {
+            PhysicalKeyCode::AudioVolumeUp => Saved::VolumeUp,
+            PhysicalKeyCode::AudioVolumeDown => Saved::VolumeDown,
+            PhysicalKeyCode::AudioVolumeMute => Saved::VolumeMute,
+            _ => return false,
+        };
+        s.volume_key(KeyPress::new(key, Modifiers { ctrl: mods.ctrl || mods.cmd, alt: mods.alt, shift: mods.shift, meta: mods.logo }), *repeat, tx)
+    })
+}
 
 #[cfg(test)]
 mod tests {

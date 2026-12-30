@@ -19,8 +19,10 @@ Settings › Home › What to feature:
 Duplicates and the types hidden in Settings are left out. Titles without a backdrop only appear when
 none has one, because the stage is a picture. If nothing is left, Home starts with its shelves.
 
-`ui.hero_banner.library_ids` limits the picks from the libraries to some libraries. There is no
-setting for it on screen; it has to be written into the configuration file.
+The picks from the libraries can be limited to some of them (`ui.hero_banner.library_ids`, empty for
+all). Settings › Home has a switch for each library of the open account while the source is Library
+or A mix and there is more than one. At least one stays on. With all on nothing is saved, so that a
+new library takes part.
 
 ## Settings
 

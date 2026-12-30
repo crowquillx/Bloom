@@ -223,6 +223,10 @@ to mpv in `crates/bloom-policy/src/subtitle_style.rs`:
 | Raise | `sub-pos` |
 | Apply to styled subtitles | `sub-ass-override=force` |
 
+While the controls cover the lower part of an embedded picture, `sub-pos` is raised far enough to
+clear them, never lowered, and put back when they go. With the settings panel open on a TV subtitles
+stay where they will be, as that is where their look is chosen.
+
 Restyling styled subtitles is off by default, because it also changes signs and typesetting. The
 ArtCNN and nnedi3 profiles set `sub-ass-override=no`; mpv then moves and scales no image subtitles
 either.
@@ -264,7 +268,8 @@ steps are in `crates/bloom/src/live/retiming.rs`.
 
 On a TV the controls stay away until a button is pressed. Left and Right seek 10 seconds at once,
 Confirm pauses. Up or Down bring the controls up; they go after 3.5 seconds, or 1.8 for the seek bar
-alone, and stay while paused. Back closes one thing at a time (search, panel, Skip offer, controls)
+alone, and stay while paused. A TV shows the chapters as a row of pictures, a desk as a list behind a
+button. The previous chapter is the start of this one, unless that was less than 3 seconds ago. Back closes one thing at a time (search, panel, Skip offer, controls)
 and then leaves. On a desk the controls come with the mouse. The page is specified in
 [DESIGN.md](rewrite/DESIGN.md).
 
@@ -361,7 +366,9 @@ nothing restores the display: doing so at the next start could undo what the use
 
 Interface sounds and the theme on a series page have mpv players of their own without a picture
 (`UiSounds`, `MpvThemeAudio`). Each new sound goes to the chosen [output
-device](audio.md#output-device-selection). A video silences the theme.
+device](audio.md#output-device-selection), and a theme that plays moves along when another is
+chosen. A video silences the theme. Interface sounds stop for good, until Bloom starts again, when
+mpv does not start or has broken off three times.
 
 ## Troubleshooting
 

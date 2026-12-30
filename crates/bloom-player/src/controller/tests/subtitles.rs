@@ -477,3 +477,15 @@ fn a_download_saved_again_reloads_in_place() {
     assert_eq!((rig.sub_removes(), rig.subtitle()), (vec![json!(["sub-remove", 12])], Some(5)));
     assert_eq!(outcomes(&rig), [PlayerEvent::DownloadedSubtitleLoaded { index: 5 }]);
 }
+
+#[test]
+fn subtitles_make_room_for_the_controls() {
+    let mut rig = Rig::new();
+    rig.act(|player| player.lift_subtitles(20));
+    rig.watch(movie_request("movie-1"));
+    assert!(rig.mpv.has_arg("--sub-pos=80"), "the controls were up before mpv was");
+    rig.act(|player| player.lift_subtitles(0));
+    assert!(rig.mpv.was_set("sub-pos", json!("100")));
+    rig.act(|player| player.lift_subtitles(35));
+    assert!(rig.mpv.was_set("sub-pos", json!("65")));
+}

@@ -87,8 +87,31 @@ fn chapters_can_be_jumped_to() {
     rig.at(41.0);
     let state = rig.state();
     assert_eq!((state.chapters.len(), state.chapters[1].name.as_str(), state.chapter_index), (3, "Middle", Some(1)));
-    rig.act(|player| { player.seek_to_chapter(2); player.seek_to_chapter(9); player.next_chapter(); player.previous_chapter(); });
+    rig.act(|player| { player.seek_to_chapter(2); player.seek_to_chapter(9); });
     assert_eq!(seeks(&rig), [80.0]);
+}
+
+#[test]
+fn next_and_previous_go_through_the_chapters_on_screen() {
+    let mut rig = Rig::new();
+    let chapter = |start_ms| Chapter { start_ms, ..Chapter::default() };
+    rig.server.edit(|library| library.chapters = vec![chapter(0), chapter(40_000), chapter(80_000)]);
+    rig.watch(movie_request("movie-1"));
+    rig.at(20.0);
+    rig.act(|player| { player.next_chapter(); player.next_chapter(); player.next_chapter(); });
+    assert_eq!(seeks(&rig), [40.0, 80.0], "there is none after the last");
+    rig.at(80.0);
+    rig.at(95.0);
+    rig.act(|player| { player.previous_chapter(); player.previous_chapter(); });
+    assert_eq!(seeks(&rig)[2..], [80.0, 40.0], "to the start of this one, then to the one before");
+    assert!(rig.mpv.named("add").is_empty(), "a stream the server makes has no chapters");
+}
+
+#[test]
+fn chapters_only_mpv_knows_are_left_to_it() {
+    let mut rig = Rig::new();
+    rig.watch(movie_request("movie-1"));
+    rig.act(|player| { player.next_chapter(); player.previous_chapter(); });
     assert_eq!(rig.mpv.named("add"), [json!(["add", "chapter", "1"]), json!(["add", "chapter", "-1"])]);
 }
 
