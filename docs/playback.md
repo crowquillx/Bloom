@@ -70,6 +70,8 @@ reports.
 The child window covers whatever Bloom's own window draws there, so the controls and any other
 overlay need a transparent top-level window above it. Showing or hiding them must not resize or move
 the video. The child window follows Bloom's once moving or resizing settles.
+If the controls window fails to open, Bloom stops playback, returns to the previous page and
+shows an error. Starting playback again tries to open a new controls window.
 
 The mpv profile chooses how to render: `auto` leaves it to mpv, `d3d11` or `vulkan` fixes it. 10-bit
 output (`d3d11-output-format=rgb10_a2`) works with `d3d11` only. Of the commands Bloom sends, only a

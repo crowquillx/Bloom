@@ -51,6 +51,7 @@ Nothing here was tried on Windows, with a real controller, on a TV, or against a
 | `ActiveSessionsScreen` | Devices, sign out one or the others | `screens/account.rs` | T S |
 | `SettingsScreen` | Every section; subtitle preview, mpv profiles, bindings, controllers, logs | `screens/settings.rs` | T S |
 | | Settings that cannot be saved: told once, and a notice on the page while it lasts | `screens/settings.rs` | T |
+| | Controls window fails to open, returns to the previous page and restores controller navigation | `live/controls.rs` | T, simulated failure in the headless UI |
 | `EmbeddedPlaybackOverlay` | Timeline, previews, chapters, tracks, delays, subtitle search and timing, volume, sleep timer, skip offers, statistics | `screens/player.rs`, `live/engine.rs` | T S, embedded on Linux and through mpv's own window |
 | `PosterBadgeOverlay` | The Silo profile's badges | `ui/card.rs` | T R |
 
