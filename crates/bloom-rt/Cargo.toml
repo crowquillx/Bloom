@@ -1,0 +1,6 @@
+[package]
+name = "bloom-rt"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Threads, timers, observable state and signals shared by every Bloom crate"

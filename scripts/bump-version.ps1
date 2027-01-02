@@ -3,8 +3,9 @@
     Bumps the Bloom project version across all relevant files.
 
 .DESCRIPTION
-    Updates the shared VERSION file. CMake, the Nix package, PKGBUILD's
-    pkgver(), and the CI installer build (makensis /DVERSION=...) read it.
+    Updates the shared VERSION file, which PKGBUILD's pkgver() and the CI
+    installer build (makensis /DVERSION=...) read, and the version of the Rust
+    workspace in Cargo.toml and Cargo.lock.
     Optionally commits and creates an annotated tag.
 
 .PARAMETER Version
@@ -34,6 +35,17 @@ Write-Host "Bumping version to $Version" -ForegroundColor Cyan
 $versionPath = Join-Path $repoRoot 'VERSION'
 Set-Content $versionPath "$Version`n" -NoNewline
 Write-Host "  Updated VERSION" -ForegroundColor Green
+
+# --- Cargo.toml and Cargo.lock ---
+# The program's own version. Every Bloom crate inherits it.
+$cargoToml = Join-Path $repoRoot 'Cargo.toml'
+$text = [IO.File]::ReadAllText($cargoToml)
+$bumped = [regex]::new('(?m)(?<=^\[workspace\.package\]\r?\n(?:(?!\[).*\r?\n)*?version = ")[^"]*').Replace($text, $Version, 1)
+[IO.File]::WriteAllText($cargoToml, $bumped)
+$cargoLock = Join-Path $repoRoot 'Cargo.lock'
+$text = [IO.File]::ReadAllText($cargoLock)
+[IO.File]::WriteAllText($cargoLock, [regex]::Replace($text, '(?m)(?<=^name = "bloom(-[a-z]+)?"\r?\nversion = ")[^"]*', $Version))
+Write-Host "  Updated Cargo.toml and Cargo.lock" -ForegroundColor Green
 
 Write-Host "`n========================================" -ForegroundColor Cyan
 Write-Host " Version bumped to $Version" -ForegroundColor Cyan

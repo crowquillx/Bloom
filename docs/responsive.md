@@ -1,454 +1,66 @@
-# Responsive Layout System
+# Responsive layout
 
-This document describes Bloom's responsive layout system, which keeps every UI element the same fraction of the screen regardless of resolution or OS display scaling, and adapts item counts to ultrawide aspect ratios.
+Sizes are worked out in one place, `Metrics::new` in `crates/bloom/src/metrics.rs`, from the layout,
+the window and the "Interface size" setting. It runs for every frame that is drawn, so a resized
+window needs nothing else.
 
-## Overview
+## Two layouts
 
-The responsive layout system replaces the previous `dpiScale` approach with a comprehensive `layoutScale` system that provides:
+| | TV (`LayoutMode::TenFoot`) | Desktop (`LayoutMode::Desktop`) |
+| --- | --- | --- |
+| A larger window | makes everything larger | shows more |
+| Navigation | bar at the top | sidebar at the left |
+| Focus | ring and a small lift | ring only |
 
-- **Unified scaling** for both content AND UI chrome
-- **Resolution-independent sizing** (10-foot, Kodi-style)
-- **Aspect-ratio awareness** for ultrawide displays
-- **Clean separation** from display hardware concerns (refresh rate, HDR)
+What the layouts promise is in [`rewrite/DESIGN.md`](rewrite/DESIGN.md). Ask `Metrics::is_desktop`
+where a screen has to differ. Setup asks for the layout and Settings › Display changes it.
 
-## Core Component: ResponsiveLayoutManager
+## Scaling model
 
-The [`ResponsiveLayoutManager`](../src/ui/ResponsiveLayoutManager.h) class is the single source of truth for all responsive layout calculations. It is registered with `ServiceLocator` and exposed to QML via `WindowManager`.
-
-### Key Properties
-
-| Property | Type | Description |
-|----------|------|-------------|
-| `layoutScale` | qreal | Logical pixels per Theme design unit (proportional to window size) |
-| `gridColumns` | int | Grid column count (7 at 16:9, more on wider viewports) |
-| `homeRowVisibleItems` | int | Visible items per home row (6 at 16:9, more on wider viewports) |
-| `sidebarDefaultMode` | QString | Legacy; always "rail" and unused by the navigation bar |
-| `aspectRatio` | qreal | Viewport aspect ratio (width / height) |
-| `viewportWidth` | int | Current viewport width in logical pixels |
-| `viewportHeight` | int | Current viewport height in logical pixels |
-
-## Scaling Model
-
-Bloom scales like a 10-foot app (similar to Kodi): every element covers the
-same fraction of the screen at any resolution and any OS display scaling.
-
-Theme tokens are design units on a fixed 16:9 canvas 1272 units tall.
-`Bloom::ResponsiveLayoutPolicy` (a Qt-Core-only target) maps that canvas onto
-the window:
+**TV.** Sizes are given in units of a canvas 1272 high and 16:9 wide:
 
 ```text
-baseLayoutScale = min(logicalHeight / 1272, logicalWidth / (1272 * 16/9))
-layoutScale     = baseLayoutScale * manualDpiScaleOverride
+scale = min(height / 1272, width / (1272 × 16/9)) × interface size
 ```
 
-- **Logical pixels only.** Qt Quick already multiplies every logical pixel by
-  the device pixel ratio (OS display scaling). The policy has no
-  device-pixel-ratio input, so a 4K panel at 100%, 150% or 300% renders
-  identically.
-- **Reference height 1272** reproduces the layout that was tuned at
-  2560×1440 logical (a 4K TV at 150%).
-- **Narrower than 16:9** (for example a 4:3 or tall window): the canvas is
-  fitted by width so nothing overflows.
-- **Wider than 16:9**: the scale stays height-driven, and grid columns and
-  home row items grow with the extra width (see Ultrawide Adjustment).
+A page therefore looks the same at 1080p and at 4K. The smaller of the two ratios counts, so a
+narrow or tall window shrinks the page instead of cutting it off. The canvas is higher than 1080 on
+purpose: it leaves room for a hero and a whole shelf, and the text units are chosen to stay readable
+from a couch at that scale (body text is about 25 px at 1080p).
 
-| Display | Logical viewport | layoutScale | Physical px per design unit | Fraction of screen height |
-|---------|------------------|-------------|-----------------------------|---------------------------|
-| 1080p @ 100% | 1920×1080 | 0.849 | 0.849 | 1/1272 |
-| 4K @ 100%    | 3840×2160 | 1.698 | 1.698 | 1/1272 |
-| 4K @ 150%    | 2560×1440 | 1.132 | 1.698 | 1/1272 |
-| 4K @ 300%    | 1280×720  | 0.566 | 1.698 | 1/1272 |
+**Desktop.** Sizes are window points, which already follow the system's scale. Only the interface
+size multiplies them. Nothing is derived from the size of the window except how much fits in it.
 
-### Rules for QML
+## Interface size
 
-- Every pixel size must come from a Theme token or be written as
-  `Math.round(N * Theme.layoutScale)`. A bare number stays a fixed number of
-  logical pixels and drifts out of proportion as the window or OS scale
-  changes.
-- Do not clamp scaled sizes to fixed pixel minimums/maximums; that breaks
-  proportionality.
-- Exceptions: image decode sizes (`sourceSize`, artwork request widths),
-  animation timings, blur radii and hairline (1 px) borders.
-- Server artwork requests should cover the physical size; for example
-  `HomeScreen.homeCardImageRequestWidth` uses
-  `Math.max(2, Screen.devicePixelRatio)` times the logical card width.
+Settings › Display › Interface size goes from 50 % to 200 % in steps of 10 and applies at once. It
+is for people who sit nearer or farther than usual, not a repair for a wrong system scale. It is
+saved as `manualDpiScaleOverride`; a value that is no number counts as 100 %.
 
-> **Migration note:** Earlier builds used height breakpoints
-> (Small/Medium/Large/XL, scale 0.6–1.5) and, above a device pixel ratio of 1.5,
-> treated physical height as logical height. That applied OS scaling twice: a
-> 4K TV at 300% rendered the UI 2.3× larger than at 150%. The `breakpoint`
-> property, `onBreakpointChanged` focus-restoration handlers, and fixed-pixel
-> poster/episode clamps were removed. `sidebarDefaultMode` is now always
-> `"rail"`. `ResponsiveLayoutPolicyTest` guards the resolution and OS-scaling
-> independence.
->
-> The navigation shell was later replaced by a top navigation bar
-> (`NavigationBar.qml`) that reserves no width; pages fill the window and
-> non-hero pages start at `Theme.pageMarginTop`. The rail's history: pages
-> reserved a constant rail width, and the rail expanded as an overlay. The old
-> 960 px overlay threshold and the content-margin animation were removed.
-> `NavigationBarTest` now checks the bar metrics and fit at 720p, 1080p, 4K,
-> 21:9, 4:3 and narrow windows.
+## Grids and wide windows
 
-## Manual DPI Scale Override
+- **TV**: 7 posters in a row at 16:9 and more on a wider screen, in proportion (9 at 3440×1440).
+  Card sizes stay the same, so an ultrawide window shows more titles, not larger ones.
+- **Desktop**: as many columns as keep a poster near 172 points, between 2 and 14. The cards share
+  the width that is left.
 
-Users can manually override the automatic layout scale calculation via `ConfigManager::manualDpiScaleOverride`. This setting allows fine-tuning of UI scale independent of automatic detection.
+`Metrics::grid_columns` and `Metrics::grid_card_w` hold the result, and `page::card_grid` uses them.
+Focus belongs to a title and not to a column, so it stays on its card when the columns change.
 
-### How It Works
+## Rules for screens
 
-The final `layoutScale` is calculated as:
+- Take a named size from `Metrics`. For a size only one screen needs, use `Metrics::px`, which
+  scales and rounds. A bare number is right at one window size only.
+- Take the width of the page from `Metrics::content_w`: it leaves out the sidebar.
+- Limit text by lines (`max_lines`), never by a fixed height.
+- Card heights follow from their width: `poster_h` and `landscape_h`.
+- Try a new page at 1280×720, 1920×1080, 3440×1440 and in a small desktop window. The window opens
+  at 1280×800 and cannot be made smaller than 720×480.
 
-```text
-finalLayoutScale = baseLayoutScale * manualDpiScaleOverride
-```
+The unit tests in `metrics.rs` cover proportions, narrow windows, desktop density and a broken
+scale.
 
-Where:
-- `baseLayoutScale` is the automatically calculated, resolution-independent scale (see Scaling Model)
-- `manualDpiScaleOverride` is the user setting (default: 1.0, range: 0.5 - 2.0)
+## Pictures of a page
 
-### Use Cases
-
-- **Small displays**: Increase scale (e.g., 1.2) for better readability on smaller screens
-- **Large displays**: Decrease scale (e.g., 0.8) to fit more content on screen
-- **Projectors**: Adjust for optimal viewing distance
-- **Personal preference**: Fine-tune the automatic scaling
-
-### Signal Flow
-
-When the user changes `manualDpiScaleOverride`:
-
-```text
-ConfigManager::setManualDpiScaleOverride()
-    ↓
-ConfigManager::manualDpiScaleOverrideChanged signal
-    ↓
-ResponsiveLayoutManager::onManualDpiScaleOverrideChanged()
-    ↓
-ResponsiveLayoutManager::updateLayout()
-    ↓
-layoutScale recalculated with new override
-    ↓
-UI updates automatically
-```
-
-### Persistence
-
-The `manualDpiScaleOverride` setting is persisted in the user's configuration file (`~/.config/Bloom/app.json`) and persists across sessions.
-
-## Ultrawide Adjustment
-
-For viewports wider than 16:9, `layoutScale` stays height-driven and item
-counts grow with the extra width so cards keep the same on-screen size:
-
-```text
-widthInCanvases     = max(1, aspectRatio / (16/9))
-gridColumns         = round(7 * widthInCanvases)
-homeRowVisibleItems = round(6 * widthInCanvases)
-```
-
-| Display | Aspect ratio | gridColumns | homeRowVisibleItems |
-|---------|--------------|-------------|---------------------|
-| 16:9 (any resolution) | 1.78 | 7 | 6 |
-| 3440×1440 | 2.39 | 9 | 8 |
-| 5120×1440 | 3.56 | 14 | 12 |
-
-## Usage in QML
-
-### Via Theme.qml
-
-The recommended approach is to access responsive tokens through `Theme.qml`:
-
-```qml
-import QtQuick 2.15
-
-Item {
-    width: 100 * Theme.layoutScale
-    height: 50 * Theme.layoutScale
-    
-    // Responsive typography
-    Text {
-        font.pixelSize: Theme.fontSizeTitle
-        color: Theme.textPrimary
-    }
-    
-    // Responsive grid
-    GridView {
-        cellWidth: parent.width / Theme.gridColumns
-        cellHeight: cellWidth * 1.5
-    }
-}
-```
-
-### Available Theme Tokens
-
-| Token | Description |
-|-------|-------------|
-| `Theme.layoutScale` | Continuous scale factor for sizing |
-| `Theme.gridColumns` | Number of grid columns |
-| `Theme.fontSizeSmall` | Small text (20px base) |
-| `Theme.fontSizeMedium` | Medium text (28px base) |
-| `Theme.fontSizeTitle` | Title text (32px base) |
-| `Theme.fontSizeDisplay` | Display text (42px base) |
-| `Theme.spacingSmall` | Small spacing (4px base) |
-| `Theme.spacingMedium` | Medium spacing (8px base) |
-| `Theme.spacingLarge` | Large spacing (16px base) |
-| `Theme.posterCardWidth` | Poster card width (2:3) |
-| `Theme.posterCardHeight` | Poster card height (2:3) |
-| `Theme.landscapeCardWidth` | Landscape card width (16:9) |
-| `Theme.landscapeCardHeight` | Landscape card height (16:9) |
-| `Theme.uiAnimationsEnabled` | Whether UI animations should play |
-
-### Direct Access
-
-For advanced use cases, access `ResponsiveLayoutManager` directly:
-
-```qml
-import QtQuick 2.15
-
-Item {
-    // Direct property access
-    property int columns: ResponsiveLayoutManager.gridColumns
-
-    // React to column changes (window resize or aspect ratio change)
-    Connections {
-        target: ResponsiveLayoutManager
-        function onGridColumnsChanged() {
-            console.log("Grid columns changed to:", ResponsiveLayoutManager.gridColumns)
-        }
-    }
-}
-```
-
-## UI Animations
-
-The `uiAnimationsEnabled` property in `ConfigManager` controls whether UI animations should play. This is exposed through `Theme.qml`:
-
-```qml
-Behavior on opacity {
-    enabled: Theme.uiAnimationsEnabled
-    NumberAnimation { duration: 200 }
-}
-```
-
-Users can disable animations via the settings screen, which is useful for:
-- Reducing motion sensitivity
-- Lower-end hardware
-- Personal preference
-
-## Migration from dpiScale
-
-The old `DisplayManager.dpiScale` has been removed. Replace any remaining references:
-
-| Old | New |
-|-----|-----|
-| `DisplayManager.dpiScale` | `Theme.layoutScale` |
-| `10 * DisplayManager.dpiScale` | `10 * Theme.layoutScale` |
-
-The new system provides more consistent scaling across different display configurations.
-
-## Implementation Details
-
-### Initialization Order
-
-1. `ApplicationInitializer` creates `ResponsiveLayoutManager`
-2. `ApplicationInitializer` registers with `ServiceLocator`
-3. `WindowManager` exposes as QML context property
-4. `WindowManager` calls `setWindow()` after QML engine creates window
-5. `ResponsiveLayoutManager` connects to window geometry signals
-6. Initial layout calculation runs automatically
-
-### Signal Flow
-
-```text
-Window geometry change
-    ↓
-ResponsiveLayoutManager::updateLayout()
-    ↓
-Calculate new values
-    ↓
-Emit changed signals
-    ↓
-QML bindings update
-    ↓
-UI reflows
-```
-
-### Thread Safety
-
-All calculations run on the main thread. The `updateLayout()` slot is connected to Qt signals, ensuring thread-safe execution.
-
-## Testing
-
-When testing responsive behavior:
-
-1. **Resize the window**: everything should scale uniformly, like resizing a picture
-2. **Test high-DPI** by changing OS display scaling, or launch with `QT_SCALE_FACTOR=3`; the UI must look identical apart from pixel density
-3. **Test ultrawide** by resizing wider than 16:9; cards keep their size and more columns appear
-4. **Check console output** for debug messages showing layout calculations
-
-### Debug Output
-
-Enable verbose logging to see layout calculations:
-
-```text
-ResponsiveLayoutManager: Layout updated - viewport: 1280 x 720 DPR: 3 baseScale: 0.566 manualOverride: 1 finalLayoutScale: 0.566 gridColumns: 7 aspectRatio: 1.78
-```
-
-## Visual Regression Testing
-
-The responsive layout system includes automated visual regression testing to catch UI regressions across different screen sizes.
-
-### Running Tests Locally
-
-1. Configure and build the quarantine targets (the `nix flake check` run builds
-   inside the Nix store and does not create a local `build-quarantine`
-   directory, so it must be configured explicitly first):
-   ```bash
-   nix develop --command bash -c '
-     cmake -S . -B build-quarantine -G Ninja -DBUILD_TESTING=ON
-     cmake --build build-quarantine --target VisualRegressionTest
-   '
-   ```
-
-2. Run the visual regression tests:
-   ```bash
-   nix develop --command bash -c '
-     QT_QPA_PLATFORM=offscreen ctest --test-dir build-quarantine \
-       --output-on-failure --tests-regex "^VisualRegressionTest$"
-   '
-   ```
-
-### Test Mode
-
-The application supports a `--test-mode` flag for visual regression testing:
-
-```bash
-nix run . -- --test-mode --test-resolution 1920x1080
-```
-
-Options:
-- `--test-mode` - Enable test mode (loads fixture data, bypasses network)
-- `--test-fixture <path>` - Path to fixture JSON (default: tests/fixtures/test_library.json)
-- `--test-resolution <WxH>` - Viewport resolution (default: 1920x1080)
-
-### Test Fixtures
-
-Test fixtures are located in [`tests/fixtures/`](../tests/fixtures/):
-
-- **`test_library.json`** - Comprehensive test data including movies, series, episodes, and playback info
-- **`test_images/placeholder.svg`** - Deterministic placeholder image for all test media
-
-See [`tests/fixtures/README.md`](../tests/fixtures/README.md) for fixture documentation.
-
-### Golden Screenshots
-
-Golden screenshots are stored in `tests/golden/` and are generated automatically on first test run. To update golden screenshots:
-
-1. Delete the existing golden files:
-   ```bash
-   rm tests/golden/*.png
-   ```
-
-2. Configure (if `build-quarantine` does not already exist) and run the tests again:
-   ```bash
-   nix develop --command bash -c '
-     cmake -S . -B build-quarantine -G Ninja -DBUILD_TESTING=ON
-     cmake --build build-quarantine --target VisualRegressionTest
-     QT_QPA_PLATFORM=offscreen ctest --test-dir build-quarantine \
-       --output-on-failure --tests-regex "^VisualRegressionTest$"
-   '
-   ```
-
-3. New golden screenshots will be created
-
-### CI Integration
-
-Visual regression tests run automatically in CI on every pull request. On failure, diff images are uploaded as artifacts for review.
-
-The CI workflow:
-1. Builds the project using the approved build wrapper
-2. Runs `VisualRegressionTest` at all supported resolutions
-3. Uploads `tests/diffs/` as artifacts if tests fail
-4. Fails the build if visual regressions are detected
-
-### Test Coverage
-
-| Screen | 720p | 1080p | 1440p | 4K |
-|--------|------|-------|-------|-----|
-| Home   | ✓    | ✓     | ✓     | ✓   |
-| Library| ✓    | ✓     | ✓     | ✓   |
-| Details| ✓    | ✓     | ✓     | ✓   |
-
-### Test Architecture
-
-The visual regression testing infrastructure consists of:
-
-- **[`TestModeController`](../src/test/TestModeController.h)** - Manages test mode state and fixture loading
-- **[`MockAuthenticationService`](../src/test/MockAuthenticationService.h)** - Mock authentication for isolated testing
-- **[`MockLibraryService`](../src/test/MockLibraryService.h)** - Mock library data from fixtures
-- **[`VisualRegressionTest`](../tests/VisualRegressionTest.cpp)** - Qt Test framework for screenshot capture and comparison
-
-## LibraryScreen Responsive Grid
-
-[`LibraryScreen.qml`](../src/ui/LibraryScreen.qml) uses the responsive grid system to lay out poster cards.
-
-### Grid columns and cell sizing
-
-Column count comes directly from `Theme.gridColumns` (7 at 16:9, more on ultrawide). Cell dimensions:
-
-```qml
-cellWidth:  width / Theme.gridColumns
-cellHeight: cellWidth * 1.75   // poster aspect ratio
-```
-
-### Animated transitions
-
-`Behavior on cellWidth` and `Behavior on cellHeight` animate grid reflows, gated by `Theme.animationsEnabled`:
-
-```qml
-Behavior on cellWidth  { enabled: Theme.uiAnimationsEnabled; NumberAnimation { duration: 200 } }
-Behavior on cellHeight { enabled: Theme.uiAnimationsEnabled; NumberAnimation { duration: 200 } }
-```
-
-### Focus restoration on column change
-
-A `Connections` block on `Theme.onGridColumnsChanged` saves `currentIndex` before the reflow and restores it via `Qt.callLater`, preventing focus loss when the grid re-lays out.
-
-### Token usage
-
-| Element | Tokens used |
-|---------|-------------|
-| Grid margins / padding | `Theme.paddingLarge`, `Theme.spacingMedium`, `Theme.spacingLarge` |
-| Card corner radius | `Theme.radiusXLarge` |
-| Scaled hard-coded values | `Math.round(N * Theme.layoutScale)` |
-
-### Letter rail
-
-The alphabetical letter rail width and spacing scale with `Theme.layoutScale` (e.g., `Math.round(28 * Theme.layoutScale)`).
-
-### Filter tabs
-
-Button padding and the back-button width scale with `Theme.layoutScale`, keeping touch/focus targets proportional at every window size.
-
-## Detail pages: hero and shelves
-
-[`MovieDetailsView.qml`](../src/ui/MovieDetailsView.qml), [`SeriesDetailsView.qml`](../src/ui/SeriesDetailsView.qml) and [`SeriesSeasonEpisodeView.qml`](../src/ui/SeriesSeasonEpisodeView.qml) are hero pages (`docs/style-guide.md`). Each is one scrolling column over a full-bleed `StageBackdrop`, laid out like Home:
-
-- **Stage**: `mode: "hero"` with the item's (or series') backdrop. A poster fallback is low resolution, so it uses `mode: "ambient"` instead. `dim` rises to 0.72 as the page scrolls past the hero.
-- **Hero**: a `DetailHero` block at `Theme.pageMarginX`, anchored to the foot of a hero area that is 60% of the page height. The copy keeps a fixed reading measure of 1040 design units (`Theme.heroCopyMaxWidth`), so ultrawide screens do not stretch it. When Read More expands the synopsis, the hero area grows so the copy never slides under `Theme.navBarReservedHeight`. Quality badges (4K, Dolby Vision, HDR10) are `MetadataChip`s in the hero; the poster is not shown.
-- **Actions**: one primary `ActionButton` at `Theme.buttonHeightHero` with a `Theme.fontSizeMedium` label, then labelled secondary buttons, then square icon buttons. Focusing any hero control scrolls back to the top.
-- **Shelves**: `SectionHeader` + `ShelfList`. Episodes and chapters are landscape `MediaCard`s, seasons and recommendations poster `MediaCard`s, people `PersonCard`s. Empty shelves are hidden.
-- **Scrolling**: the first shelf scrolls only as far as it needs to sit fully in view under the hero; later shelves land `56` design units below the top of the screen. `navigationRecessed` turns true once the page has scrolled past `Theme.navBarReservedHeight`.
-- **Episode browser**: `SeriesSeasonEpisodeView` heads its episode shelf with the season tabs (focusable only when there are several seasons). The hero describes the selected episode, and its synopsis keeps a fixed three-line slot (`stableSynopsisHeight`) so the action row does not jump while browsing. The selected episode card keeps a `selectionIndicator` outline while focus is in the hero.
-- **Chapters**: when no chapter has a thumbnail, the chapter shelf is replaced by a `ChapterTimeline` strip as the last section.
-
-Keyboard: Up from a shelf moves to the row above; above the first row is the primary action. Up from the action row goes to Read More when it is shown, otherwise it is left unhandled so it reaches the navigation bar. Down from the hero enters the first row.
-
-
-## Future Enhancements
-
-Potential improvements for future versions:
-
-- **Per-screen handling** for multi-monitor setups
-- **Orientation support** for portrait displays
-- **Custom layout modes** for specific content types
+`bloom --snap out.png --scene home-tv --size 1920x1080 --settle` draws a scene without a display, at
+any size. The scenes are in `crates/bloom/src/main.rs`.

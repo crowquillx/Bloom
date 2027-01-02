@@ -1,0 +1,15 @@
+[package]
+name = "bloom-models"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Canonical media models and provider traits every Bloom crate compiles against"
+
+[dependencies]
+base64 = "0.22"
+jiff = { version = "0.2", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+unicode-normalization = "0.1"
+url = "2"
+uuid = { version = "1", features = ["v4", "v5"] }

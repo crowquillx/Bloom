@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Bloom
+Comment=Media client for Jellyfin and Silo servers
+Exec=bloom
+Icon=com.github.crowquillx.Bloom
+Categories=AudioVideo;Video;Player;TV;
+Keywords=Jellyfin;Silo;Media;HTPC;Streaming;TV;
+Terminal=false
+StartupWMClass=com.github.crowquillx.Bloom

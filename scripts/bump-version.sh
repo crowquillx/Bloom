@@ -46,8 +46,15 @@ echo -e "\033[36mBumping version to $VERSION\033[0m"
 printf '%s\n' "$VERSION" > "$REPO_ROOT/VERSION"
 echo -e "  \033[32mUpdated VERSION\033[0m"
 
-# CMake, the Nix package, PKGBUILD's pkgver(), and the CI installer build
-# (makensis /DVERSION=...) all read VERSION, so no other file needs editing.
+# --- Cargo.toml and Cargo.lock ---
+# The program's own version. Every Bloom crate inherits it.
+sed -i "/^\[workspace\.package\]/,/^\[/s/^version = \".*\"/version = \"$VERSION\"/" "$REPO_ROOT/Cargo.toml"
+sed -i "/^name = \"bloom\(-[a-z]*\)\?\"$/{n;s/^version = \".*\"/version = \"$VERSION\"/}" "$REPO_ROOT/Cargo.lock"
+grep -qF "version = \"$VERSION\"" "$REPO_ROOT/Cargo.toml"
+echo -e "  \033[32mUpdated Cargo.toml and Cargo.lock\033[0m"
+
+# PKGBUILD's pkgver() and the CI installer build (makensis /DVERSION=...) read
+# VERSION. The Nix package fails to evaluate if VERSION and Cargo.toml differ.
 
 echo ""
 echo -e "\033[36m========================================\033[0m"

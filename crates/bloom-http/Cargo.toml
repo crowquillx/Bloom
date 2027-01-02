@@ -1,0 +1,26 @@
+[package]
+name = "bloom-http"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Blocking HTTP with retry, deadlines, cancellation and coalesced sign-in renewal"
+
+[features]
+# Ships the scripted fake client for other crates' tests.
+testing = []
+
+[dependencies]
+bloom-models = { path = "../bloom-models" }
+bloom-rt = { path = "../bloom-rt" }
+log = "0.4"
+serde_json = "1"
+url = "2"
+# ring rather than the default aws-lc-rs, which needs CMake and NASM as well as a C compiler.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "platform-verifier", "gzip"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_IO"] }
+
+[dev-dependencies]
+bloom-http = { path = ".", features = ["testing"] }

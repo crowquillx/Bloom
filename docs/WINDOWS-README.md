@@ -1,26 +1,20 @@
 # Building Bloom on Windows
 
-This guide explains how to build Bloom natively on Windows using the provided PowerShell script.
+This guide explains how to build Bloom natively on Windows with the provided
+PowerShell script.
 
 ## Prerequisites
 
-Before you begin, ensure you have the following installed:
-
-1.  **CMake**: [Download CMake](https://cmake.org/download/)
-    *   Ensure it is added to your system PATH.
-2.  **C++ Compiler**: **Visual Studio 2022** or newer with the "Desktop
-    development with C++" workload (MSVC x64). MinGW is not supported: Windows
-    playback requires the embedded libmpv SDK that `build.ps1` fetches.
-3.  **Qt 6**: [Download Qt](https://www.qt.io/download)
-    *   Install the version and MSVC 64-bit kit pinned in
-        `packaging/dependencies.json` (`qt.version` and `qt.windows_arch`, for
-        example Qt `6.12.0` with `msvc2022_64`).
-    *   Include Qt Multimedia, Qt Shader Tools, Qt Image Formats, and Qt 5
-        Compatibility Module.
+1.  **Rust**: install [rustup](https://rustup.rs) and keep its default MSVC
+    toolchain. `packaging/dependencies.json` (`rust.version`) names the version
+    CI uses; newer stable versions work too.
+2.  **C++ build tools**: **Visual Studio 2022** or newer, or its Build Tools,
+    with the "Desktop development with C++" workload (MSVC x64). Rust needs its
+    linker, and SQLite is compiled with its C compiler.
+3.  **7-Zip**, with `7z` on `PATH`, to unpack the libmpv that `build.ps1` fetches.
+4.  **Git**, to fetch the UI toolkit.
 
 ## Building using build.ps1
-
-The easiest way to build is using the helper script `build.ps1` in the root of the repository.
 
 1.  Open PowerShell in the repository folder.
 2.  Run the script:
@@ -30,47 +24,34 @@ The easiest way to build is using the helper script `build.ps1` in the root of t
     ```
 
     This will:
-    *   **Auto-detect** your Qt installation.
-    *   Configure the project.
-    *   Build the project in `build-windows/`.
-    *   Install the output to `install-windows/`.
+    *   Fetch and verify the pinned libmpv.
+    *   Build Bloom in `build-windows/`.
+    *   Put `Bloom.exe` and `libmpv-2.dll` into `install-windows/bin/`. Start it
+        from there.
 
-Bloom is built as a GUI application on Windows, so launching `Bloom.exe` from Explorer does not open an extra console window. If you start it from `cmd`, PowerShell, or Windows Terminal, it reattaches to that parent console so log output still appears there.
+### Customizing the build
 
-### Customizing the Build
-
-**Specify Qt Location explicitly:**
-If CMake cannot find Qt, point it to your Qt installation:
-
-```powershell
-.\scripts\build.ps1 -QtDir "C:\Qt\6.12.0\msvc2022_64"
-```
-
-**Clean Rebuild:**
-To remove previous build artifacts and start fresh:
+**Clean rebuild:**
 
 ```powershell
 .\scripts\build.ps1 -Clean
 ```
 
-**Use a specific Generator:**
-To force Ninja (what CI uses) from an MSVC x64 developer prompt:
+**Debug build:**
 
 ```powershell
-.\scripts\build.ps1 -Generator "Ninja"
+.\scripts\build.ps1 -Config Debug
 ```
 
-## Manual Build (Advanced)
+**Another libmpv:** set `MPV_ROOT` to an extracted `mpv-dev` SDK. The script
+warns when it is not the pinned one.
 
-If you prefer running CMake manually:
+## Running Cargo yourself
 
-```cmd
-mkdir build
-cd build
-cmake .. -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="C:\Qt\6.12.0\msvc2022_64"
-cmake --build . --config Release
-cmake --install .
-```
+`cargo build --release --package bloom` and `cargo test --workspace` work
+without the script. Bloom only looks for libmpv next to its own executable, so
+copy `libmpv-2.dll` beside `bloom.exe` before you play something, or set
+`BLOOM_LIBMPV` to its path.
 
 ## Packaging
 
@@ -79,16 +60,13 @@ To stage the portable package and build the installer, see
 
 ## Running tests on Windows
 
-Build with `-BuildTests` first (see [WINDOWS-BUILD.md](WINDOWS-BUILD.md#build-test-and-package)).
-
-If Windows tests fail to start with exit code `0xc0000135`, run tests through the helper script so runtime DLL paths are staged before `ctest` executes.
-
 ```powershell
-.\scripts\run-windows-tests.ps1 -Config Release -OutputOnFailure
+.\scripts\build.ps1 -BuildTests
+.\scripts\run-windows-tests.ps1
 ```
 
-To run only the backend migration targeted tests:
+To run only the tests whose name contains some text:
 
 ```powershell
-.\scripts\run-windows-tests.ps1 -Config Release -OutputOnFailure -Regex "(PlayerBackendFactoryTest|PlayerControllerAutoplayContextTest)"
+.\scripts\run-windows-tests.ps1 -Filter manifest
 ```

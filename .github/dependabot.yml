@@ -12,3 +12,27 @@ updates:
           - "*"
     commit-message:
       prefix: "chore(deps)"
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    groups:
+      crates:
+        patterns:
+          - "*"
+        update-types:
+          - minor
+          - patch
+    # Rune and the crates it patches move together, by hand.
+    ignore:
+      - dependency-name: "rune*"
+      - dependency-name: winit
+      - dependency-name: sctk-adwaita
+      - dependency-name: parley_engine
+      - dependency-name: wgpu-hal
+      - dependency-name: naga
+      - dependency-name: "accesskit*"
+    commit-message:
+      prefix: "chore(deps)"

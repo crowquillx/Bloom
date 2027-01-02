@@ -36,8 +36,8 @@ InstallDirRegKey HKLM "${UNINSTALL_KEY}" "InstallLocation"
 RequestExecutionLevel admin
 
 ; Modern UI
-!define MUI_ICON "src\resources\images\app\logo.ico"
-!define MUI_UNICON "src\resources\images\app\logo.ico"
+!define MUI_ICON "packaging\windows\bloom.ico"
+!define MUI_UNICON "packaging\windows\bloom.ico"
 !include "MUI2.nsh"
 
 ; Pages

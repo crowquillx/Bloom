@@ -1,56 +1,32 @@
 # Contributing to Bloom
 
-## Accessibility Guidelines
+## Accessibility
 
-To ensure Bloom remains accessible to all users, including those using screen readers (10-foot UI with accessibility support), follow these guidelines when creating or modifying QML components.
+Bloom is used from a couch, at a desk and with a screen reader. When you add or change something
+on screen:
 
-### Mandatory Properties
+- **Everything interactive has a role and a name.** The shared parts in `crates/bloom/src/ui/`
+  (`Button`, `Card`, `Menu`, `Dialog`, `Form`) set both. For anything else:
 
-All interactive elements must have the following properties:
+  ```rust
+  row().key("episode-3").role("button").label("Episode 3, Violet, watched").focusable(true)
+  ```
 
-1.  **`Accessible.role`**: Define the semantic role of the control.
-2.  **`Accessible.name`**: A concise label for the control.
-3.  **`Accessible.description`**: (Optional but recommended) Provide additional context for complex actions.
+- **An icon alone is not a name.** `Button::icon_only(key, glyph, label)` takes one; it is also the
+  tooltip on a desk. A TV has no tooltips: the buttons of a title's hero show the name below the
+  focused one (`icon` in `crates/bloom/src/screens/title/hero.rs`). Elsewhere choose an icon that
+  explains itself, or use a button with words.
+- **States are said, not only coloured**: `.checked(on)`, `.disabled(true)`, or words in the label.
+- **Focus is never lost or trapped.** On a TV exactly one element has it at all times, also after
+  loading, after a dialog closes and after an item is removed. Give a new page its rows in
+  `Bloom::rows` and a test that walks it with the arrow keys.
+- **Reduced motion** (`Ui::animate` is false) removes the movement and keeps the change.
 
-### Implementation Patterns
+`docs/rewrite/DESIGN.md` has the rules for both layouts.
 
-#### Buttons
-Use the shared `ActionButton` (it sets `Accessible.role`, `Accessible.name` from
-`text` or `accessibleLabel`, and a busy description), or annotate standard
-`Button` components:
-```qml
-Button {
-    text: "Play"
-    Accessible.role: Accessible.Button
-    Accessible.name: text
-}
-```
+## Before you send a change
 
-#### List Delegates
-Always providing dynamic names based on the model data:
-```qml
-ItemDelegate {
-    Accessible.role: Accessible.ListItem
-    Accessible.name: modelData.name
-    Accessible.description: "Press to view details"
-}
-```
-
-#### Headings
-Annotate section titles to provide structure:
-```qml
-Text {
-    text: "Recently Added"
-    Accessible.role: Accessible.Heading
-    Accessible.name: text
-}
-```
-
-#### Shared Components
-Prefer the shared components in `docs/theme.md` (`ActionButton`, `BloomMenu`,
-`DialogSurface`, `StateMessage`, ...), which already expose roles and names.
-
-### Validation
-- Run `qmllint` on your changes.
-- Use **Qt Accessibility Inspector** to verify roles and names are correctly exposed.
-- Ensure keyboard navigation remains logical and focus is never trapped.
+- `cargo test -p <crate>` and `cargo clippy --workspace --all-targets`
+- Try it with the arrow keys, Enter and Escape alone, in the TV layout, and with the mouse in the
+  desktop layout.
+- Read the page with a screen reader (Orca, Narrator) if you changed roles or names.

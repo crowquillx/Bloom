@@ -1284,9 +1284,9 @@
           "https://github.com/Silo-Server/silo-server/blob/a103c2c885f20ea1b11160c233d04994a0884014/docs/architecture/device-login.md"
         ],
         "implementationEvidence": [
-          "src/providers/silo/SiloAuthenticator.h",
-          "src/network/DeviceSignInSession.cpp",
-          "tests/SiloAuthenticationTest.cpp"
+          "crates/bloom-silo/src/authenticator.rs",
+          "crates/bloom-services/src/auth/device_sign_in.rs",
+          "crates/bloom-services/tests/sign_in.rs"
         ]
       },
       {
@@ -1460,9 +1460,9 @@
           "https://github.com/Silo-Server/silo-server/blob/a103c2c885f20ea1b11160c233d04994a0884014/contracts/api/v2/openapi.json"
         ],
         "implementationEvidence": [
-          "src/providers/silo/SiloCatalogProvider.h",
-          "src/network/LibraryService.cpp",
-          "src/viewmodels/LibraryViewModel.cpp"
+          "crates/bloom-silo/src/catalog/request.rs",
+          "crates/bloom-silo/src/catalog/response.rs",
+          "crates/bloom-services/src/library/search.rs"
         ]
       },
       {
@@ -1537,10 +1537,10 @@
           "https://github.com/Silo-Server/silo-server/blob/a103c2c885f20ea1b11160c233d04994a0884014/contracts/api/v2/openapi.json"
         ],
         "implementationEvidence": [
-          "src/providers/silo/SiloCatalogProvider.h",
-          "src/providers/silo/SiloModelMapper.cpp",
-          "src/network/LibraryService.cpp",
-          "src/viewmodels/PersonViewModel.cpp"
+          "crates/bloom-silo/src/catalog/request.rs",
+          "crates/bloom-silo/src/catalog/response.rs",
+          "crates/bloom-silo/src/mapper/people.rs",
+          "crates/bloom-services/src/library/details.rs"
         ]
       },
       {
@@ -1576,11 +1576,11 @@
           "https://github.com/Silo-Server/silo-server/blob/a103c2c885f20ea1b11160c233d04994a0884014/docs/catalog-api.md"
         ],
         "implementationEvidence": [
-          "src/providers/silo/SiloCatalogProvider.h",
-          "src/providers/silo/SiloModelMapper.cpp",
-          "src/providers/silo/SiloArtworkProvider.cpp",
-          "src/network/LibraryService.cpp",
-          "src/models/HeroBackdrops.cpp"
+          "crates/bloom-silo/src/catalog/request.rs",
+          "crates/bloom-silo/src/catalog/response.rs",
+          "crates/bloom-silo/src/mapper/artwork.rs",
+          "crates/bloom-silo/src/artwork.rs",
+          "crates/bloom-services/src/artwork.rs"
         ]
       },
       {
@@ -1718,8 +1718,9 @@
           "https://github.com/Silo-Server/silo-server/blob/a103c2c885f20ea1b11160c233d04994a0884014/contracts/api/v2/openapi.json"
         ],
         "implementationEvidence": [
-          "src/providers/silo/SiloCatalogProvider.h",
-          "src/network/LibraryService.cpp"
+          "crates/bloom-silo/src/catalog/request.rs",
+          "crates/bloom-silo/src/catalog/response.rs",
+          "crates/bloom-services/src/library/titles.rs"
         ]
       },
       {
@@ -1758,8 +1759,9 @@
           "https://github.com/Silo-Server/silo-server/blob/a103c2c885f20ea1b11160c233d04994a0884014/contracts/api/v2/openapi.json"
         ],
         "implementationEvidence": [
-          "src/providers/silo/SiloCatalogProvider.h",
-          "src/network/LibraryService.cpp"
+          "crates/bloom-silo/src/catalog/request.rs",
+          "crates/bloom-silo/src/catalog/response.rs",
+          "crates/bloom-services/src/library/titles.rs"
         ]
       },
       {
@@ -1794,9 +1796,9 @@
           "https://github.com/Silo-Server/silo-server/blob/a103c2c885f20ea1b11160c233d04994a0884014/contracts/api/v2/openapi.json"
         ],
         "implementationEvidence": [
-          "src/providers/silo/SiloCatalogProvider.h",
-          "src/network/LibraryService.cpp",
-          "src/viewmodels/UserRatingState.cpp"
+          "crates/bloom-silo/src/catalog/request.rs",
+          "crates/bloom-silo/src/catalog/response.rs",
+          "crates/bloom-services/src/library/titles.rs"
         ]
       },
       {
@@ -1825,9 +1827,9 @@
           "https://github.com/Silo-Server/silo-server/blob/a103c2c885f20ea1b11160c233d04994a0884014/contracts/api/v2/openapi.json"
         ],
         "implementationEvidence": [
-          "src/providers/silo/SiloCatalogProvider.h",
-          "src/network/LibraryService.cpp",
-          "src/viewmodels/UpNextRecommendationsViewModel.cpp"
+          "crates/bloom-silo/src/catalog/request.rs",
+          "crates/bloom-silo/src/catalog/response.rs",
+          "crates/bloom-services/src/library/details.rs"
         ]
       },
       {
@@ -1863,9 +1865,9 @@
           "https://github.com/Silo-Server/silo-server/blob/a103c2c885f20ea1b11160c233d04994a0884014/contracts/api/v2/openapi.json"
         ],
         "implementationEvidence": [
-          "src/providers/silo/SiloCatalogProvider.h",
-          "src/network/LibraryService.cpp",
-          "src/viewmodels/HomeSectionsViewModel.cpp"
+          "crates/bloom-silo/src/catalog/request.rs",
+          "crates/bloom-silo/src/catalog/response.rs",
+          "crates/bloom-services/src/library/home.rs"
         ]
       },
       {
@@ -1898,10 +1900,10 @@
           "https://github.com/Silo-Server/silo-server/blob/a103c2c885f20ea1b11160c233d04994a0884014/contracts/api/v2/openapi.json"
         ],
         "implementationEvidence": [
-          "src/providers/silo/SiloCatalogProvider.h",
-          "src/providers/silo/SiloModelMapper.cpp",
-          "src/network/LibraryService.cpp",
-          "src/viewmodels/UpcomingViewModel.cpp"
+          "crates/bloom-silo/src/catalog/request.rs",
+          "crates/bloom-silo/src/catalog/response.rs",
+          "crates/bloom-silo/src/mapper/airing.rs",
+          "crates/bloom-services/src/library/airings.rs"
         ]
       },
       {
@@ -1937,9 +1939,9 @@
           "https://github.com/Silo-Server/silo-server/blob/a103c2c885f20ea1b11160c233d04994a0884014/contracts/api/v2/openapi.json"
         ],
         "implementationEvidence": [
-          "src/providers/silo/SiloCatalogProvider.h",
-          "src/network/LibraryService.cpp",
-          "src/viewmodels/LibrarySectionsViewModel.cpp"
+          "crates/bloom-silo/src/catalog/request.rs",
+          "crates/bloom-silo/src/catalog/response.rs",
+          "crates/bloom-services/src/library/home.rs"
         ]
       },
       {
@@ -1982,10 +1984,10 @@
           "https://github.com/Silo-Server/silo-server/blob/a103c2c885f20ea1b11160c233d04994a0884014/internal/catalog/catalog_resolver.go"
         ],
         "implementationEvidence": [
-          "src/providers/silo/SiloCatalogProvider.h",
-          "src/providers/silo/SiloModelMapper.cpp",
-          "src/network/LibraryService.cpp",
-          "src/viewmodels/CollectionViewModels.cpp"
+          "crates/bloom-silo/src/catalog/request.rs",
+          "crates/bloom-silo/src/catalog/response.rs",
+          "crates/bloom-silo/src/mapper/collections.rs",
+          "crates/bloom-services/src/library/collections.rs"
         ]
       },
       {
@@ -2022,9 +2024,9 @@
           "https://github.com/Silo-Server/silo-server/blob/a103c2c885f20ea1b11160c233d04994a0884014/contracts/api/v2/openapi.json"
         ],
         "implementationEvidence": [
-          "src/providers/silo/SiloCatalogProvider.h",
-          "src/network/LibraryService.cpp",
-          "src/viewmodels/ContinueWatchingViewModel.cpp"
+          "crates/bloom-silo/src/catalog/request.rs",
+          "crates/bloom-silo/src/catalog/response.rs",
+          "crates/bloom-services/src/library/titles.rs"
         ]
       },
       {
@@ -2066,10 +2068,11 @@
           "https://github.com/Silo-Server/silo-server/blob/a103c2c885f20ea1b11160c233d04994a0884014/web/src/lib/subtitleAppearance.ts"
         ],
         "implementationEvidence": [
-          "src/providers/silo/SiloCatalogProvider.h",
-          "src/providers/silo/SiloSubtitleAppearanceMapper.cpp",
-          "src/network/LibraryService.cpp",
-          "src/network/SubtitleAppearanceSync.cpp"
+          "crates/bloom-silo/src/catalog/request.rs",
+          "crates/bloom-silo/src/catalog/response.rs",
+          "crates/bloom-silo/src/subtitle_appearance.rs",
+          "crates/bloom-services/src/library/appearance.rs",
+          "crates/bloom-services/src/subtitle_appearance_sync.rs"
         ]
       },
       {
@@ -2108,9 +2111,9 @@
           "https://github.com/Silo-Server/silo-server/blob/a103c2c885f20ea1b11160c233d04994a0884014/internal/userstore/pgstore/progress.go"
         ],
         "implementationEvidence": [
-          "src/providers/silo/SiloCatalogProvider.h",
-          "src/network/LibraryService.cpp",
-          "src/viewmodels/WatchHistoryViewModel.cpp"
+          "crates/bloom-silo/src/catalog/request.rs",
+          "crates/bloom-silo/src/catalog/response.rs",
+          "crates/bloom-services/src/library/titles.rs"
         ]
       },
       {
@@ -2142,9 +2145,9 @@
           "https://github.com/Silo-Server/silo-server/blob/a103c2c885f20ea1b11160c233d04994a0884014/internal/api/handlers/watch_tonight_cards.go"
         ],
         "implementationEvidence": [
-          "src/providers/silo/SiloCatalogProvider.h",
-          "src/network/LibraryService.cpp",
-          "src/viewmodels/HomeSectionsViewModel.cpp"
+          "crates/bloom-silo/src/catalog/request.rs",
+          "crates/bloom-silo/src/catalog/response.rs",
+          "crates/bloom-services/src/library/home.rs"
         ]
       },
       {
@@ -2191,9 +2194,9 @@
           "https://github.com/Silo-Server/silo-server/blob/a103c2c885f20ea1b11160c233d04994a0884014/web/src/pages/TasteSeed.tsx"
         ],
         "implementationEvidence": [
-          "src/providers/silo/SiloCatalogProvider.h",
-          "src/network/LibraryService.cpp",
-          "src/viewmodels/TasteSeedViewModels.cpp"
+          "crates/bloom-silo/src/catalog/request.rs",
+          "crates/bloom-silo/src/catalog/response.rs",
+          "crates/bloom-services/src/library/titles.rs"
         ]
       },
       {
@@ -2259,8 +2262,8 @@
         ],
         "liveProbe": true,
         "implementationEvidence": [
-          "src/providers/silo/SiloPlaybackProvider.cpp",
-          "src/network/PlaybackService.cpp"
+          "crates/bloom-silo/src/playback/capabilities.rs",
+          "crates/bloom-services/src/playback/start.rs"
         ]
       },
       {
@@ -2293,8 +2296,9 @@
         "liveProbe": true,
         "requiresMutationFlag": true,
         "implementationEvidence": [
-          "src/providers/silo/SiloPlaybackProvider.cpp",
-          "src/network/PlaybackService.cpp"
+          "crates/bloom-silo/src/playback/mod.rs",
+          "crates/bloom-silo/src/playback/decision.rs",
+          "crates/bloom-services/src/playback/start.rs"
         ]
       },
       {
@@ -2325,8 +2329,8 @@
         "liveProbe": true,
         "requiresMutationFlag": true,
         "implementationEvidence": [
-          "src/providers/silo/SiloPlaybackProvider.cpp",
-          "src/network/PlaybackService.cpp"
+          "crates/bloom-silo/src/playback/mod.rs",
+          "crates/bloom-services/src/playback/reports.rs"
         ]
       },
       {
@@ -2357,8 +2361,8 @@
         "liveProbe": true,
         "requiresMutationFlag": true,
         "implementationEvidence": [
-          "src/providers/silo/SiloPlaybackProvider.cpp",
-          "src/network/PlaybackService.cpp"
+          "crates/bloom-silo/src/playback/mod.rs",
+          "crates/bloom-services/src/playback/reports.rs"
         ]
       },
       {
@@ -2394,9 +2398,10 @@
           "https://github.com/Silo-Server/silo-server/blob/a103c2c885f20ea1b11160c233d04994a0884014/contracts/api/v2/openapi.json"
         ],
         "implementationEvidence": [
-          "src/providers/silo/SiloPlaybackProvider.cpp",
-          "src/network/PlaybackService.cpp",
-          "src/player/PlayerController.cpp"
+          "crates/bloom-silo/src/playback/mod.rs",
+          "crates/bloom-silo/src/playback/url.rs",
+          "crates/bloom-services/src/playback/start.rs",
+          "crates/bloom-player/src/controller/replan.rs"
         ]
       },
       {
@@ -2428,8 +2433,9 @@
         "liveProbe": true,
         "requiresMutationFlag": true,
         "implementationEvidence": [
-          "src/providers/silo/SiloPlaybackProvider.cpp",
-          "src/network/PlaybackService.cpp"
+          "crates/bloom-silo/src/playback/mod.rs",
+          "crates/bloom-services/src/playback/start.rs",
+          "crates/bloom-player/src/controller/replan.rs"
         ]
       },
       {
@@ -2478,11 +2484,11 @@
           "https://github.com/Silo-Server/silo-server/blob/a103c2c885f20ea1b11160c233d04994a0884014/internal/apiv2/preferences.go"
         ],
         "implementationEvidence": [
-          "src/providers/silo/SiloModelMapper.cpp",
-          "src/providers/silo/SiloPlaybackProvider.cpp",
-          "src/network/PlaybackService.cpp",
-          "src/player/PlaybackPolicy.cpp",
-          "src/player/PlayerController.cpp"
+          "crates/bloom-silo/src/mapper/versions.rs",
+          "crates/bloom-silo/src/playback/preferences.rs",
+          "crates/bloom-services/src/playback/track_preferences.rs",
+          "crates/bloom-policy/src/tracks.rs",
+          "crates/bloom-player/src/controller/tracks.rs"
         ]
       },
       {
@@ -2531,10 +2537,10 @@
           "https://github.com/Silo-Server/silo-server/blob/a103c2c885f20ea1b11160c233d04994a0884014/web/src/player/hooks/useSubtitleSync.ts"
         ],
         "implementationEvidence": [
-          "src/providers/silo/SiloPlaybackProvider.cpp",
-          "src/network/PlaybackService.cpp",
-          "src/viewmodels/SubtitleSyncViewModel.cpp",
-          "src/player/PlayerController.cpp"
+          "crates/bloom-silo/src/playback/subtitles.rs",
+          "crates/bloom-services/src/playback/subtitle_sync.rs",
+          "crates/bloom/src/live/retiming.rs",
+          "crates/bloom-player/src/controller/subtitles.rs"
         ]
       },
       {
@@ -2704,8 +2710,8 @@
           "https://github.com/Silo-Server/silo-server/blob/a103c2c885f20ea1b11160c233d04994a0884014/contracts/settings/v1/schemas/card-overlays.json"
         ],
         "implementationEvidence": [
-          "src/providers/silo/SiloModelMapper.cpp",
-          "src/profiles/PosterBadgeService.cpp"
+          "crates/bloom-silo/src/mapper/badges.rs",
+          "crates/bloom-profiles/src/badges.rs"
         ]
       },
       {
@@ -2818,9 +2824,9 @@
           "https://github.com/Silo-Server/silo-server/blob/a103c2c885f20ea1b11160c233d04994a0884014/contracts/api/v2/openapi.json"
         ],
         "implementationEvidence": [
-          "src/providers/silo/SiloCatalogProvider.h",
-          "src/providers/silo/SiloMediaRequestMapper.cpp",
-          "src/network/MediaRequestService.cpp"
+          "crates/bloom-silo/src/media_requests.rs",
+          "crates/bloom-requests/src/service.rs",
+          "crates/bloom-services/src/requests.rs"
         ]
       },
       {
@@ -2859,9 +2865,9 @@
           "https://github.com/Silo-Server/silo-server/blob/a103c2c885f20ea1b11160c233d04994a0884014/internal/api/handlers/stream.go"
         ],
         "implementationEvidence": [
-          "src/providers/silo/SiloPlaybackProvider.cpp",
-          "src/network/PlaybackService.cpp",
-          "src/viewmodels/SubtitleSearchViewModel.cpp"
+          "crates/bloom-silo/src/playback/subtitles.rs",
+          "crates/bloom-services/src/playback/subtitle_search.rs",
+          "crates/bloom/src/live/subtitles.rs"
         ]
       },
       {
@@ -2918,10 +2924,11 @@
           "https://github.com/Silo-Server/silo-server/blob/a103c2c885f20ea1b11160c233d04994a0884014/internal/apiv2/shuffles.go"
         ],
         "implementationEvidence": [
-          "src/providers/silo/SiloCatalogProvider.h",
-          "src/network/LibraryService.cpp",
-          "src/player/ShuffleSession.cpp",
-          "src/player/PlayerController.cpp"
+          "crates/bloom-silo/src/catalog/request.rs",
+          "crates/bloom-silo/src/catalog/response.rs",
+          "crates/bloom-services/src/library/shuffle.rs",
+          "crates/bloom-player/src/shuffle.rs",
+          "crates/bloom-player/src/controller/shuffling.rs"
         ]
       },
       {
@@ -2959,10 +2966,9 @@
           "https://github.com/Silo-Server/silo-server/blob/a103c2c885f20ea1b11160c233d04994a0884014/internal/landiscovery/responder.go"
         ],
         "implementationEvidence": [
-          "src/providers/silo/SiloLanDiscovery.cpp",
-          "src/network/discovery/MdnsServerBrowser.cpp",
-          "src/network/discovery/ServerCandidateValidator.cpp",
-          "tests/ServerDiscoveryTest.cpp"
+          "crates/bloom-discovery/src/silo.rs",
+          "crates/bloom-discovery/src/mdns.rs",
+          "crates/bloom-discovery/src/validator.rs"
         ]
       }
     ],

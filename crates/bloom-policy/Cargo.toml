@@ -1,0 +1,10 @@
+[package]
+name = "bloom-policy"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Pure playback, track, HDR, audio, subtitle, episode and merge decisions"
+
+[dependencies]
+bloom-models = { path = "../bloom-models" }
+serde_json = "1"

@@ -10,59 +10,12 @@ build-analysis/
 build_verify/
 build-docker/
 build-windows/
-cmake-build-*/
 out/
-_codeql_build_dir/
-third_party/*
-!third_party/monocypher/
-!third_party/monocypher/**
+third_party/
 lib/
 
 # ===========================
-# CMake Generated Files
-# ===========================
-CMakeCache.txt
-CMakeFiles/
-CMakeScripts/
-cmake_install.cmake
-install_manifest.txt
-compile_commands.json
-CTestTestfile.cmake
-_deps/
-*.cmake.in
-
-# ===========================
-# Qt Generated Files
-# ===========================
-# Qt MOC (Meta-Object Compiler)
-moc_*.cpp
-moc_*.h
-qrc_*.cpp
-
-# Qt UI
-ui_*.h
-
-# Qt Resource Compiler
-*.qrc.depends
-
-# Qt Creator
-*.pro.user
-*.pro.user.*
-*.qbs.user
-*.qbs.user.*
-*.autosave
-CMakeLists.txt.user*
-
-# Qt QML Cache
-*.jsc
-*.qmlc
-.qmake.stash
-.qmlcache/
-.rcc/
-.qt/
-
-# ===========================
-# C++ Build Artifacts
+# Build Artifacts
 # ===========================
 # Object files
 *.o
@@ -107,13 +60,6 @@ core.*
 vgcore.*
 
 # ===========================
-# Source Code Exceptions
-# ===========================
-# Allow src/core directory (don't match core dumps in src/)
-!src/core/
-!src/core/**
-
-# ===========================
 # IDE and Editor Files
 # ===========================
 # Visual Studio / Visual Studio Code
@@ -130,10 +76,6 @@ vgcore.*
 
 # CLion / IntelliJ
 .idea/
-cmake-build-*/
-
-# Qt Creator
-*.autosave
 
 # Vim
 *.swp
@@ -147,13 +89,6 @@ cmake-build-*/
 # Sublime Text
 *.sublime-workspace
 *.sublime-project
-
-# ===========================
-# Configuration Files (Keep Example)
-# ===========================
-# Keep example configs but ignore actual user configs
-config/app.json
-!config/app.example.json
 
 # ===========================
 # Operating System Files
@@ -213,7 +148,6 @@ test_*
 !tests/fixtures/**
 *_test
 Testing/
-CTestTestfile.cmake
 
 # ===========================
 # Documentation Build

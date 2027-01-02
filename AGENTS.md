@@ -4,122 +4,105 @@
 playback, Wayland-first Linux, Windows via embedded libmpv. Every screen MUST be
 fully keyboard/gamepad navigable.
 
-Stack: C++23, Qt 6/QML, CMake, mpv (external JSON IPC or embedded libmpv).
-Logic (network, data models, services, policy) lives in C++; QML is UI,
-animation, and theming.
+Rust workspace in `crates/`: UI in [Rune](https://github.com/anomalyco/rune), playback in mpv
+(external JSON IPC or embedded libmpv). Read `docs/rewrite/ARCHITECTURE.md` (crates, rules) and
+`docs/rewrite/DESIGN.md` (TV and desktop layouts) before changing it. `docs/rewrite/parity/<crate>.md`
+lists every feature, where it lives and how it was tried: keep it current in the same change.
+
+Bloom was a C++/Qt app until December 2026. `docs/` describes the Rust app; the parity lists also name
+the C++ files each feature came from. That source is in the git history (`git show 5bbf6c6:src/...`).
 
 ## Build, test, verify
 
-All builds go through Nix; run CMake/Ninja only via `./scripts/dev-build.sh`.
-
-- Incremental build: `./scripts/dev-build.sh` (`--run` to launch, `--tests` to
-  build test targets into `build-dev/`).
-- Run tests: from `build-dev/`,
-  `LC_ALL=C QT_QPA_PLATFORM=offscreen nix develop .. --command ctest --output-on-failure`
-  (add `-R '^NameTest$'` for one test). `LC_ALL=C` is required: under a UTF-8
-  locale `mpv_create()` returns null and libmpv tests fail spuriously.
-- `VisualRegressionTest` always skips locally, so its pass proves nothing.
-  `./src/bloom --test-mode` ignores SIGTERM; kill it explicitly.
-- QML lint: `nix build .#checks.x86_64-linux.qml-lint`.
-- Final verification: `nix flake check` (tests, QML lint, release smoke, pins).
-  CI runs the same checks; sanitizers, TSAN, clang-tidy and coverage run in the
-  scheduled deep-analysis workflow.
-- Live server, display, GPU, and playback contracts are manual validation
+- Build and run: `cargo run -p bloom`, or `./scripts/dev-build.sh` for the pinned toolchain from
+  Nix (`--run` to launch).
+- Tests: `cargo test -p <crate>`; they use no network, no real config directory and no keyring.
+  The UI tests in `crates/bloom` drive the real views with keys, pad and mouse.
+- Pictures of a page without a display: `cargo build -p bloom`, then
+  `target/debug/bloom --snap out.png --scene home-tv --size 1920x1080 --settle`. The scenes are in
+  `crates/bloom/src/main.rs`.
+- Lint: `cargo clippy --workspace --all-targets`; warnings are errors in CI.
+- After changing Cargo.lock: `scripts/collect-crate-licenses.py`. After using a new icon:
+  `scripts/build-icon-fonts.py`.
+- Final verification: `nix flake check`. CI runs the same checks; sanitizers and coverage run in
+  the scheduled deep-analysis workflow.
+- Live server, display, GPU, controller and Windows contracts are manual validation
   (`docs/manual-validation.md`); an unavailable environment is not a pass.
 
-Tests link the narrowest production `Bloom::*` target instead of compiling
-shared `.cpp` files. Library dependencies stay acyclic: models →
-configuration/transport → providers → network services.
+Dependencies between crates stay acyclic: models → configuration/transport → providers →
+services → player and profiles → UI. Only `crates/bloom` may depend on Rune.
 
 ## UI rules
 
-- Navigable views use a `FocusScope` root; non-focusable views use `Item`.
-  Restore focus with `Qt.callLater` after async model updates.
-- Size everything with `Theme` tokens or `Math.round(N * Theme.layoutScale)`.
-  Scaling is resolution- and OS-scaling-independent (`docs/responsive.md`).
-- Show focus with the shared `FocusRing` and selection with `selection*` tokens
-  (the Home hero uses edge light cues instead). Build from shared components
-  (`ActionButton`, `BloomMenu`, `DialogSurface`, `StateMessage`, ...) and
-  semantic tokens in `src/ui/Theme.qml`, the single token source.
-- Follow `docs/style-guide.md`: every page sits on a `StageBackdrop`, cards are
-  `MediaCard`, and only Home, detail pages and the post-playback screens (Up
-  Next, after-movie) carry a hero. The `NavigationBar.qml` top bar floats over
-  pages; non-hero pages start at `Theme.pageMarginTop`, and Up at a page's top
-  edge must reach the bar.
-- Full QML/focus conventions: `docs/developer_notes.md`.
+- TV layout: exactly one element has focus at all times, and everything works with a D-pad,
+  Confirm, Back and Menu. Desktop layout: mouse first, and fully keyboard operable.
+  Both are specified in `docs/rewrite/DESIGN.md`.
+- Sizes come from `metrics.rs`, colours from `theme.rs`. No literal sizes or colours in screens.
+- Build from the parts in `crates/bloom/src/ui/` (`Button`, `Card`, `Menu`, `Dialog`, `Form`,
+  `page`). Focus is the ring; selection is a fill or a mark.
+- A new page gets its rows in `Bloom::rows`, a scene in `main.rs` and a UI test for its focus.
+- Screens ask servers only through `crates/bloom/src/live/`, never on the UI thread.
+- Every page sits on artwork, cards are `Card`, and only Home, title pages, the pages after
+  playback and, on a TV, Discover carry a hero.
 
 ## Ownership map
 
 Each area has one owner. Read its doc before changing it.
 
-- **External mpv process/IPC**: `Bloom::PlayerProcess` (`docs/playback.md`).
-  Fully event-driven; no UI-thread `QProcess::waitFor*`. Preserve graceful
-  quit/escalation, queued replacement playback, bounded IPC deadlines/queues,
-  and per-user/per-instance private endpoints.
-- **Playback backend selection** (`docs/playback.md`): Windows always uses
-  embedded `win-libmpv`. Linux embedded libmpv is validation-only; Wayland
-  defaults to `external-mpv-ipc`, and unsupported embedded conditions fall back
-  to it.
-- **Playback policy**: `Bloom::PlayerPolicy` (`docs/playback.md`). Language,
-  track, HDR, version, completion, and autoplay decisions stay Qt-Core-only,
-  free of I/O and `QObject`. `PlayerController` remains the QML-facing facade.
-- **Display/HDR**: `Bloom::Display`. Asynchronous and generation-safe; external
-  display commands keep deadlines and bounded output. HDR is applied before
-  refresh at startup and restored before refresh.
-- **Audio output**: policy in `Bloom::PlayerPolicy`, endpoints in
-  `Bloom::AudioOutput` (`docs/audio.md`). Provider decode claims stay
-  independent of encoded output support. Selectors list only the active mpv
-  driver's endpoints. A missing saved device resolves to `auto` without being
-  overwritten. Only WASAPI gets exclusive access; every other driver keeps
+- **External mpv process/IPC**: `bloom-mpv`, `process.rs` (`docs/playback.md`). No call waits for
+  mpv. Preserve graceful quit/escalation, queued replacement playback, bounded IPC
+  deadlines/queues, and per-user/per-instance private endpoints. Stream addresses and headers never
+  go on a command line.
+- **Playback backend selection**: `bloom-mpv`, `factory.rs` (`docs/playback.md`). Windows always
+  embeds libmpv (`win-libmpv`). Linux defaults to `external-mpv-ipc`; embedded libmpv is opt-in
+  there and falls back to it.
+- **Playback policy**: `bloom-policy` (`docs/playback.md`). Language, track, HDR, version,
+  completion, audio and autoplay decisions stay pure: no I/O. `bloom-player` carries them out.
+- **Display/HDR**: `bloom-mpv`, `display/` (`docs/linux-hdr.md`). A newer call replaces the running
+  one; external display commands keep deadlines and bounded output. HDR is applied before refresh at
+  startup and restored before refresh.
+- **Audio output**: policy in `bloom-policy`, endpoints in `bloom-mpv`, `audio.rs`
+  (`docs/audio.md`). Provider decode claims stay independent of encoded output support. Selectors
+  list only the active mpv driver's endpoints. A missing saved device resolves to `auto` without
+  being overwritten. Only WASAPI gets exclusive access; every other driver keeps
   `audio-exclusive=no`.
-- **HTTP**: `HttpTransport` (`docs/services.md`). Bounded attempt and
-  unauthorized-recovery deadlines. Retries are chosen by operation semantics:
-  safe reads (including read-only `POST` queries) use `Idempotent`, mutations
-  default to `Never`, replayable mutations need a stable idempotency mechanism.
-  `RetryPolicy::maxAttempts` includes the first attempt. Provider parsing stays
-  outside the transport; network, HTTP, and provider error fields stay separate.
-- **Providers** (`docs/provider-architecture.md`,
-  `docs/canonical-models.md`): wire DTOs stay inside provider adapters and
-  `LibraryService` request handling; view models, QML, and player code consume
-  connection-scoped canonical projections only, with camelCase keys. Providers
-  own playback lifecycle and report serialization. Jellyfin requests use only
-  non-obsolete operations and parameters from the pinned OpenAPI contract
-  (`docs/provider-compatibility.md`). Only movie and series libraries exist in
-  the app: `LibraryKinds` drops every other type where views enter, and search
-  goes around them. Collections are a browse view over movie and series
-  titles (a library's Collections view, the detail pages' "Part of" shelf),
-  never a library kind, so Jellyfin `boxsets` views stay out.
-- **Image cache**: `Bloom::ImageCache`. SQLite and disk files
-  belong to its dedicated worker; its `QSqlDatabase` stays on that thread.
-  Provider image jobs coalesce identical identity-and-size requests; QML
-  responses subscribe to jobs and own no download/decode work.
-- **Updates**: `Bloom::Updater` (`docs/updates.md`). Manifests stay
-  Ed25519-signed, HTTPS/origin-restricted, and size/deadline-bounded. Installer
-  bytes are hashed incrementally and finalized atomically before any Windows
-  elevation.
-- **Bloom profiles (spaces in the UI)**: `Bloom::Profiles` (repository, merge
-  policy) and `Bloom::Workspace` (`WorkspaceController`, `MergedCatalogService`)
-  (`docs/profiles.md`). `AuthenticationService` keeps one live session;
-  switching never deletes credentials, and merged items route to their owning
-  connection before details, playback, or writes. Merge logic stays in C++,
-  never in QML; `memberId` never enters `MediaRef` or caches.
+- **HTTP**: `bloom-http` (`docs/services.md`). Bounded attempt and unauthorized-recovery deadlines.
+  Retries are chosen by operation semantics: safe reads (including read-only `POST` queries) are
+  idempotent, mutations default to never, replayable mutations need a stable idempotency mechanism.
+  The attempt limit includes the first attempt. Provider parsing stays outside the transport;
+  network, HTTP, and provider error fields stay separate.
+- **Providers**: `bloom-jellyfin`, `bloom-silo` (`docs/provider-architecture.md`,
+  `docs/canonical-models.md`). Wire JSON stays inside them and request handling in `bloom-services`;
+  everything else uses `bloom-models`. Providers own playback lifecycle and report serialization.
+  Jellyfin requests use only non-obsolete operations and parameters from the pinned OpenAPI contract
+  (`docs/provider-compatibility.md`). Only movie and series libraries exist in the app: every other
+  type is dropped where views enter, and search goes around them. Collections are a browse view over
+  movie and series titles (a library's Collections view, the detail pages' "Part of" shelf), never a
+  library kind, so Jellyfin `boxsets` views stay out.
+- **Image cache**: `bloom-images` (`docs/images.md`). Identical identity-and-size requests share one
+  load. Cache identities never hold credentials or signed URLs.
+- **Updates**: `bloom-updates` (`docs/updates.md`). Manifests stay Ed25519-signed,
+  HTTPS/origin-restricted, and size/deadline-bounded. Installer bytes are hashed incrementally and
+  finalized atomically before any Windows elevation.
+- **Bloom profiles (spaces in the UI)**: `bloom-profiles` (`docs/profiles.md`). One live session;
+  switching never deletes credentials, and merged items route to their owning connection before
+  details, playback, or writes. Merge logic stays out of the UI; a space's member id never enters a
+  `MediaRef` or a cache.
 
 ## Windows embedded playback guardrail
 
-With `win-libmpv` (`--wid` child window), native composition occludes in-scene
-QML layered above `VideoSurface`. Render playback controls, and any app overlay
-that must show during playback (for example the paused screensaver), in a
-dedicated transparent top-level `Window` synced to the app window geometry.
+With `win-libmpv` mpv draws into a child window (`--wid`), which covers whatever the app's own window
+draws there. Playback controls, and any app overlay that must show during playback (for example the
+paused screensaver), need a transparent top-level window over it.
 
-Changes to `src/ui/Main.qml`, `src/ui/VideoSurface.qml`,
-`src/ui/EmbeddedPlaybackOverlay.qml`, or `src/player/backend/WindowsMpvBackend.*`
-need manual runtime validation: controls visible above video, and no video
-move/clip across show/hide, resize, minimize/restore, maximize, and fullscreen.
+Changes to `crates/bloom-mpv/src/windows.rs`, `crates/bloom-mpv/src/windows/` or the player overlay in
+`crates/bloom/src/screens/player.rs` need manual runtime validation: controls visible above video,
+and no video move/clip across show/hide, resize, minimize/restore, maximize, and fullscreen.
 
 ## Conventions
 
-- C++: PascalCase classes, camelCase methods, `m_` members. QML: PascalCase
-  components, camelCase properties.
+- Rust as `docs/rewrite/ARCHITECTURE.md` describes: typed models, small modules, comments that
+  say why. `bloom` forbids `unsafe`; other crates use it for platform calls only.
 - Commits follow Conventional Commits (`docs/conventional-commits.md`).
 - Update the relevant `docs/` page in the same change. A new major component
   gets its own page plus a line below. Edit this file only for architecture or
@@ -131,25 +114,25 @@ move/clip across show/hide, resize, minimize/restore, maximize, and fullscreen.
   `docs/WINDOWS-BUILD.md`, `docs/WINDOWS-README.md`
 - mpv, playback, reporting → `docs/playback.md`; Dolby Vision/FEL and mpv pins
   → `docs/dolby-vision.md`
+- HDR and refresh rate per Linux desktop → `docs/linux-hdr.md`
 - Server and local seek previews → `docs/seek-previews.md`
 - Audio metadata, output policy, device selection → `docs/audio.md`
-- Service registration and init order → `docs/services.md`
-- Settings and `ConfigManager` properties → `docs/config.md`
+- Services, start and stop order, threads, HTTP rules → `docs/services.md`
+- Settings and the files they live in → `docs/config.md`
 - Server connections, credentials, adapters → `docs/provider-architecture.md`;
   Jellyfin/Silo contract pins → `docs/provider-compatibility.md`
 - Canonical media/artwork/playback models → `docs/canonical-models.md`
 - Finding servers on the local network (mDNS, Jellyfin broadcast) →
   `docs/server-discovery.md`
 - Bloom profiles (spaces), merged reads, routing → `docs/profiles.md`
-- View models and loading/error state → `docs/viewmodels.md`
+- How pages get their data, loading and error state → `docs/page-data.md`
 - Page anatomy, heroes, shelves, cards, adding a screen → `docs/style-guide.md`
 - Theme tokens, navigation bar, shared components → `docs/theme.md`; scaling math and
   ultrawide layout → `docs/responsive.md`
-- QML, focus, logging conventions → `docs/developer_notes.md`
 - Keyboard/controller bindings → `docs/input-bindings.md`
 - Accessibility roles and names → `CONTRIBUTING.md`
 - Home hero → `docs/hero-banner.md`; screensaver → `docs/screensaver.md`
-- Rounded images and the `ImageCacheProvider` path → `docs/images.md`
+- Image cache → `docs/images.md`
 - Silo poster badges (card overlays) → `docs/poster-badges.md`
 - Intro/recap/credits segments → `docs/media-segments.md`
 - Media requests (Seerr, Silo) and Discover → `docs/seerr.md`

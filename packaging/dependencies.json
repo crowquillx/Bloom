@@ -1,31 +1,31 @@
 {
   "schema": 1,
-  "qt": {
-    "version": "6.12.0",
-    "windows_arch": "win64_msvc2022_64"
+  "rust": {
+    "version": "1.99.1",
+    "linux_sha256": "231fcae47ee950621374725b5fc3b5441d2fbda2955ac45dd7dc816d8876cfe7"
   },
   "mpv": {
-    "version": "0.41.0-1200-gdde067107",
-    "describe": "v0.41.0-1200-gdde067107",
-    "version_nix": "0.41.0-unstable-2026-10-16",
-    "source_revision": "dde0671072723c311df874a32dc4e48b5197ca62",
-    "libplacebo_version": "7.376.0",
-    "libplacebo_revision": "0df80ae5229e8e520c0fa4e3d666098a3ffa1cbc",
+    "version": "0.42.0-269-gafd386480",
+    "describe": "v0.42.0-269-gafd386480",
+    "version_nix": "0.42.0-unstable-2026-12-06",
+    "source_revision": "afd386480c27e8556e9fdef503a9ca82ab754d4f",
+    "libplacebo_version": "7.414.0",
+    "libplacebo_revision": "bd819969bc5de677e9ed01bba984d8799a7ea04e",
     "linux_ffmpeg_version": "9.0.2",
-    "windows_release_tag": "20261017",
-    "windows_sdk_version": "20261017-git-dde0671072",
-    "windows_sdk_sha256": "d6638b2b40561e6071627f39ad60a38e15721dc87a49f244b897911ea2edfd9f",
+    "windows_release_tag": "20261210",
+    "windows_sdk_version": "20261210-git-afd386480c",
+    "windows_sdk_sha256": "9f7cb0c52e4e1297aa5ab2e33fe59273b81646a8d93b9361042d8d4c875d3af5",
     "windows_sdk_urls": [
-      "https://github.com/crowquillx/Bloom/releases/download/deps-mpv-20261017-git-dde0671072/mpv-dev-x86_64-20261017-git-dde0671072.7z",
-      "https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261017/mpv-dev-x86_64-20261017-git-dde0671072.7z"
+      "https://github.com/crowquillx/Bloom/releases/download/deps-mpv-20261210-git-afd386480c/mpv-dev-x86_64-20261210-git-afd386480c.7z",
+      "https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261210/mpv-dev-x86_64-20261210-git-afd386480c.7z"
     ],
     "windows_stack": {
-      "mpv": "v0.41.0-1200-gdde067107",
-      "ffmpeg": "N-127602-g2d49d0e62",
-      "ffmpeg_revision": "2d49d0e62438507f40409a4d5ca978563202dcf3",
-      "libplacebo": "v7.376.0 (v7.360.0-171-g0df80ae-dirty)"
+      "mpv": "v0.42.0-269-gafd386480",
+      "ffmpeg": "N-129782-ga08586ab6",
+      "ffmpeg_revision": "a08586ab61540afbf523538f6896af8969a22483",
+      "libplacebo": "v7.414.0 (v7.387.0-254-gbd81996-dirty)"
     },
-    "source_sha256": "f4f15979ee107f51b17e4283d02da6832aec4b180f4a925292293f45ebcccb20",
+    "source_sha256": "9800478bc34bc075f986cbac1578ed494c28c26ef4608907f60469d3d33302ef",
     "linux_ffmpeg_sha256": "8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e"
   },
   "dolby_vision_fel": {
@@ -41,8 +41,6 @@
     "image": "docker://ubuntu@sha256:023f8a753c22258c9fe2d0005a7d28258038da7d620e9f93e9ad78aa266f9f11",
     "linuxdeploy_version": "1-alpha-20251107-1",
     "linuxdeploy_sha256": "c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d",
-    "linuxdeploy_qt_version": "1-alpha-20250213-1",
-    "linuxdeploy_qt_sha256": "15106be885c1c48a021198e7e1e9a48ce9d02a86dd0a1848f00bdbf3c1c92724",
     "mpv_source": "pinned-source",
     "fel_capable": true,
     "wayland_version": "1.23.1",
@@ -61,10 +59,6 @@
     "branch": "6.10",
     "sdk_commit": "362d29ef048c5e7527d1755febd7c3f3e098be64bc7546c4274b32a98720a37e",
     "platform_commit": "bf12aa1a74c99ff1c74c90a7caf2234056d8b4e0b19f94c7f3ddc4ade7a639a6"
-  },
-  "gtest": {
-    "version": "1.17.0",
-    "commit": "52eb8108c5bdec04579160ae17225d66034bd723"
   },
   "zimg": {
     "version": "3.0.6",

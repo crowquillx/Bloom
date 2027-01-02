@@ -10,34 +10,37 @@ pkgdesc="Media client for Jellyfin and Silo servers"
 arch=('x86_64')
 url="https://github.com/crowquillx/Bloom"
 license=('MIT')
-# Replaces the old non-git package; pacman offers to remove it on install.
-provides=("${pkgname%-git}")
-conflicts=("${pkgname%-git}")
+# Bloom opens all but gcc-libs at run time, so namcap calls them unneeded.
 depends=(
-    'qt6-base>=6.10'
-    'qt6-declarative>=6.10'
-    'qt6-multimedia>=6.10'
-    'qt6-wayland>=6.10'
-    'qt6-5compat>=6.10'
-    'qt6-imageformats>=6.10'
-    'qt6-svg>=6.10'
-    'sqlite'
+    'fontconfig'
+    'gcc-libs'
+    'libx11'
+    'libxcb'
+    'libxcursor'
+    'libxi'
+    'libxkbcommon'
+    'libxkbcommon-x11'
     'mpv'
-    'libsecret'
-    'sdl2'
+    'vulkan-driver'
+    'vulkan-icd-loader'
+    'wayland'
+)
+optdepends=(
+    'libpulse: notice audio output changes while nothing plays'
+    'org.freedesktop.secrets: keep sign-ins in a keyring'
 )
 makedepends=(
-    'cmake'
-    'ninja'
+    'cargo'
     'git'
-    'pkgconf'
-    'qt6-tools>=6.10'
-    'qt6-shadertools>=6.10'
 )
+# Replaces the old non-git package; pacman offers to remove it on install.
 provides=('bloom-jellyfin')
 conflicts=('bloom-jellyfin')
 source=("$_srcname::git+https://github.com/crowquillx/Bloom.git#branch=main")
 sha256sums=('SKIP')
+# makepkg's LTO flags reach the C code in SQLite and ring, whose objects Rust's
+# linker step then cannot read.
+options=('!lto')
 
 pkgver() {
     cd "$_srcname"
@@ -47,17 +50,23 @@ pkgver() {
         "$(git rev-parse --short=7 HEAD)"
 }
 
+prepare() {
+    cd "$_srcname"
+    export CARGO_HOME="$srcdir/cargo-home"
+    cargo fetch --locked --target x86_64-unknown-linux-gnu
+}
+
 build() {
-    # Arch provides mpv/libmpv; do not copy libmpv beside Bloom.
-    cmake -S "$_srcname" -B build -G Ninja \
-        -DCMAKE_BUILD_TYPE=Release \
-        -DCMAKE_INSTALL_PREFIX=/usr \
-        -DBUILD_TESTING=OFF \
-        -DBLOOM_BUNDLE_LIBMPV=OFF
-    cmake --build build
+    cd "$_srcname"
+    export CARGO_HOME="$srcdir/cargo-home"
+    # .cargo/config.toml asks for clang and mold, which only speed up
+    # development builds. An empty RUSTFLAGS overrides its flags.
+    export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=cc RUSTFLAGS="${RUSTFLAGS:-}"
+    cargo build --release --frozen --package bloom
 }
 
 package() {
-    DESTDIR="$pkgdir" cmake --install build
-    install -Dm644 "$_srcname/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+    cd "$_srcname"
+    bash packaging/linux/install.sh target/release/bloom "$pkgdir/usr"
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }

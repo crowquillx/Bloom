@@ -45,6 +45,7 @@
                   appstream
                   bash
                   bubblewrap
+                  cargo
                   coreutils
                   curl
                   docker-client
@@ -102,6 +103,10 @@
         {
           inherit bloom;
           tests = pkgs.callPackage ./nix/tests.nix { inherit mpv; };
+          clippy = pkgs.callPackage ./nix/tests.nix {
+            inherit mpv;
+            lint = true;
+          };
           seek-preview-no-scripting =
             pkgs.runCommand "bloom-seek-preview-no-scripting" { nativeBuildInputs = [ pkgs.python3 ]; }
               ''
@@ -134,13 +139,10 @@
                 finally:
                     libmpv.mpv_terminate_destroy(handle)
                 PY
-                # LD_LIBRARY_PATH wins over the helper's RUNPATH, so the
-                # self-test links the scripting-free libmpv.
-                LD_LIBRARY_PATH="${mpvNoScripting}/lib" \
-                  ${bloom}/bin/bloom-seek-preview --self-test
+                BLOOM_LIBMPV="${mpvNoScripting}/lib/libmpv.so.2" \
+                  ${bloom}/bin/bloom --seek-preview-helper --self-test
                 touch "$out"
               '';
-          qml-lint = pkgs.callPackage ./nix/qml-lint.nix { inherit mpv; };
           mpv-fel-capability =
             pkgs.runCommand "bloom-mpv-fel-capability"
               {
@@ -149,10 +151,14 @@
               ''
                 export HOME="$TMPDIR/home"
                 mkdir -p "$HOME"
-                # Probe the exact mpv that Bloom puts on PATH, plus the libmpv it links.
+                # Probe the exact mpv that Bloom puts on PATH, plus the libmpv it loads.
                 bloom_wrapper="${bloom}/bin/bloom"
                 grep -aqF "${mpv}/bin" "$bloom_wrapper" || {
                   echo "Bloom wrapper does not put the pinned mpv on PATH" >&2
+                  exit 1
+                }
+                test "$(readlink -f ${bloom}/lib/bloom/libmpv.so.2)" = "$(readlink -f ${mpv}/lib/libmpv.so.2)" || {
+                  echo "Bloom does not load the pinned libmpv" >&2
                   exit 1
                 }
                 python3 -I ${./scripts/check-mpv-fel-capability.py} \
@@ -178,26 +184,7 @@
                   --check-pins
                 touch "$out"
               '';
-          release-smoke =
-            pkgs.runCommand "bloom-release-smoke"
-              {
-                nativeBuildInputs = [ pkgs.gnugrep ];
-              }
-              ''
-                export HOME="$TMPDIR/home"
-                export XDG_CACHE_HOME="$TMPDIR/cache"
-                mkdir -p "$HOME" "$XDG_CACHE_HOME"
-                export FONTCONFIG_FILE=${pkgs.fontconfig.out}/etc/fonts/fonts.conf
-                export LC_ALL=C.UTF-8
-                export QT_QPA_PLATFORM=offscreen
-                output="$(${bloom}/bin/bloom --version 2>&1)"
-                printf '%s\n' "$output"
-                test "$output" = "Bloom ${bloom.version}"
-                help_output="$(${bloom}/bin/bloom --help 2>&1)"
-                printf '%s\n' "$help_output" | grep -F -- "--verbose, -v"
-                ${bloom}/bin/bloom-seek-preview --self-test
-                touch "$out"
-              '';
+          release-smoke = pkgs.callPackage ./nix/release-smoke.nix { inherit bloom; };
           automation-lint =
             pkgs.runCommand "bloom-automation-lint"
               {
@@ -209,7 +196,7 @@
               ''
                 # Globs, so new scripts and workflows are linted without
                 # editing this list.
-                shellcheck ${./scripts}/*.sh ${./packaging/portable}/*.sh
+                shellcheck ${./scripts}/*.sh ${./packaging/portable}/*.sh ${./packaging/linux}/*.sh
                 actionlint ${./.github/workflows}/*.yml
                 touch "$out"
               '';
@@ -222,8 +209,8 @@
                 ];
               }
               ''
-                desktop-file-validate ${./src/resources/linux/com.github.crowquillx.Bloom.desktop}
-                appstreamcli validate --no-net ${./src/resources/linux/com.github.crowquillx.Bloom.metainfo.xml}
+                desktop-file-validate ${./packaging/linux/com.github.crowquillx.Bloom.desktop}
+                appstreamcli validate --no-net ${./packaging/linux/com.github.crowquillx.Bloom.metainfo.xml}
                 touch "$out"
               '';
           release-manifest =
@@ -234,7 +221,8 @@
               ''
                 jq -e '
                   .schema == 1 and
-                  (.qt.version | type == "string") and
+                  (.rust.version | type == "string") and
+                  (.rust.linux_sha256 | length == 64) and
                   (.mpv.version | type == "string") and
                   (.mpv.source_revision | length == 40) and
                   (.mpv.windows_sdk_sha256 | length == 64) and
@@ -242,9 +230,7 @@
                   (.dolby_vision_fel.mpv_merge_commit | length == 40) and
                   (.portable.image | startswith("docker://")) and
                   (.flatpak.sdk_commit | length == 64) and
-                  (.flatpak.platform_commit | length == 64) and
-                  (.gtest.version | type == "string") and
-                  (.gtest.commit | length == 40)
+                  (.flatpak.platform_commit | length == 64)
                 ' ${./packaging/dependencies.json} >/dev/null
                 touch "$out"
               '';
@@ -256,71 +242,53 @@
         let
           pkgs = import nixpkgs { inherit system; };
           bloom = self.packages.${system}.bloom;
-          commonPackages = with pkgs; [
+          inherit (self.packages.${system}) mpv;
+          pins = pkgs.lib.importJSON ./packaging/dependencies.json;
+          packages = with pkgs; [
             appstream
             cachix
-            ccache
+            cargo
+            clang
+            clippy
             desktop-file-utils
             flatpak
             flatpak-builder
             gdb
             git
             jq
+            mold
+            mpv
             nixfmt
             podman
             python3
+            rust-analyzer
+            rustc
+            rustfmt
             skopeo
           ];
-          commonShellArgs = {
-            inputsFrom = [ bloom ];
-            packages = commonPackages;
-            shellHook = ''
-              export QT_PLUGIN_PATH="${
-                pkgs.lib.makeSearchPath "lib/qt-6/plugins" [
-                  pkgs.qt6.qtbase
-                  pkgs.qt6.qtdeclarative
-                  pkgs.qt6.qtimageformats
-                  pkgs.qt6.qtmultimedia
-                  pkgs.qt6.qtsvg
-                  pkgs.qt6.qtwayland
-                ]
-              }''${QT_PLUGIN_PATH:+:$QT_PLUGIN_PATH}"
-              export QML2_IMPORT_PATH="${
-                pkgs.lib.makeSearchPath "lib/qt-6/qml" [
-                  pkgs.qt6.qt5compat
-                  pkgs.qt6.qtbase
-                  pkgs.qt6.qtdeclarative
-                  pkgs.qt6.qtmultimedia
-                  pkgs.qt6.qtsvg
-                  pkgs.qt6.qtwayland
-                ]
-              }''${QML2_IMPORT_PATH:+:$QML2_IMPORT_PATH}"
-              export QT_QUICK_CONTROLS_STYLE="''${QT_QUICK_CONTROLS_STYLE:-Basic}"
-              export QML_DISABLE_DISK_CACHE="''${QML_DISABLE_DISK_CACHE:-1}"
-              export QT_MEDIA_BACKEND="''${QT_MEDIA_BACKEND:-ffmpeg}"
-              echo "Bloom development shell"
-              echo "  build:    nix build"
-              echo "  run:      nix run"
-              echo "  validate: nix flake check"
-              echo "  package:  nix run .#package-linux -- --output dist"
-            '';
+          env = {
+            BLOOM_PINNED_MPV_DESCRIBE = pins.mpv.describe;
+            # Bloom opens these with dlopen. As a RUNPATH they reach only the
+            # program itself, not the mpv or other tools it starts. Added to the
+            # flags in .cargo/config.toml.
+            CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "-C link-arg=-Wl,-rpath,${
+              pkgs.lib.makeLibraryPath (bloom.runtimeLibraries ++ [ mpv ])
+            }";
+            RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";
           };
+          shellHook = ''
+            echo "Bloom development shell"
+            echo "  build:    nix build"
+            echo "  run:      nix run"
+            echo "  validate: nix flake check"
+            echo "  package:  nix run .#package-linux -- --output dist"
+          '';
         in
         {
-          default = pkgs.mkShell (commonShellArgs // { name = "bloom"; });
-          analysis = pkgs.mkShell (
-            commonShellArgs
-            // {
-              name = "bloom-analysis";
-              packages = commonPackages ++ [
-                pkgs.clang-tools
-                pkgs.gcovr
-              ];
-              shellHook = commonShellArgs.shellHook + ''
-                export BLOOM_ANALYSIS_SHELL=1
-              '';
-            }
-          );
+          default = pkgs.mkShell {
+            name = "bloom";
+            inherit packages env shellHook;
+          };
         }
       );
 

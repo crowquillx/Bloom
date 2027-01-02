@@ -1,0 +1,28 @@
+[package]
+name = "bloom-config"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Settings, credentials, input bindings, disk caches and logging"
+
+[dependencies]
+bloom-models = { path = "../bloom-models" }
+bloom-rt = { path = "../bloom-rt" }
+gethostname = "1"
+log = { version = "0.4", features = ["std"] }
+rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
+serde = "1"
+serde_json = "1"
+uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+evdev = "0.13"
+# 6 needs a newer zbus than the workspace uses.
+secret-service = { version = "5", features = ["rt-async-io-crypto-rust"] }
+
+[target.'cfg(windows)'.dependencies]
+gilrs = "0.11"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Credentials"] }
+
+[dev-dependencies]
+tempfile = "3"

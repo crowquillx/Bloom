@@ -14,6 +14,12 @@ finish-args:
   # the host; older hosts ignore it and gamepads stay unavailable.
   - --device=input
   - --talk-name=org.freedesktop.secrets
+  # HDR and refresh rate on GNOME and Cinnamon. KDE does it over Wayland. The sockets of Sway,
+  # Hyprland and Umbriel stay out: whoever reaches them can run any program outside the sandbox.
+  - --talk-name=org.gnome.Mutter.DisplayConfig
+  - --talk-name=org.cinnamon.Muffin.DisplayConfig
+  # gamescope takes the refresh rate over its own socket. It runs no programs for those who reach it.
+  - --filesystem=xdg-run/gamescope-0
   - --env=BLOOM_FLATPAK=1
 modules:
   - name: mpv
@@ -36,7 +42,7 @@ modules:
     sources:
       - type: git
         url: https://github.com/mpv-player/mpv.git
-        commit: dde0671072723c311df874a32dc4e48b5197ca62
+        commit: afd386480c27e8556e9fdef503a9ca82ab754d4f
     post-install:
       # Fail the build if the runtime cannot parse the FEL option.
       - /app/bin/mpv --no-config --vf=format=dolbyvision=yes:enhancement-layer=yes --version
@@ -63,7 +69,7 @@ modules:
             sha256: c295a2ba8a06434d4bdc5c2208f8a825285210d71d91d572329b2c51fd0d4d03
       # FFmpeg 9.0 is the first release with the `dovi_split` BSF that mpv
       # needs to split the Profile 7 EL. Installed under /app with its own
-      # sonames, so it does not replace the runtime FFmpeg used by Qt.
+      # sonames, so it does not replace the runtime's FFmpeg.
       - name: zimg
         config-opts:
           - --disable-static
@@ -109,7 +115,7 @@ modules:
           - type: archive
             url: https://github.com/libass/libass/releases/download/0.17.4/libass-0.17.4.tar.xz
             sha256: 78f1179b838d025e9c26e8fef33f8092f65611444ffa1bfc0cfac6a33511a05a
-      # libplacebo API >= 370 (FEL composition) is not in a release yet.
+      # The revision in the Windows SDK, for the same picture on every platform.
       - name: libplacebo
         buildsystem: meson
         config-opts:
@@ -122,17 +128,38 @@ modules:
         sources:
           - type: git
             url: https://github.com/haasn/libplacebo.git
-            commit: 0df80ae5229e8e520c0fa4e3d666098a3ffa1cbc
+            commit: bd819969bc5de677e9ed01bba984d8799a7ea04e
+  # The toolchain pinned in packaging/dependencies.json, only for the build.
+  - name: rust
+    buildsystem: simple
+    # Splitting the debug symbols off breaks the toolchain's own libLLVM.
+    build-options:
+      no-debuginfo: true
+      strip: false
+    build-commands:
+      - ./install.sh --prefix=/app/rust --disable-ldconfig
+        --components=rustc,cargo,rust-std-x86_64-unknown-linux-gnu
+    cleanup:
+      - '*'
+    sources:
+      - type: archive
+        url: https://static.rust-lang.org/dist/rust-1.99.1-x86_64-unknown-linux-gnu.tar.xz
+        sha256: 231fcae47ee950621374725b5fc3b5441d2fbda2955ac45dd7dc816d8876cfe7
+  # Builds without network. scripts/package-flatpak.sh vendors the crates from
+  # Cargo.lock and fills in the metadata below.
   - name: bloom
-    buildsystem: cmake-ninja
-    config-opts:
-      - -DCMAKE_BUILD_TYPE=Release
-      - -DCMAKE_INSTALL_PREFIX=/app
-      - -DBUILD_TESTING=OFF
-      - -DBLOOM_BUILD_CHANNEL=stable
+    buildsystem: simple
+    build-options:
+      append-path: /app/rust/bin
+      env:
+        CARGO_HOME: /run/build/bloom/cargo-home
+        BLOOM_BUILD_CHANNEL: stable
+        BLOOM_BUILD_ID: ''
+        BLOOM_PINNED_MPV_DESCRIBE: v0.42.0-269-gafd386480
+    build-commands:
+      - cargo build --release --frozen --package bloom --jobs "$FLATPAK_BUILDER_N_JOBS"
+      - bash packaging/linux/install.sh target/release/bloom /app
+      - /app/bin/bloom --seek-preview-helper --self-test
     sources:
       - type: dir
-        path: ../..
-    post-install:
-      - test -x /app/bin/bloom-seek-preview
-      - /app/bin/bloom-seek-preview --self-test
+        path: ../../.flatpak-builder/bloom-source

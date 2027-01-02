@@ -1,0 +1,8 @@
+# Tests that leak on purpose, for LeakSanitizer (scripts/run-sanitizers.sh).
+# Subscriptions that live as long as the program:
+leak:a_change_handler_may_use_the_config
+leak:the_configured_size_applies_at_once
+# Leaked to get a static reference:
+leak:bloom_updates::manifest::tests::test_keys
+# A process that ends while its helper runs:
+leak:shut_down_while_running

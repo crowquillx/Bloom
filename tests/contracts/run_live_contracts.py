@@ -1023,7 +1023,7 @@ def main(argv: list[str] | None = None):
         "sourceRevision": data["snapshot"]["siloRevision"] if surface == "silo-native-v2" else None,
         "systemInfo": driver.system_info if surface == "silo-native-v2" else None,
         "observedAt": datetime.now(timezone.utc).isoformat(),
-        "clientSourceSha256": hashlib.sha256((Path(__file__).resolve().parents[2] / "src/providers/silo/SiloPlaybackProvider.cpp").read_bytes()).hexdigest() if surface == "silo-native-v2" else None,
+        "clientSourceSha256": hashlib.sha256((Path(__file__).resolve().parents[2] / "crates/bloom-silo/src/playback/mod.rs").read_bytes()).hexdigest() if surface == "silo-native-v2" else None,
         "results": [asdict(result) for result in results],
     }
     if args.output:

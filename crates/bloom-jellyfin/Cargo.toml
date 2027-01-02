@@ -1,0 +1,16 @@
+[package]
+name = "bloom-jellyfin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Jellyfin's wire contract: request building and response mapping, without I/O"
+
+[dependencies]
+bloom-models = { path = "../bloom-models" }
+serde_json = "1"
+url = "2"
+
+[dev-dependencies]
+jiff = { version = "0.2", features = ["serde"] }
+serde = "1"
+bloom-http = { path = "../bloom-http" }

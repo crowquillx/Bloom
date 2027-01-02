@@ -1,56 +1,37 @@
 #!/usr/bin/env bash
+# Runs the tests of every crate and reports the lines they cover.
+#
+# nixpkgs builds rustc with another LLVM than the profile runtime inside it, so
+# nothing reads the profiles it writes. This uses the pinned toolchain from
+# rustup and its own LLVM tools.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-BUILD_DIR="${BLOOM_ANALYSIS_BUILD_DIR:-$ROOT/build-analysis/coverage}"
 REPORT_DIR="${BLOOM_COVERAGE_REPORT_DIR:-$ROOT/build-analysis/coverage-report}"
 JOBS="${BLOOM_BUILD_JOBS:-$(nproc)}"
+CARGO_LLVM_COV_VERSION=0.9.0
+command -v rustup >/dev/null || { echo "rustup is required for the matching LLVM tools" >&2; exit 1; }
 
-if [[ -z "${BLOOM_ANALYSIS_SHELL:-}" ]]; then
-    exec nix develop "$ROOT#analysis" --command "$ROOT/scripts/run-coverage.sh"
-fi
+RUST_VERSION="$(python3 -c "import json; print(json.load(open('$ROOT/packaging/dependencies.json'))['rust']['version'])")"
+rustup toolchain install "$RUST_VERSION" --profile minimal --no-self-update --component llvm-tools
+export RUSTUP_TOOLCHAIN="$RUST_VERSION"
 
-for required_command in cmake gcovr jq; do
-    command -v "$required_command" >/dev/null || {
-        echo "Required coverage command not found: $required_command" >&2
-        exit 1
-    }
-done
+export CARGO_TARGET_DIR="${BLOOM_ANALYSIS_BUILD_DIR:-$ROOT/build-analysis/coverage}"
+# Overrides .cargo/config.toml, which needs clang and mold.
+export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=cc RUSTFLAGS=""
+cargo install --locked --version "$CARGO_LLVM_COV_VERSION" --root "$CARGO_TARGET_DIR/tools" --jobs "$JOBS" cargo-llvm-cov
+export PATH="$CARGO_TARGET_DIR/tools/bin:$PATH"
 
-cmake -S "$ROOT" -B "$BUILD_DIR" -G Ninja \
-    -DCMAKE_BUILD_TYPE=Debug \
-    -DBUILD_TESTING=ON \
-    -DBLOOM_BUILD_VISUAL_TESTS=OFF \
-    -DBLOOM_BUNDLE_LIBMPV=OFF \
-    -DBLOOM_ENABLE_COVERAGE=ON
-cmake --build "$BUILD_DIR" --parallel "$JOBS"
-
-configured_root="$(sed -n 's/^CMAKE_HOME_DIRECTORY:INTERNAL=//p' "$BUILD_DIR/CMakeCache.txt")"
-if [[ "$configured_root" != "$ROOT" ]]; then
-    echo "Refusing to clear coverage counters outside Bloom's configured build tree: $BUILD_DIR" >&2
-    exit 1
-fi
-find "$BUILD_DIR" -type f -name '*.gcda' -delete
-
-export QT_QPA_PLATFORM=offscreen
-ctest --test-dir "$BUILD_DIR" --output-on-failure --timeout 120 \
-    --exclude-regex '^VisualRegressionTest$'
-
-cmake -E make_directory "$REPORT_DIR"
-gcovr --root "$ROOT" \
-    --filter "$ROOT/src" \
-    --exclude "$ROOT/src/test" \
-    --exclude-unreachable-branches \
-    --exclude-throw-branches \
-    --xml "$REPORT_DIR/coverage.xml" \
-    --xml-pretty \
-    --html-details "$REPORT_DIR/coverage.html" \
-    --json-summary "$REPORT_DIR/coverage-summary.json" \
-    --json-summary-pretty \
-    "$BUILD_DIR"
+cd "$ROOT"
+mkdir -p "$REPORT_DIR"
+cargo llvm-cov --locked --workspace --no-report --jobs "$JOBS"
+cargo llvm-cov report --cobertura --output-path "$REPORT_DIR/coverage.xml"
+cargo llvm-cov report --html --output-dir "$REPORT_DIR"
+cargo llvm-cov report --json --summary-only --output-path "$REPORT_DIR/coverage-summary.json"
 jq -r '
-    "Lines:     \(.line_covered)/\(.line_total) (\(.line_percent)%)",
-    "Functions: \(.function_covered)/\(.function_total) (\(.function_percent)%)",
-    "Branches:  \(.branch_covered)/\(.branch_total) (\(.branch_percent)%)"
+    .data[0].totals |
+    "Lines:     \(.lines.covered)/\(.lines.count) (\(.lines.percent * 10 | round / 10)%)",
+    "Functions: \(.functions.covered)/\(.functions.count) (\(.functions.percent * 10 | round / 10)%)",
+    "Regions:   \(.regions.covered)/\(.regions.count) (\(.regions.percent * 10 | round / 10)%)"
 ' "$REPORT_DIR/coverage-summary.json" > "$REPORT_DIR/coverage.txt"
 cat "$REPORT_DIR/coverage.txt"

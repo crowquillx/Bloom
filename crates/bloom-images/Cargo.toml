@@ -1,0 +1,22 @@
+[package]
+name = "bloom-images"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Artwork cache: disk index, decoding, in-memory images and prioritised loading"
+
+[dependencies]
+bloom-config = { path = "../bloom-config" }
+bloom-http = { path = "../bloom-http" }
+bloom-models = { path = "../bloom-models" }
+bloom-rt = { path = "../bloom-rt" }
+# Qt decoded these four; GIFs show their first frame.
+image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+fast_image_resize = "5"
+log = "0.4"
+rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
+sha2 = "0.11"
+
+[dev-dependencies]
+bloom-http = { path = "../bloom-http", features = ["testing"] }
+tempfile = "3"

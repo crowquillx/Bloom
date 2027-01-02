@@ -9,7 +9,6 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUTPUT="$ROOT/dist"
 CHANNEL="${BLOOM_BUILD_CHANNEL:-stable}"
 BUILD_ID="${BLOOM_BUILD_ID:-}"
-GIT_SHA="${BLOOM_GIT_SHA:-$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || true)}"
 
 while (($#)); do
     case "$1" in
@@ -43,7 +42,7 @@ fi
 mkdir -p "$OUTPUT"
 
 ENGINE_ARGS=(run --rm --network=host)
-# BLOOM_PORTABLE_CACHE_DIR persists the built mpv stack and ccache between runs.
+# BLOOM_PORTABLE_CACHE_DIR persists the built mpv stack and the Cargo cache between runs.
 CACHE_ARGS=()
 if [[ -n "${BLOOM_PORTABLE_CACHE_DIR:-}" ]]; then
     mkdir -p "$BLOOM_PORTABLE_CACHE_DIR"
@@ -68,7 +67,6 @@ fi
     -e BLOOM_VERSION="$VERSION" \
     -e BLOOM_BUILD_CHANNEL="$CHANNEL" \
     -e BLOOM_BUILD_ID="$BUILD_ID" \
-    -e BLOOM_GIT_SHA="$GIT_SHA" \
     -v "$ROOT:/workspace:ro" \
     -v "$OUTPUT:/output" \
     "${CACHE_ARGS[@]}" \

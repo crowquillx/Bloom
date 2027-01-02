@@ -1,96 +1,151 @@
-Input Bindings
+# Keyboard and controller
 
-Overview
-- Bloom routes configurable keyboard and controller shortcuts through `InputBindingManager`.
-- Bindings are grouped by context: Navigation, Playback, and Advanced Playback.
-- Runtime resolution uses `navigation` and `playback` contexts. The Advanced Playback settings section resolves as playback at runtime.
-- Existing keyboard defaults remain code-owned defaults; user config stores only overrides.
-- SDL2 is the controller backend for Linux and Windows builds when the dependency is present.
+Every action has an ID, and keys and buttons are bound to it. The list is in
+`crates/bloom-config/src/input/action.rs`, what a person changed is read and saved by
+`InputBindings` in `bindings.rs` beside it, and `crates/bloom/src/app.rs` and
+`crates/bloom/src/screens/player.rs` carry the actions out.
 
-Storage
-- Overrides are stored in `settings.input_bindings`.
-- Schema:
-  - `schema`: binding schema version, currently `1`.
-  - `keyboard`: object keyed by action id, each value an array of normalized key bindings.
-  - `gamepad`: object keyed by action id, each value an array of normalized controller bindings.
-- An omitted action uses the built-in default. An empty array intentionally unassigns that action.
+Moving the mouse records activity without rebuilding the page. In desktop playback, movement
+reveals the controls and extends their timeout. Moving over the timeline updates the seek preview.
+Arrow keys hide the pointer until it moves more than three layout points or clicks.
 
-Runtime
-- `InputBindingManager.actionForKeyboardEvent(key, modifiers, runtimeContext)` maps QML key events to action ids.
-- Passing a runtime context allows the same key to mean different things in different modes, for example Space is navigation select in `navigation` and play/pause in `playback`.
-- During playback, `Main.qml` registers a window `Shortcut` for every keyboard binding in the `playback` runtime context, built from `InputBindingManager.keyboardShortcuts("playback")` and rebuilt when bindings change. Each one runs the bound action through `EmbeddedPlaybackOverlay.handlePlaybackAction`, so a key does what its binding says even while no playback control has focus. Under external mpv, which has no Bloom overlay, play/pause, seek, subtitle style override, deband and the stats actions still work. Playback keys are never hardcoded to a different action.
-- SDL2 gamepad input is polled in C++ when SDL2 is available at build time. The backend handles hotplug and disconnect, reports `gamepadAvailable`, and repeats held navigation/seek/volume inputs while keeping toggles edge-triggered.
-- Controller navigation actions synthesize the same Qt key events already used by QML focus handlers.
-- Playback controller actions emit `InputBindingManager.actionTriggeredWithContext(actionId, "playback")` and are handled by `EmbeddedPlaybackOverlay.qml`.
-- Default controller playback bindings: D-pad/left stick move or seek based on overlay state, A selects the focused playback control or active Skip Intro/Credits prompt, B mirrors Escape dismissal/stop behavior, Start play/pause, LB/RB seek, LT/RT chapters, Y opens the Audio page and X the Subtitles page of the playback settings pop-out, Back/View volume control, right stick volume, L3 subtitle ASS override, R3 deband.
-- Default controller navigation bindings: D-pad/left stick move, A selects, B goes back, and Start (the Menu/Options button) opens the focused card's actions (`nav.menu`). Start keeps play/pause during playback, a separate runtime context.
-- The runtime context is `playback` whenever playback is active, embedded or external mpv, unless a navigation modal (the screensaver) is up (`InputBindingManager::runtimeContextFor`, bound in `Main.qml`). So controller buttons never resolve `nav.*` actions during playback, and Start never opens a card menu on the page behind the player. External mpv has no Bloom overlay: `Main.qml` runs the controller's playback actions like the bound playback keys (`triggerPlaybackKeyAction`: play/pause, LB/RB seek, L3/R3 toggles, stats). B does not stop external playback, and the D-pad, Y, X and Back do nothing there.
-- In the settings pop-out, D-pad/left stick Up/Down move through rows, Right or A opens a category page, A selects an option, and Left returns to the root list. On the Subtitles page, Left/Right on the delay row adjust the current season/movie subtitle delay in 1 ms steps (persisted with subtitle preferences; a subtitle Silo re-timed keeps its own) and A resets it. "Search subtitles…" (Right or A) opens the subtitle search page: Left/Right on its language row change the language and search again, A on a result downloads and selects it, A on the error row searches again, and B/Back (or Left on any other row) returns to the Subtitles page with the entry focused. On Silo, A on Sync to Audio starts the sync and A on Reset Timing restores the original timing; the menu stays open while they run, and Left returns to the root list as on any option row. External mpv has no Sync to Audio.
+## Two contexts
 
-Keyboard defaults
+The same key can mean one thing while browsing and another in the player. `InputContext` says which
+one counts: the player's actions apply on its page unless a menu or dialog is open over it. In that
+case the arrows, Select and Back move in the menu.
 
-| Action | Context | Default keys |
+## Default bindings
+
+Browsing:
+
+| Action | Keyboard | Controller |
 | --- | --- | --- |
-| Up / Down / Left / Right (`nav.*`) | Navigation | Arrow keys |
-| Select (`nav.select`) | Navigation | Return, Enter, Space |
-| Back (`nav.back`) | Navigation | Esc |
-| Actions (`nav.menu`) | Navigation | Menu, Shift+F10 |
-| Play/Pause (`playback.playPause`) | Playback | Space |
-| Seek Back (`playback.seekBack`) | Playback | J |
-| Seek Forward (`playback.seekForward`) | Playback | L |
-| Volume Up (`playback.volumeUp`) | Playback | +, =, Volume Up |
-| Volume Down (`playback.volumeDown`) | Playback | -, Volume Down |
-| Volume Panel (`playback.volumePanel`) | Playback | V |
-| Audio Selector (`playback.audioSelector`) | Playback | A |
-| Subtitle Selector (`playback.subtitleSelector`) | Playback | S, T, C |
-| Sleep Timer (`playback.sleepTimer`) | Playback | None |
-| Subtitle Style Override (`playback.subtitleOverride`) | Advanced Playback | K |
-| Deband (`playback.deband`) | Advanced Playback | B |
-| Stats (`playback.stats`) | Advanced Playback | I |
-| Stats Once (`playback.statsOnce`) | Advanced Playback | Shift+I |
+| `nav.up`, `nav.down`, `nav.left`, `nav.right` | arrows | D-pad, left stick |
+| `nav.select` | Return, Enter, Space | A |
+| `nav.back` | Escape | B |
+| `nav.menu`: the actions of what has focus | Menu, Shift+F10 | Start |
 
-- Playback navigation/select/back, previous/next chapter, skip segment, mute, audio/subtitle cycling, and the sleep timer have no keyboard default. `playback.sleepTimer` opens the Sleep Timer page of the playback settings pop-out during embedded playback.
-- Under `external-mpv-ipc`, keys go to whichever window has focus. While mpv's window has focus, mpv handles them and Bloom's keyboard bindings (including `playback.sleepTimer`) do not fire; a Bloom keyboard binding only fires while Bloom's own window has focus (the runtime context is `playback` then, as above), where it steps through the sleep-timer choices on mpv's OSD. Bind the sleep timer in mpv instead, in `~/.config/Bloom/mpv/input.conf`:
+Playback:
 
-  ```
-  Z      script-message bloom-sleep-timer        # step through Off, 15 … 90 min, end of item
-  Ctrl+z script-message bloom-sleep-timer off    # or: end, 15, 30, 45, 60, 90
-  ```
+| Action | Keyboard | Controller |
+| --- | --- | --- |
+| `playback.navigateUp`, `…Down`, `…Left`, `…Right` | see below | D-pad, left stick |
+| `playback.select` | see below | A |
+| `playback.back` | see below | B |
+| `playback.playPause` | Space | Start |
+| `playback.seekBack`, `playback.seekForward` (10 s) | J, L | LB, RB |
+| `playback.previousChapter`, `playback.nextChapter` | none | LT, RT |
+| `playback.skipSegment` | none | none |
+| `playback.volumeUp` | `+`, `=`, Volume Up | right stick up |
+| `playback.volumeDown` | `-`, Volume Down | right stick down |
+| `playback.mute` | none | none |
+| `playback.volumePanel` | V | Back (View) |
+| `playback.audioSelector` | A | Y |
+| `playback.subtitleSelector` | S, T, C | X |
+| `playback.sleepTimer` | none | none |
 
-  `bloom-skip-intro` and `bloom-skip-outro` work the same way (see [media segments](media-segments.md)), and so does the subtitle size, which embedded playback changes on the Subtitles page of the playback settings pop-out:
+Advanced playback:
 
-  ```
-  G      script-message bloom-subtitle-size +      # 5 % larger (no argument too)
-  F      script-message bloom-subtitle-size -      # 5 % smaller
-  Alt+g  script-message bloom-subtitle-size reset  # back to 100 %
-  ```
+| Action | Keyboard | Controller |
+| --- | --- | --- |
+| `playback.subtitleOverride`: Bloom's look on styled subtitles | K | left stick pressed |
+| `playback.deband` | B | right stick pressed |
+| `playback.stats`, `playback.statsOnce` | I, Shift+I | none |
+| `playback.audioCycle`, `playback.subtitleCycle` | none | none |
 
-  `G` and `F` are mpv's own subtitle size keys (`add sub-scale ±0.1`), so this example replaces them: mpv's size keys then go through Bloom and Settings stays in step with what mpv shows. `Alt+g` has no mpv default binding. Each step is saved as Settings › Playback › Subtitle Appearance › Size, applies at once and shows on mpv's OSD, which also says when the size is already the largest (200 %) or smallest (75 %).
+A key with Shift that has no action of its own does what the key does without it.
 
-  `script-message bloom-next-item` is the overlay's Next: the next episode, or the next pick of a shuffle (see "Shuffle play" in [playback](playback.md)).
-- Fixed playback keys that are not actions: Esc dismisses the playback overlay or stops playback, Return/Enter triggers an active skip prompt or brings up the controls, Left/Right seek 10 seconds (or move overlay focus), Up/Down move overlay focus, and 0-9 open mpv stats pages. Each of these yields to a user binding of the same key in the playback context.
-- F11 and Alt+Enter toggle fullscreen everywhere.
+## Fixed keys
 
-Card actions
-- `nav.menu` opens the actions menu of the focused Continue Watching or Up Next card on Home (remove or hide the card, go to the series or details, watched, favorite, watchlist, not interested; see [view models](viewmodels.md#continuewatchingviewmodel)), and of the focused card on the Watch History page when the provider can remove titles from history (Silo; see [view models](viewmodels.md#watchhistoryviewmodel)). The controller binding posts `Key_Menu`, which Home always accepts; a keyboard key bound to `nav.menu` works too (`actionForKeyboardEvent` in the navigation context). With a pointer, right-click or press-and-hold a card (`MediaCard.menuEnabled`).
-- The menu is a `BloomMenu`: Up/Down move (disabled actions are skipped), Select runs an action, and Back/Esc closes it. Focus starts on the card's first action and returns to the card, or after a removal to the card that took its place (the shelf below if the row emptied). A shelf refresh never takes focus from the open menu, another shelf, or the navigation bar.
-- "Stop watching ‹series›" on a Silo episode asks first in a dialog (Cancel takes focus), because the server drops the whole show from both rows and also on the watch services connected to the profile, such as Trakt.
-- While a removal can be undone, "Undo removal" ends the menu, and the actions key anywhere on Home opens a menu with just that entry. The undo toast names the key ("To undo, press Start and choose Undo removal", from the current `nav.menu` binding: the controller's when one is connected, else the keyboard's), and its timeout waits while the menu or the dialog is open. Picking Undo after it expired says it can no longer be undone. The toast's Undo button is for the pointer and takes no keyboard focus.
+These cannot be changed. In the player a binding of the same key wins.
 
-Input observed for playback
-- `PlayerController` filters application events to restart the "Still watching?" episode count and to cancel a sleep-timer grace countdown: key presses, including keys that match a window `Shortcut` (Qt delivers those as `ShortcutOverride` and `Shortcut` events, never as a key press) and keys synthesized for controller navigation; mouse button presses; wheel; touch and tablet presses; and pointer travel of at least 8 logical pixels from the last reference point. The pointer entering a window or a window activating resets the reference point without counting, so jitter and resent hovers do not count. Controller playback actions count through `actionTriggeredWithContext`.
-- Under external mpv, Bloom sees a pause or resume made in mpv's window and the `bloom-*` script messages bound in mpv's `input.conf` (above); both count. Other scripts' messages do not, since scripts send them on their own, and seeks, volume and track changes made with mpv's own keys cannot be told apart from Bloom's commands. See [Still watching? and the sleep timer](playback.md).
+| Key | Does |
+| --- | --- |
+| F11, Alt+Enter | full screen |
+| Backspace, Alt+Left | back |
+| M | between the page and the navigation bar |
+| Ctrl+F, Ctrl+K | Search |
+| Ctrl+, | Settings |
+| Ctrl+Q | quit |
+| Page Up, Page Down, Home, End | on a TV they move focus, on a desk they scroll |
+| letters on the Search page | type into the search field, wherever focus is |
 
-Settings UI
-- Settings > Input edits bindings by context and device.
-- Keyboard rows capture the next key press.
-- Controller rows capture the next SDL game-controller input.
-- The page preserves keyboard/controller focus across context/device switches, capture completion/cancel, and reset operations.
-- Conflicts are checked within the same device and runtime context. Rebinding clears the conflicting binding from the other action; conflicts across navigation and playback are allowed.
-- Reset is available per action, per context, and globally.
+A key bound to moving, selecting or going back works everywhere like the original, also when two
+trade places, such as Escape to select and Enter to go back. While text is typed a letter stays a
+letter.
 
-Adding Actions
-- Add action metadata and defaults in `InputBindingManager::initializeActions()`.
-- Handle playback-specific actions in `EmbeddedPlaybackOverlay.qml`.
-- Prefer action ids shaped as `area.name`, for example `playback.volumeUp`.
-- Keep defaults conflict-free within each device/runtime-context pair.
+In a TV's navigation bar and on the letters beside a library, Back returns to the page first.
+
+The Volume keys of a keyboard or remote only arrive when the desktop does not keep them for itself.
+The window tells them to the focused element alone, so what can have the focus in the player and in
+Settings is wrapped in `hears_volume_keys` (`crates/bloom/src/input.rs`).
+
+In the player:
+
+- Left and Right seek 10 seconds until the full controls are up; then they move between the
+  controls, and seek again on the seek bar.
+- Up and Down bring the controls and move in them. Enter pauses when no control has focus.
+- Escape and Backspace undo one thing: the search for subtitles, the settings panel, an offer to
+  skip, the controls. After that they stop playback and leave.
+- 0 to 9 open the pages of mpv's statistics.
+- `playback.volumePanel` and `playback.sleepTimer` open the same settings panel, each on its own
+  row.
+
+## Changing bindings
+
+Settings › Controls: choose the device and where the actions apply, then an action to change it,
+clear it or put it back to its default.
+
+- For a keyboard the next key is taken, and Escape cancels. For a controller Bloom waits 8 seconds
+  for a button.
+- One key does one thing within a context. Giving it to another action takes it from the first, and
+  a message names that action. Browsing and playback can share a key.
+- One list or every control can be reset.
+
+Changes are saved in `settings.input_bindings` of the configuration file, separately for `keyboard`
+and `gamepad`, with names like `key:shift+i` and `gamepad:dpad_up`. An action that is not there has
+its default; an empty list means that nothing is bound. Entries Bloom does not know are kept.
+
+## Controllers
+
+- The first controller that is found is used, and one can be plugged in at any time (a search every
+  second).
+- Linux reads `/dev/input` directly and knows the buttons from SDL's list of controllers,
+  `crates/bloom-config/assets/gamepads/linux.txt`. Windows uses `gilrs`.
+- Held buttons repeat after 360 ms, then every 120 ms. Only moving, seeking and volume repeat; a
+  toggle switches once.
+
+If a controller does nothing on Linux, check that the user may read its device in `/dev/input`.
+
+## mpv's own window
+
+With `external-mpv-ipc` mpv has its own window. Keys go to the window in front, so Bloom's keyboard
+bindings do nothing while mpv is in front; its own `input.conf` counts. A controller always reaches
+Bloom, which then only does what needs no button on screen: pause, seek, chapters, skip, volume,
+mute, tracks, statistics and the sleep timer.
+
+Bloom listens to messages from mpv, which can be bound in `~/.config/Bloom/mpv/input.conf`:
+
+```text
+Z      script-message bloom-sleep-timer          # next choice
+Ctrl+z script-message bloom-sleep-timer off      # or: end, 15, 30, 45, 60, 90
+G      script-message bloom-subtitle-size +      # larger; "-" is smaller, "reset" is 100 %
+Alt+i  script-message bloom-skip-intro           # and bloom-skip-outro
+Alt+n  script-message bloom-next-item            # next episode, or the next one of a shuffle
+```
+
+`G` replaces mpv's own subtitle size key, so that Bloom's setting stays in step with what mpv shows.
+
+These messages also count as a sign that somebody is watching; messages of other scripts do not. See
+[playback](playback.md) for "Still watching?" and the sleep timer.
+
+## Adding an action
+
+1. Add a line to `actions!` in `action.rs`: ID, group, label, description and defaults. Use IDs like
+   `playback.volumeUp`, and keep defaults free of conflicts within a context. Settings shows it by
+   itself.
+2. Carry it out in `act` in `crates/bloom/src/screens/player.rs`. If it makes sense while nobody
+   sees Bloom's window, add it to `works_unseen`.
+3. A browsing action stands for a key: add that to `Action::navigation_key`.
+4. If it should go on while the button is held, add it to `Action::repeats`.
