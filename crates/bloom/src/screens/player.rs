@@ -23,7 +23,8 @@ use rune::{Drag, El, Key, KeyEvent, Phase, Pixels, SurfaceFit, Tx, WheelEvent, c
 use std::f32::consts::PI;
 use std::rc::Rc;
 
-/// How long the controls stay after the last input, in seconds.
+/// Each new input replaces the previous wake for hiding the controls.
+const HIDE_CONTROLS: rune::WakeKey = rune::WakeKey::new(1);
 const SHOWN: f64 = 3.5;
 const SEEKING: f64 = 1.8;
 const STEP: f64 = 10.0;
@@ -239,7 +240,7 @@ pub fn show(s: &mut Bloom, seek_only: bool, tx: &mut Tx) {
     overlay.seek_only = seek_only && (!overlay.shown || overlay.seek_only);
     (overlay.shown, overlay.dismissed) = (true, false);
     overlay.until = tx.clock() + if overlay.seek_only { SEEKING } else { SHOWN };
-    tx.wake_at(overlay.until);
+    tx.wake_at_key(HIDE_CONTROLS, overlay.until);
     settle_focus(s, tx);
 }
 
@@ -596,7 +597,16 @@ pub fn view(app: &Bloom, u: &Ui) -> El {
     let picture = if app.controls.is_open() { picture } else { match crate::live::engine::video(app).or_else(|| pixels(&title.backdrop)) { Some(frame) => picture.pixels_fit(frame, SurfaceFit::Fill), None => picture } };
     let picture = hears_volume_keys(picture);
     let mut root = el().key("player").w_full().h_full().child(picture)
-        .on_pointer_move_local(|s: &mut Bloom, _, tx: &mut Tx| if s.is_desktop() { show(s, false, tx); });
+        .on_pointer_move_local(|s: &mut Bloom, _, tx: &mut Tx| {
+            if s.is_desktop() && let Some(player) = &mut s.player {
+                let overlay = &mut player.overlay;
+                if !overlay.shown || overlay.seek_only { return show(s, false, tx); }
+                // Once visible, only the deadline changes. Leave focus where it is.
+                overlay.until = tx.clock() + SHOWN;
+                tx.wake_at_key(HIDE_CONTROLS, overlay.until);
+            }
+            tx.live_only();
+        });
     if !player.is_up() { root = root.cursor(rune::Cursor::Hidden); }
 
     // The TV panel leaves the picture clear, to judge a change of subtitle size or colour by.

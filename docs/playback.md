@@ -69,7 +69,9 @@ reports.
 `crates/bloom-mpv/src/windows.rs` gives mpv a child window (`--wid`) and always uses `vo=gpu-next`.
 The child window covers whatever Bloom's own window draws there, so the controls and any other
 overlay need a transparent top-level window above it. Showing or hiding them must not resize or move
-the video. The child window follows Bloom's once moving or resizing settles.
+the video. The child window follows Bloom's once moving or resizing settles. Repeated UI polls
+with the same viewport do not reposition the Windows video and controls. The native window hook
+still tracks moves of the parent even when its size stays the same.
 If the controls window fails to open, Bloom stops playback, returns to the previous page and
 shows an error. Starting playback again tries to open a new controls window.
 

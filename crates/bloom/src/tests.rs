@@ -1144,3 +1144,58 @@ fn categories_can_be_browsed_when_there_are_no_titles() {
         assert!(key.starts_with("brand-") && rt.find(&key).is_some(), "{key} is not on the page");
     }
 }
+
+#[test]
+fn moving_over_a_static_area_does_not_rebuild_the_page() {
+    thread_local! { static BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+    for scene in ["home-desk", "player-desk", "player-tv"] {
+        let mut spec = spec();
+        spec.view = |s, cx| {
+            BUILDS.set(BUILDS.get() + 1);
+            view(s, cx)
+        };
+        let mut rt = App::new(spec).headless_runtime(DESK, Env::default());
+        rt.check_live_only(false);
+        SCENES.iter().find(|entry| entry.0 == scene).unwrap().1(&mut rt.state);
+        rt.update(|s, tx| s.enter_page(tx));
+        settle(&mut rt);
+        rt.pointer_move(600.0, 300.0);
+        settle(&mut rt);
+        BUILDS.set(0);
+        for i in 1..=100 { rt.pointer_move(600.0 + i as f32, 300.0); rt.frame(0.0); }
+        assert_eq!(rt.state.pointer.0, (700.0, 300.0));
+        assert_eq!(BUILDS.get(), 0, "{scene}");
+    }
+}
+
+#[test]
+fn pointer_motion_still_reveals_controls_and_tracks_the_seek_bar() {
+    let mut rt = start("player-desk", DESK);
+    rt.update(|s, _| s.player.as_mut().unwrap().overlay.shown = false);
+    settle(&mut rt);
+    assert!(rt.find("player-seek").is_none());
+    rt.pointer_move(600.0, 300.0);
+    settle(&mut rt);
+    let deadline = rt.state.player.as_ref().unwrap().overlay.until;
+    rt.pointer_move(620.0, 300.0);
+    settle(&mut rt);
+    assert!(rt.state.player.as_ref().unwrap().overlay.until > deadline);
+    let (x, y) = rt.find("player-seek").unwrap();
+    rt.pointer_move(x, y);
+    settle(&mut rt);
+    assert!(rt.state.player.as_ref().unwrap().overlay.hover.is_some());
+}
+
+#[test]
+fn slow_mouse_movement_brings_the_pointer_back_after_a_key() {
+    let mut rt = start("home-desk", DESK);
+    rt.pointer_move(600.0, 300.0);
+    settle(&mut rt);
+    press(&mut rt, &[Key::Down]);
+    assert!(rt.state.pointer.1);
+    for i in 1..=4 {
+        rt.pointer_move(600.0 + i as f32, 300.0);
+        settle(&mut rt);
+        assert_eq!(rt.state.pointer.1, i <= 3);
+    }
+}

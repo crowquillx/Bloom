@@ -5,6 +5,10 @@ Every action has an ID, and keys and buttons are bound to it. The list is in
 `InputBindings` in `bindings.rs` beside it, and `crates/bloom/src/app.rs` and
 `crates/bloom/src/screens/player.rs` carry the actions out.
 
+Moving the mouse records activity without rebuilding the page. In desktop playback, movement
+reveals the controls and extends their timeout. Moving over the timeline updates the seek preview.
+Arrow keys hide the pointer until it moves more than three layout points or clicks.
+
 ## Two contexts
 
 The same key can mean one thing while browsing and another in the player. `InputContext` says which

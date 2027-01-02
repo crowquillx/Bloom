@@ -68,7 +68,13 @@ impl HostWindow {
 
     pub fn attach(&self, parent: Option<isize>) { self.shared.change(|wanted| wanted.parent = parent); }
     pub fn follow_with(&self, controls: Option<isize>) { self.shared.change(|wanted| wanted.controls = controls); }
-    pub fn set_viewport(&self, viewport: Viewport) { self.shared.change(|wanted| wanted.viewport = viewport); }
+    pub fn set_viewport(&self, viewport: Viewport) {
+        // Every UI poll reports the viewport. Parent moves arrive separately through the hook.
+        let mut wanted = self.shared.lock();
+        if wanted.viewport == viewport { return; }
+        wanted.viewport = viewport;
+        self.shared.notify(&mut wanted);
+    }
 
     /// Called before mpv starts. Returns the window for its `wid` option.
     pub fn open(&self) -> Option<isize> {
@@ -93,6 +99,10 @@ impl Shared {
     fn change(&self, change: impl FnOnce(&mut Wanted)) -> u64 {
         let mut wanted = self.lock();
         change(&mut wanted);
+        self.notify(&mut wanted)
+    }
+
+    fn notify(&self, wanted: &mut Wanted) -> u64 {
         wanted.changes += 1;
         // SAFETY: the event lives as long as `self`.
         if let Err(error) = unsafe { SetEvent(self.wake.handle()) } { log::warn!("could not wake the video window thread: {error}"); }

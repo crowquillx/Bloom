@@ -56,7 +56,7 @@ display, GPU, HDR screen or receiver; the desktops were tried in a virtual machi
 | `BLOOM_LINUX_LIBMPV_ALLOW_FBO0`, `_SW_FALLBACK`, `_FORCE_SW`, `QSG_RHI_BACKEND` | no effect: they steered the OpenGL renderer | |
 | `BLOOM_LINUX_LIBMPV_DEBUG`, `_MPV_DEBUG`, `BLOOM_WINDOWS_LIBMPV_DEBUG`, `_MPV_LOG` | done | `src/linux.rs`, `src/embed.rs`, `src/windows.rs` |
 | Windows child window (`--wid`), render API profiles, viewport in native pixels | done, unverified: no Windows machine. Needs the checks in `AGENTS.md` | `src/windows.rs`, `src/windows/host_window.rs`, `src/embed.rs` |
-| Child window follows moves, resizes, minimize and fullscreen | done, unverified as above. Uses its own thread and window event hooks in place of Qt's native event filter | `src/windows/host_window.rs` |
+| Child window follows moves, resizes, minimize and fullscreen, ignoring duplicate viewport reports | done, unverified as above. Uses its own thread and window event hooks in place of Qt's native event filter | `src/windows/host_window.rs` |
 | Native pixel rectangles without gaps between neighbours | done | `src/geometry.rs` |
 
 ## Seek previews and trickplay

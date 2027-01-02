@@ -896,7 +896,15 @@ pub fn view(s: &Bloom, cx: &mut Cx<Bloom>) -> El {
     // The screensaver ends by its own press. A press or a turn of the wheel is a sign of life as well.
     .on_any_press(|s: &mut Bloom, _, _, _: &mut Tx| { live::engine::note_input(s); })
     .on_wheel(|s: &mut Bloom, _, tx: &mut Tx| { live::engine::note_input(s); saver::dismiss(s, tx) })
-    .on_pointer_move_local(|s: &mut Bloom, at: rune::PointerEvent, _: &mut Tx| { s.pointer.0 = (at.x, at.y); live::engine::note_pointer(s, at.x, at.y); });
+    .on_pointer_move_local(|s: &mut Bloom, at: rune::PointerEvent, tx: &mut Tx| {
+        // Keep the hidden cursor's anchor fixed until the pointer-off layer sees a real move.
+        if !s.pointer.1 {
+            s.pointer.0 = (at.x, at.y);
+            live::engine::note_pointer(s, at.x, at.y);
+        }
+        // Recording activity changes no pixels. Hover and drag handlers decide when to redraw.
+        tx.live_only();
+    });
     if let Some(setup) = &s.onboarding { return overlays(s, &u, root.child(under(onboarding::view(s, setup, &u)))); }
     if s.page == Page::After { 
         // The whole window, without the sidebar.
@@ -937,9 +945,9 @@ fn overlays(s: &Bloom, u: &Ui, mut root: El) -> El {
     if let Some(since) = s.saver { root = root.child(saver::view(s, u, since)); }
     // While keys are used the pointer is in the way, and so is what it would light up.
     if s.pointer.1 {
-        root = root.child(el().key("pointer-off").absolute(0.0, 0.0).w_full().h_full().hit().cursor(rune::Cursor::Hidden).on_press(|s: &mut Bloom| s.pointer.1 = false).on_pointer_move_local(|s: &mut Bloom, at: rune::PointerEvent, _: &mut Tx| {
+        root = root.child(el().key("pointer-off").absolute(0.0, 0.0).w_full().h_full().hit().cursor(rune::Cursor::Hidden).on_press(|s: &mut Bloom| s.pointer.1 = false).on_pointer_move_local(|s: &mut Bloom, at: rune::PointerEvent, tx: &mut Tx| {
             let (x, y) = s.pointer.0;
-            if (at.x - x).abs() + (at.y - y).abs() > 3.0 { s.pointer = ((at.x, at.y), false); live::engine::note_pointer(s, at.x, at.y); }
+            if (at.x - x).abs() + (at.y - y).abs() > 3.0 { s.pointer = ((at.x, at.y), false); live::engine::note_pointer(s, at.x, at.y); } else { tx.live_only(); }
         }));
     }
     root
